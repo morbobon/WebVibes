@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Falling Sand</title>
+<style>
+  :root{
+    --bg:#020617;
+    --panel:#0f172a;
+    --line:#1e293b;
+    --text:#e2e8f0;
+    --muted:#94a3b8;
+    --accent:#38bdf8;
+  }
+  *{box-sizing:border-box;}
+  html,body{height:100%;}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    overflow:hidden;
+    -webkit-user-select:none;
+    user-select:none;
+  }
+  #app{height:100%;display:flex;flex-direction:column;}
+  #toolbar{
+    display:flex;
+    align-items:center;
+    gap:12px;
+    flex-wrap:wrap;
+    padding:10px 14px;
+    background:var(--panel);
+    border-bottom:1px solid var(--line);
+  }
+  .group{display:flex;align-items:center;gap:8px;}
+  .sep{width:1px;height:26px;background:var(--line);}
+  .label{font-size:12px;color:var(--muted);letter-spacing:.02em;}
+  .btn{
+    display:inline-flex;
+    align-items:center;
+    gap:7px;
+    padding:7px 12px;
+    background:#1e293b;
+    color:var(--text);
+    border:1px solid #334155;
+    border-radius:8px;
+    font-size:13px;
+    line-height:1;
+    cursor:pointer;
+    transition:background .12s,border-color .12s,transform .05s,box-shadow .12s;
+  }
+  .btn:hover{background:#273449;}
+  .btn:active{transform:scale(.97);}
+  .btn .dot{
+    width:12px;height:12px;border-radius:3px;
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);
+    flex:none;
+  }
+  .btn.active{
+    border-color:var(--accent);
+    background:#0b2536;
+    box-shadow:0 0 0 1px var(--accent) inset;
+  }
+  .btn.icon{padding:7px 10px;}
+  input[type=range]{
+    -webkit-appearance:none;
+    appearance:none;
+    width:150px;height:4px;
+    background:#334155;border-radius:2px;outline:none;
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;appearance:none;
+    width:16px;height:16px;border-radius:50%;
+    background:var(--accent);cursor:pointer;border:none;
+  }
+  input[type=range]::-moz-range-thumb{
+    width:16px;height:16px;border-radius:50%;
+    background:var(--accent);cursor:pointer;border:none;
+  }
+  #brushVal{font-size:12px;color:var(--text);min-width:18px;text-align:right;font-variant-numeric:tabular-nums;}
+  .stats{
+    margin-left:auto;
+    font-size:12px;color:var(--muted);
+    font-variant-numeric:tabular-nums;
+    display:flex;gap:6px;align-items:center;
+  }
+  .stats b{color:var(--text);font-weight:600;}
+  #stage{
+    flex:1;min-height:0;
+    display:flex;align-items:center;justify-content:center;
+    padding:14px;
+  }
+  canvas{
+    image-rendering:pixelated;
+    image-rendering:crisp-edges;
+    background:#1e293b;
+    border:1px solid var(--line);
+    border-radius:10px;
+    box-shadow:0 12px 44px rgba(0,0,0,.55);
+    touch-action:none;
+    cursor:crosshair;
+  }
+  #hint{
+    position:fixed;left:50%;bottom:10px;transform:translateX(-50%);
+    font-size:11px;color:#475569;pointer-events:none;white-space:nowrap;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="toolbar">
+    <div class="group" id="materials">
+      <button class="btn mat active" data-mat="sand"><span class="dot" style="background:rgb(224,178,108)"></span>Sand</button>
+      <button class="btn mat" data-mat="water"><span class="dot" style="background:rgb(58,142,226)"></span>Water</button>
+      <button class="btn mat" data-mat="oil"><span class="dot" style="background:rgb(100,66,34)"></span>Oil</button>
+      <button class="btn mat" data-mat="stone"><span class="dot" style="background:rgb(125,132,145)"></span>Stone</button>
+      <button class="btn mat" data-mat="fire"><span class="dot" style="background:rgb(255,150,40)"></span>Fire</button>
+      <button class="btn mat" data-mat="lava"><span class="dot" style="background:rgb(255,95,25)"></span>Lava</button>
+      <button class="btn mat" data-mat="eraser"><span class="dot" style="background:transparent;border:1px dashed #64748b;box-shadow:none"></span>Eraser</button>
+    </div>
+    <div class="sep"></div>
+    <div class="group">
+      <span class="label">Brush</span>
+      <input type="range" id="brush" min="1" max="20" value="5">
+      <span id="brushVal">5</span>
+    </div>
+    <div class="sep"></div>
+    <div class="group">
+      <span class="label">Grain</span>
+      <input type="range" id="grain" min="1" max="6" step="1" value="2" title="Particle size / simulation resolution — lower is finer">
+      <span id="grainVal">2</span>
+    </div>
+    <div class="sep"></div>
+    <div class="group">
+      <button class="btn" id="clearBtn" title="Clear the grid (C)">Clear</button>
+      <button class="btn" id="pauseBtn" title="Pause / resume (Space)">Pause</button>
+    </div>
+    <div class="stats">
+      <span><b id="fps">60</b> fps</span>
+      <span>&middot;</span>
+      <span><b id="count">0</b> grains</span>
+    </div>
+  </div>
+  <div id="stage">
+    <canvas id="canvas"></canvas>
+  </div>
+</div>
+<div id="hint">drag to paint &middot; right-drag erases &middot; fire &amp; lava ignite oil &middot; lava melts sand &amp; stone, cools into rock &middot; grain = resolution &middot; keys 1-7, [ ] brush, C clear, Space pause</div>
+
+<script>
+(function(){
+  "use strict";
+
+  var BASE_W = 512, BASE_H = 320;
+  var grain = 2;
+  var COLS = Math.floor(BASE_W / grain), ROWS = Math.floor(BASE_H / grain);
+  var EMPTY = 0, SAND = 1, WATER = 2, STONE = 3, OIL = 4, FIRE = 5, LAVA = 6, STEAM = 7, ROCK = 8;
+  var SHADES = 8;
+  var DISPERSION = 7, DISPERSION_OIL = 3, DISPERSION_LAVA = 2;
+  var FIRE_LIFE = 45, FIRE_LIFE_VAR = 55;
+  var STEAM_LIFE = 40, STEAM_LIFE_VAR = 60;
+  var OIL_IGNITE = 0.45, LAVA_IGNITE = 0.50;
+  var FIRE_RISE = 0.25, FIRE_FLICKER = 0.30;
+  var LAVA_HEAT = 160, LAVA_HEAT_VAR = 80;
+  var MELT_SAND_PROB = 0.25, MELT_STONE_PROB = 0.10;
+  var MELT_SAND_COST = 8, MELT_STONE_COST = 14;
+  var N4X = [-1, 1, 0, 0], N4Y = [0, 0, -1, 1];
+
+  var canvas = document.getElementById("canvas");
+  var ctx = canvas.getContext("2d");
+  var img, px;
+
+  function clamp255(v){ return v < 0 ? 0 : (v > 255 ? 255 : v | 0); }
+  function pack(r, g, b){ return ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0; }
+
+  var EMPTY_COLOR = pack(30, 41, 59);
+
+  function makePal(base, jit){
+    var a = new Uint32Array(SHADES);
+    for (var s = 0; s < SHADES; s++){
+      var v = 1 + (Math.random() * 2 - 1) * jit;
+      var n1 = (Math.random() * 2 - 1) * 7;
+      var n2 = (Math.random() * 2 - 1) * 7;
+      var n3 = (Math.random() * 2 - 1) * 7;
+      a[s] = pack(clamp255(base[0] * v + n1), clamp255(base[1] * v + n2), clamp255(base[2] * v + n3));
+    }
+    return a;
+  }
+  function palFrom(list){
+    var a = new Uint32Array(list.length);
+    for (var s = 0; s < list.length; s++){
+      var c = list[s];
+      a[s] = pack(
+        clamp255(c[0] + (Math.random() * 2 - 1) * 8),
+        clamp255(c[1] + (Math.random() * 2 - 1) * 8),
+        clamp255(c[2] + (Math.random() * 2 - 1) * 8)
+      );
+    }
+    return a;
+  }
+  var PAL = [];
+  PAL[SAND]  = makePal([224, 178, 108], 0.14);
+  PAL[WATER] = makePal([ 58, 142, 226], 0.07);
+  PAL[STONE] = makePal([125, 132, 145], 0.10);
+  PAL[ROCK]  = makePal([ 74,  70,  66], 0.10);
+  PAL[OIL]   = makePal([100,  66,  34], 0.13);
+  PAL[STEAM] = makePal([198, 208, 222], 0.05);
+  PAL[FIRE]  = palFrom([[255,210, 90],[255,170, 50],[255,130, 35],[255, 95, 25],[255,185, 60],[255,150, 40],[250,110, 25],[255,200, 70]]);
+  PAL[LAVA]  = palFrom([[110, 28, 10],[150, 42, 12],[190, 58, 15],[215, 72, 18],[235, 88, 22],[248,104, 28],[255,122, 34],[255,150, 45]]);
+
+  var grid, shade, moved, life;
+
+  var activeMat = SAND;
+  var isEraser = false;
+  var brushSize = 5;
+  var painting = false;
+  var eraseMode = false;
+  var lastPX = 0, lastPY = 0;
+  var paused = false;
+  var frameCount = 0;
+  var particleCount = 0;
+
+  function setGrain(g){
+    grain = g;
+    COLS = Math.max(32, Math.floor(BASE_W / g));
+    ROWS = Math.max(32, Math.floor(BASE_H / g));
+    canvas.width = COLS;
+    canvas.height = ROWS;
+    img = ctx.createImageData(COLS, ROWS);
+    px = new Uint32Array(img.data.buffer);
+    grid = new Uint8Array(COLS * ROWS);
+    shade = new Uint8Array(COLS * ROWS);
+    moved = new Uint8Array(COLS * ROWS);
+    life = new Uint8Array(COLS * ROWS);
+    fit();
+  }
+
+  function swapCells(a, b){
+    var t = grid[a]; grid[a] = grid[b]; grid[b] = t;
+    t = shade[a]; shade[a] = shade[b]; shade[b] = t;
+    t = life[a]; life[a] = life[b]; life[b] = t;
+  }
+  function moveCell(from, to, mat){
+    grid[to] = mat;
+    shade[to] = shade[from];
+    life[to] = life[from];
+    grid[from] = EMPTY;
+    moved[to] = 1;
+  }
+  function randFireLife(){ return (FIRE_LIFE + Math.random() * FIRE_LIFE_VAR) | 0; }
+  function randSteamLife(){ return (STEAM_LIFE + Math.random() * STEAM_LIFE_VAR) | 0; }
+  function randLavaHeat(){ return (LAVA_HEAT + Math.random() * LAVA_HEAT_VAR) | 0; }
+  function loseHeat(i, amt){ life[i] = life[i] >= amt ? life[i] - amt : 0; }
+  function spawnFire(i){ grid[i] = FIRE; shade[i] = (Math.random() * SHADES) | 0; life[i] = randFireLife(); moved[i] = 1; }
+  function spawnSteam(i){ grid[i] = STEAM; shade[i] = (Math.random() * SHADES) | 0; life[i] = randSteamLife(); moved[i] = 1; }
+  function hasNeighborMat(i, x, y, mat){
+    for (var d = 0; d < 4; d++){
+      var nx = x + N4X[d], ny = y + N4Y[d];
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      if (grid[ny * COLS + nx] === mat) return true;
+    }
+    return false;
+  }
+  function igniteAround(i, x, y, mat, prob){
+    for (var d = 0; d < 4; d++){
+      var nx = x + N4X[d], ny = y + N4Y[d];
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      var ni = ny * COLS + nx;
+      if (grid[ni] === mat && Math.random() < prob) spawnFire(ni);
+    }
+  }
+  function steamOneNeighbor(i, x, y, mat){
+    for (var d = 0; d < 4; d++){
+      var nx = x + N4X[d], ny = y + N4Y[d];
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      var ni = ny * COLS + nx;
+      if (grid[ni] === mat){ spawnSteam(ni); return; }
+    }
+  }
+  function meltNeighbors(i, x, y){
+    for (var d = 0; d < 4; d++){
+      var nx = x + N4X[d], ny = y + N4Y[d];
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      var ni = ny * COLS + nx;
+      var nm = grid[ni];
+      if (nm === SAND && Math.random() < MELT_SAND_PROB){
+        grid[ni] = EMPTY; loseHeat(i, MELT_SAND_COST);
+      } else if (nm === STONE && Math.random() < MELT_STONE_PROB){
+        grid[ni] = EMPTY; loseHeat(i, MELT_STONE_COST);
+      }
+    }
+  }
+  function slideDiag(i, x, y, dir, mat){
+    var nx = x + dir;
+    if (nx < 0 || nx >= COLS) return false;
+    var ny = y + 1;
+    if (ny >= ROWS) return false;
+    var ni = ny * COLS + nx;
+    if (grid[ni] === EMPTY){ moveCell(i, ni, mat); return true; }
+    return false;
+  }
+
+  function updateSand(i, x, y){
+    if (y + 1 >= ROWS) return;
+    var below = i + COLS;
+    var bm = grid[below];
+    if (bm === EMPTY){ moveCell(i, below, SAND); return; }
+    if (bm === WATER || bm === OIL){ swapCells(i, below); moved[below] = 1; return; }
+    var dir = Math.random() < 0.5 ? -1 : 1;
+    if (slideDiag(i, x, y, dir, SAND)) return;
+    if (slideDiag(i, x, y, -dir, SAND)) return;
+  }
+
+  function trySpreadMat(i, x, y, mat, disp, dir){
+    var dest = -1;
+    for (var d = 1; d <= disp; d++){
+      var nx = x + dir * d;
+      if (nx < 0 || nx >= COLS) break;
+      var ni = y * COLS + nx;
+      if (grid[ni] === EMPTY) dest = ni; else break;
+    }
+    if (dest >= 0){ moveCell(i, dest, mat); return true; }
+    return false;
+  }
+  function spreadMat(i, x, y, mat, disp){
+    if (trySpreadMat(i, x, y, mat, disp, Math.random() < 0.5 ? -1 : 1)) return;
+    trySpreadMat(i, x, y, mat, disp, Math.random() < 0.5 ? -1 : 1);
+  }
+
+  function updateWater(i, x, y){
+    if (y + 1 < ROWS){
+      var below = i + COLS;
+      var bm = grid[below];
+      if (bm === EMPTY){ moveCell(i, below, WATER); return; }
+      if (bm === OIL){ swapCells(i, below); moved[below] = 1; return; }
+      var dir = Math.random() < 0.5 ? -1 : 1;
+      if (slideDiag(i, x, y, dir, WATER)) return;
+      if (slideDiag(i, x, y, -dir, WATER)) return;
+    }
+    spreadMat(i, x, y, WATER, DISPERSION);
+  }
+
+  function updateOil(i, x, y){
+    if (y + 1 < ROWS){
+      var below = i + COLS;
+      var bm = grid[below];
+      if (bm === EMPTY){ moveCell(i, below, OIL); return; }
+      if (bm !== WATER){
+        var dir = Math.random() < 0.5 ? -1 : 1;
+        if (slideDiag(i, x, y, dir, OIL)) return;
+        if (slideDiag(i, x, y, -dir, OIL)) return;
+      }
+    }
+    spreadMat(i, x, y, OIL, DISPERSION_OIL);
+  }
+
+  function solidifyLava(i){
+    grid[i] = ROCK;
+    shade[i] = (Math.random() * SHADES) | 0;
+    life[i] = 0;
+  }
+  function updateLava(i, x, y){
+    loseHeat(i, 1);
+    if (life[i] <= 0){ solidifyLava(i); return; }
+    if (hasNeighborMat(i, x, y, WATER)){
+      solidifyLava(i);
+      steamOneNeighbor(i, x, y, WATER);
+      return;
+    }
+    meltNeighbors(i, x, y);
+    if (life[i] <= 0){ solidifyLava(i); return; }
+    igniteAround(i, x, y, OIL, LAVA_IGNITE);
+    if (y + 1 < ROWS){
+      var below = i + COLS;
+      var bm = grid[below];
+      if (bm === EMPTY){ moveCell(i, below, LAVA); return; }
+      var dir = Math.random() < 0.5 ? -1 : 1;
+      if (slideDiag(i, x, y, dir, LAVA)) return;
+      if (slideDiag(i, x, y, -dir, LAVA)) return;
+    }
+    spreadMat(i, x, y, LAVA, DISPERSION_LAVA);
+  }
+
+  function updateFire(i, x, y){
+    if (life[i] > 0) life[i]--;
+    if (life[i] <= 0){ grid[i] = EMPTY; return; }
+    if (grid[i] !== FIRE) return;
+    if (Math.random() < FIRE_FLICKER) shade[i] = (Math.random() * SHADES) | 0;
+    if (hasNeighborMat(i, x, y, WATER)){ spawnSteam(i); return; }
+    igniteAround(i, x, y, OIL, OIL_IGNITE);
+    if (y - 1 >= 0 && grid[i - COLS] === EMPTY && Math.random() < FIRE_RISE){
+      moveCell(i, i - COLS, FIRE);
+    }
+  }
+
+  function updateSteam(i, x, y){
+    if (life[i] > 0) life[i]--;
+    else { grid[i] = EMPTY; return; }
+    if (grid[i] !== STEAM) return;
+    if (y - 1 >= 0 && grid[i - COLS] === EMPTY && Math.random() < 0.8){
+      moveCell(i, i - COLS, STEAM); return;
+    }
+    if (Math.random() < 0.3){
+      var dir = Math.random() < 0.5 ? -1 : 1;
+      var nx = x + dir;
+      if (nx >= 0 && nx < COLS && grid[i + dir] === EMPTY) moveCell(i, i + dir, STEAM);
+    }
+  }
+
+  function processCell(i, x, y){
+    if (moved[i]) return;
+    var m = grid[i];
+    if (m === SAND) updateSand(i, x, y);
+    else if (m === WATER) updateWater(i, x, y);
+    else if (m === OIL) updateOil(i, x, y);
+    else if (m === LAVA) updateLava(i, x, y);
+    else if (m === FIRE) updateFire(i, x, y);
+    else if (m === STEAM) updateSteam(i, x, y);
+  }
+
+  function step(){
+    moved.fill(0);
+    var ltr = (frameCount & 1) === 0;
+    for (var y = ROWS - 1; y >= 0; y--){
+      var base = y * COLS;
+      if (ltr){
+        for (var x = 0; x < COLS; x++) processCell(base + x, x, y);
+      } else {
+        for (var x2 = COLS - 1; x2 >= 0; x2--) processCell(base + x2, x2, y);
+      }
+    }
+    frameCount++;
+  }
+
+  function render(){
+    var count = 0;
+    for (var i = 0; i < COLS * ROWS; i++){
+      var m = grid[i];
+      if (m === EMPTY){ px[i] = EMPTY_COLOR; }
+      else {
+        if (m === LAVA){
+          var hi = life[i] >> 5;
+          px[i] = PAL[LAVA][hi > 7 ? 7 : hi];
+        } else {
+          px[i] = PAL[m][shade[i]];
+        }
+        count++;
+      }
+    }
+    particleCount = count;
+    ctx.putImageData(img, 0, 0);
+  }
+
+  function paintAt(cx, cy){
+    var r = brushSize;
+    var mat = isEraser ? EMPTY : activeMat;
+    var r2 = r * r;
+    for (var dy = -r; dy <= r; dy++){
+      var y = cy + dy;
+      if (y < 0 || y >= ROWS) continue;
+      for (var dx = -r; dx <= r; dx++){
+        if (dx * dx + dy * dy > r2) continue;
+        var x = cx + dx;
+        if (x < 0 || x >= COLS) continue;
+        var i = y * COLS + x;
+        if (mat === EMPTY){ grid[i] = EMPTY; continue; }
+        if (mat !== STONE && (grid[i] === STONE || grid[i] === ROCK)) continue;
+        grid[i] = mat;
+        shade[i] = (Math.random() * SHADES) | 0;
+        if (mat === FIRE) life[i] = randFireLife();
+        else if (mat === LAVA) life[i] = randLavaHeat();
+      }
+    }
+  }
+
+  function paintLine(x0, y0, x1, y1){
+    var dx = x1 - x0, dy = y1 - y0;
+    var steps = Math.max(1, Math.max(Math.abs(dx), Math.abs(dy)));
+    for (var s = 0; s <= steps; s++){
+      var t = s / steps;
+      paintAt(Math.round(x0 + dx * t), Math.round(y0 + dy * t));
+    }
+  }
+
+  function toGrid(e){
+    var r = canvas.getBoundingClientRect();
+    var x = Math.floor((e.clientX - r.left) / r.width * COLS);
+    var y = Math.floor((e.clientY - r.top) / r.height * ROWS);
+    return [x, y];
+  }
+
+  canvas.addEventListener("pointerdown", function(e){
+    if (e.button !== 0 && e.button !== 2) return;
+    painting = true;
+    eraseMode = (e.button === 2);
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    var p = toGrid(e);
+    lastPX = p[0]; lastPY = p[1];
+    var saved = isEraser;
+    if (eraseMode) isEraser = true;
+    paintAt(lastPX, lastPY);
+    isEraser = saved;
+    e.preventDefault();
+  });
+
+  canvas.addEventListener("pointermove", function(e){
+    var p = toGrid(e);
+    if (painting){
+      var saved = isEraser;
+      if (eraseMode) isEraser = true;
+      paintLine(lastPX, lastPY, p[0], p[1]);
+      isEraser = saved;
+    }
+    lastPX = p[0]; lastPY = p[1];
+  });
+
+  window.addEventListener("pointerup", function(){
+    painting = false;
+    eraseMode = false;
+  });
+  canvas.addEventListener("contextmenu", function(e){ e.preventDefault(); });
+
+  var matButtons = Array.prototype.slice.call(document.querySelectorAll(".mat"));
+  function selectMat(name){
+    matButtons.forEach(function(b){
+      b.classList.toggle("active", b.getAttribute("data-mat") === name);
+    });
+    if (name === "eraser"){ isEraser = true; activeMat = EMPTY; }
+    else {
+      isEraser = false;
+      activeMat = name === "sand" ? SAND : name === "water" ? WATER : name === "oil" ? OIL
+                : name === "stone" ? STONE : name === "fire" ? FIRE : LAVA;
+    }
+  }
+  matButtons.forEach(function(b){
+    b.addEventListener("click", function(){ selectMat(b.getAttribute("data-mat")); });
+  });
+
+  var brushEl = document.getElementById("brush");
+  var brushVal = document.getElementById("brushVal");
+  function setBrush(v){
+    v = Math.max(1, Math.min(20, v));
+    brushSize = v;
+    brushEl.value = v;
+    brushVal.textContent = v;
+  }
+  brushEl.addEventListener("input", function(){ setBrush(+brushEl.value); });
+
+  var grainEl = document.getElementById("grain");
+  var grainVal = document.getElementById("grainVal");
+  grainEl.addEventListener("input", function(){
+    var g = +grainEl.value;
+    grainVal.textContent = g;
+    setGrain(g);
+  });
+
+  function clearAll(){ grid.fill(EMPTY); }
+  document.getElementById("clearBtn").addEventListener("click", clearAll);
+
+  var pauseBtn = document.getElementById("pauseBtn");
+  function togglePause(){
+    paused = !paused;
+    pauseBtn.textContent = paused ? "Resume" : "Pause";
+    pauseBtn.classList.toggle("active", paused);
+  }
+  pauseBtn.addEventListener("click", togglePause);
+
+  window.addEventListener("keydown", function(e){
+    if (e.key === "1") selectMat("sand");
+    else if (e.key === "2") selectMat("water");
+    else if (e.key === "3") selectMat("oil");
+    else if (e.key === "4") selectMat("stone");
+    else if (e.key === "5") selectMat("fire");
+    else if (e.key === "6") selectMat("lava");
+    else if (e.key === "7") selectMat("eraser");
+    else if (e.key === "[" || e.key === "-") setBrush(brushSize - 1);
+    else if (e.key === "]" || e.key === "+" || e.key === "=") setBrush(brushSize + 1);
+    else if (e.key === "c" || e.key === "C") clearAll();
+    else if (e.key === " "){ togglePause(); e.preventDefault(); }
+  });
+
+  var stage = document.getElementById("stage");
+  function fit(){
+    var aw = stage.clientWidth - 28;
+    var ah = stage.clientHeight - 28;
+    var aspect = COLS / ROWS;
+    var w = aw, h = w / aspect;
+    if (h > ah){ h = ah; w = h * aspect; }
+    canvas.style.width = Math.floor(w) + "px";
+    canvas.style.height = Math.floor(h) + "px";
+  }
+  window.addEventListener("resize", fit);
+
+  var fpsEl = document.getElementById("fps");
+  var countEl = document.getElementById("count");
+  var lastT = performance.now();
+  var fpsFrames = 0;
+  setInterval(function(){
+    var now = performance.now();
+    var fps = Math.round(fpsFrames * 1000 / (now - lastT));
+    fpsEl.textContent = isFinite(fps) ? fps : 0;
+    lastT = now;
+    fpsFrames = 0;
+    countEl.textContent = particleCount;
+  }, 500);
+
+  var loop = function(){
+    if (!paused) step();
+    if (painting){
+      var saved = isEraser;
+      if (eraseMode) isEraser = true;
+      paintAt(lastPX, lastPY);
+      isEraser = saved;
+    }
+    render();
+    fpsFrames++;
+    requestAnimationFrame(loop);
+  };
+
+  selectMat("sand");
+  setBrush(5);
+  setGrain(grain);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
