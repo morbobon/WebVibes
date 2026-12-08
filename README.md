@@ -132,4 +132,4 @@ requestAnimationFrame loop on a dark slate page with a clean toolbar.
 
 **Screenshots**
 
-![FallingSand — a glowing lava pool spreading beside water and a sand cone on a stone floor](FallingSand/screenshot.png)
+![FallingSand — a sand cone and water pool on a stone floor beside a glowing lava flow, under the expanded toolbar with scene presets, gravity and speed controls](FallingSand/screenshot.png)
