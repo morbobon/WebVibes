@@ -65,6 +65,8 @@ procedurally at runtime.
   P/Esc pause, M mute.
 ```
 
-**Screenshot**
+**Screenshots**
 
 ![Rally Legends — racing the Finnish gravel forest at sunset](Ralley3D/screenshot.png)
+
+![Rally Legends — stage select](Ralley3D/screenshot-menu.png)
