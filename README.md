@@ -67,4 +67,4 @@ procedurally at runtime.
 
 **Screenshot**
 
-![Rally Legends — stage select](Ralley3D/screenshot.png)
+![Rally Legends — racing the Finnish gravel forest at sunset](Ralley3D/screenshot.png)
