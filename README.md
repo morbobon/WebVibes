@@ -70,11 +70,16 @@ procedurally at runtime.
 
 A falling-sand cellular automaton in a single self-contained HTML file — no
 dependencies, no build step, 60 fps on a pixel grid. Paint sand, water, oil,
-stone, fire and lava: sand piles up at its angle of repose and sinks through
-liquids, water pools and spreads, oil floats and burns, fire rises and dies,
-lava flows viscously while it is hot, melts the rock it touches and quenches
-into steam in water. Cooled lava solidifies into basalt rock that stays put,
-and a grain slider trades resolution for detail on the fly.
+stone, fire, lava, acid, plant, wood, gunpowder or generator blocks: sand piles
+up at its angle of repose and sinks through liquids, water pools and spreads,
+oil floats and burns, fire rises and dies, acid dissolves almost everything,
+plant grows through water, wood burns slow, gunpowder chain-explodes with a
+shockwave, and generators pour their chosen fluid — more blocks, more flow.
+Lava flows viscously while hot, melts what it touches and quenches into steam
+in water; cooled lava solidifies into basalt rock that falls and settles.
+Arrow keys blow wind, gravity cycles down/up/none, a speed slider scales time,
+preset scenes seed chaos, fire and lava glow with additive bloom, and optional
+synthesized WebAudio crackle, hiss, rumble and boom.
 
 **Reproduction prompt**
 
@@ -96,15 +101,33 @@ requestAnimationFrame loop on a dark slate page with a clean toolbar.
   carrying heat that decays each frame; melts adjacent sand/stone at a heat
   cost; quenched by water into solid + steam; ignites oil; colour shifts from
   bright orange when hot to dark red as it cools), steam (byproduct only: rises,
-  drifts, dissipates), and rock (dark basalt produced when lava solidifies —
-  immovable, never re-melted, so solidification conserves volume 1:1).
+  drifts, dissipates), rock (dark basalt produced when lava solidifies — falls
+  and settles like a powder, never re-melted, so solidification conserves
+  volume 1:1), acid (liquid that dissolves every neighbour except stone, rock,
+  acid and steam, and is consumed doing so), plant (static; converts adjacent
+  water into more plant, burns fast), wood (static; ignites slowly into
+  long-lived fire), gunpowder (falls like sand; when fire or lava touches it,
+  chain-explodes: radius-5 blasts push loose particles outward, set fires and
+  trigger neighbouring powder), and generator (static block that pours a chosen
+  fluid — water, oil, lava or acid — into adjacent empty cells at a fixed emit
+  rate, so output scales with the number of blocks; blocks tint per fluid).
+- Interactions: arrow keys blow wind that pushes fire and steam; gravity cycles
+  down / up / none (zero-g freezes all falling and spreading); a speed slider
+  (0-4x) scales simulation steps per frame; preset scene buttons seed a volcano
+  with a molten crater, a dam holding back a lake, a gunpowder fuse leading into
+  a wood stack, and rain over desert dunes.
+- Visuals: additive glow bloom scattered around fire and lava cells each frame.
+- Audio: optional synthesized WebAudio (fire crackle, steam hiss on quench,
+  lava rumble scaled by lava count, explosion boom), off by default.
 - Palettes: per-material colour ramps with per-cell shade jitter; the lava ramp
-  is indexed by remaining heat.
+  is indexed by remaining heat; generators use four fluid-tinted ramps.
 - UI: toolbar with a colour-dot button per paintable material plus an eraser,
-  brush-size slider (1-20), grain slider, Clear and Pause buttons, live fps and
-  particle counters, and a hint line. Drag paints with line interpolation
-  between pointer events; right-drag erases. Keys 1-7 select materials, [ and ]
-  change brush size, C clears, Space pauses.
+  generator-fluid dots, brush-size slider (1-20), grain slider, speed slider,
+  scene/gravity/sound/Clear/Pause buttons, live fps, particle and wind
+  indicators, and a hint line. Drag paints with line interpolation between
+  pointer events; right-drag erases. Keys 1-0 select materials, E eraser, V
+  cycles generator fluid, G cycles gravity, S toggles sound, [ and ] change
+  brush size, C clears, Space pauses.
 ```
 
 **Screenshots**

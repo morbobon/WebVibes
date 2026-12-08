@@ -104,7 +104,8 @@
   }
   #hint{
     position:fixed;left:50%;bottom:10px;transform:translateX(-50%);
-    font-size:11px;color:#475569;pointer-events:none;white-space:nowrap;
+    font-size:11px;color:#475569;pointer-events:none;text-align:center;
+    max-width:96vw;
   }
 </style>
 </head>
@@ -118,7 +119,19 @@
       <button class="btn mat" data-mat="stone"><span class="dot" style="background:rgb(125,132,145)"></span>Stone</button>
       <button class="btn mat" data-mat="fire"><span class="dot" style="background:rgb(255,150,40)"></span>Fire</button>
       <button class="btn mat" data-mat="lava"><span class="dot" style="background:rgb(255,95,25)"></span>Lava</button>
+      <button class="btn mat" data-mat="acid"><span class="dot" style="background:rgb(120,220,90)"></span>Acid</button>
+      <button class="btn mat" data-mat="plant"><span class="dot" style="background:rgb(70,160,60)"></span>Plant</button>
+      <button class="btn mat" data-mat="wood"><span class="dot" style="background:rgb(120,84,50)"></span>Wood</button>
+      <button class="btn mat" data-mat="gunpowder"><span class="dot" style="background:rgb(70,70,75)"></span>Powder</button>
+      <button class="btn mat" data-mat="gen"><span class="dot" style="background:rgb(120,130,145)"></span>Gen</button>
       <button class="btn mat" data-mat="eraser"><span class="dot" style="background:transparent;border:1px dashed #64748b;box-shadow:none"></span>Eraser</button>
+    </div>
+    <div class="group" id="genFluids">
+      <span class="label">Gen fluid</span>
+      <button class="btn icon genv active" data-genv="0" title="Generator pours water"><span class="dot" style="background:rgb(70,105,150)"></span></button>
+      <button class="btn icon genv" data-genv="1" title="Generator pours oil"><span class="dot" style="background:rgb(105,80,45)"></span></button>
+      <button class="btn icon genv" data-genv="2" title="Generator pours lava"><span class="dot" style="background:rgb(200,90,30)"></span></button>
+      <button class="btn icon genv" data-genv="3" title="Generator pours acid"><span class="dot" style="background:rgb(120,220,90)"></span></button>
     </div>
     <div class="sep"></div>
     <div class="group">
@@ -134,6 +147,25 @@
     </div>
     <div class="sep"></div>
     <div class="group">
+      <span class="label">Speed</span>
+      <input type="range" id="speed" min="0" max="4" step="0.5" value="1" title="Simulation speed — 0 freezes time, 4 is quadruple speed">
+      <span id="speedVal">1</span>
+    </div>
+    <div class="sep"></div>
+    <div class="group">
+      <span class="label">Scene</span>
+      <button class="btn" id="volcanoBtn" title="Volcano: a stone cone with a molten crater">Volcano</button>
+      <button class="btn" id="damBtn" title="Dam break: a stone wall holding back a lake">Dam</button>
+      <button class="btn" id="fuseBtn" title="Fuse chain: gunpowder trail into a wood stack">Fuse</button>
+      <button class="btn" id="rainBtn" title="Rain over desert dunes">Rain</button>
+    </div>
+    <div class="sep"></div>
+    <div class="group">
+      <button class="btn" id="gravBtn" title="Flip gravity (G)">Gravity: down</button>
+      <button class="btn" id="soundBtn" title="Toggle synthesized sound (S)">Sound: off</button>
+    </div>
+    <div class="sep"></div>
+    <div class="group">
       <button class="btn" id="clearBtn" title="Clear the grid (C)">Clear</button>
       <button class="btn" id="pauseBtn" title="Pause / resume (Space)">Pause</button>
     </div>
@@ -141,13 +173,15 @@
       <span><b id="fps">60</b> fps</span>
       <span>&middot;</span>
       <span><b id="count">0</b> grains</span>
+      <span>&middot;</span>
+      <span id="windWrap" style="display:none">wind <b id="windDir"></b></span>
     </div>
   </div>
   <div id="stage">
     <canvas id="canvas"></canvas>
   </div>
 </div>
-<div id="hint">drag to paint &middot; right-drag erases &middot; fire &amp; lava ignite oil &middot; lava melts sand &amp; stone, cools into rock &middot; grain = resolution &middot; keys 1-7, [ ] brush, C clear, Space pause</div>
+<div id="hint">drag to paint &middot; right-drag erases &middot; acid eats most things, plants grow in water, powder explodes, wood burns slow, gen blocks pour their fluid &middot; arrows blow wind &middot; G cycles gravity down/up/none &middot; Speed slider = time &middot; keys 1-0 materials, E eraser, V gen fluid, [ ] brush, C clear, S sound, Space pause</div>
 
 <script>
 (function(){
@@ -156,9 +190,13 @@
   var BASE_W = 512, BASE_H = 320;
   var grain = 2;
   var COLS = Math.floor(BASE_W / grain), ROWS = Math.floor(BASE_H / grain);
-  var EMPTY = 0, SAND = 1, WATER = 2, STONE = 3, OIL = 4, FIRE = 5, LAVA = 6, STEAM = 7, ROCK = 8;
+  var EMPTY = 0, SAND = 1, WATER = 2, STONE = 3, OIL = 4, FIRE = 5, LAVA = 6, STEAM = 7, ROCK = 8,
+      ACID = 9, PLANT = 10, WOOD = 11, GUNPOWDER = 12, GEN = 13;
+  var GENLIQ = [WATER, OIL, LAVA, ACID];
+  var EMIT_RATE = 0.12;
+  var genVariant = 0;
   var SHADES = 8;
-  var DISPERSION = 7, DISPERSION_OIL = 3, DISPERSION_LAVA = 2;
+  var DISPERSION = 7, DISPERSION_OIL = 3, DISPERSION_LAVA = 2, DISPERSION_ACID = 5;
   var FIRE_LIFE = 45, FIRE_LIFE_VAR = 55;
   var STEAM_LIFE = 40, STEAM_LIFE_VAR = 60;
   var OIL_IGNITE = 0.45, LAVA_IGNITE = 0.50;
@@ -166,6 +204,12 @@
   var LAVA_HEAT = 160, LAVA_HEAT_VAR = 80;
   var MELT_SAND_PROB = 0.25, MELT_STONE_PROB = 0.10;
   var MELT_SAND_COST = 8, MELT_STONE_COST = 14;
+  var ACID_DISSOLVE = 0.22, ACID_SELF = 0.30;
+  var PLANT_GROW = 0.16, PLANT_BURN = 0.35;
+  var WOOD_IGNITE = 0.06, WOOD_LIFE = 70, WOOD_LIFE_VAR = 60;
+  var BLAST_R = 5;
+  var gdir = 1;
+  var windX = 0, windY = 0, WIND_PUSH = 0.55;
   var N4X = [-1, 1, 0, 0], N4Y = [0, 0, -1, 1];
 
   var canvas = document.getElementById("canvas");
@@ -207,10 +251,20 @@
   PAL[ROCK]  = makePal([ 74,  70,  66], 0.10);
   PAL[OIL]   = makePal([100,  66,  34], 0.13);
   PAL[STEAM] = makePal([198, 208, 222], 0.05);
+  PAL[ACID]  = makePal([120, 220,  90], 0.10);
+  PAL[PLANT] = makePal([ 70, 160,  60], 0.14);
+  PAL[WOOD]  = makePal([120,  84,  50], 0.12);
+  PAL[GUNPOWDER] = makePal([ 70,  70,  75], 0.10);
+  var GENS = [
+    makePal([ 70, 105, 150], 0.10),
+    makePal([105,  80,  45], 0.10),
+    makePal([140,  75,  40], 0.10),
+    makePal([ 85, 130,  70], 0.10)
+  ];
   PAL[FIRE]  = palFrom([[255,210, 90],[255,170, 50],[255,130, 35],[255, 95, 25],[255,185, 60],[255,150, 40],[250,110, 25],[255,200, 70]]);
   PAL[LAVA]  = palFrom([[110, 28, 10],[150, 42, 12],[190, 58, 15],[215, 72, 18],[235, 88, 22],[248,104, 28],[255,122, 34],[255,150, 45]]);
 
-  var grid, shade, moved, life;
+  var grid, shade, moved, life, glowBuf;
 
   var activeMat = SAND;
   var isEraser = false;
@@ -234,6 +288,7 @@
     shade = new Uint8Array(COLS * ROWS);
     moved = new Uint8Array(COLS * ROWS);
     life = new Uint8Array(COLS * ROWS);
+    glowBuf = new Float32Array(COLS * ROWS * 3);
     fit();
   }
 
@@ -254,7 +309,7 @@
   function randLavaHeat(){ return (LAVA_HEAT + Math.random() * LAVA_HEAT_VAR) | 0; }
   function loseHeat(i, amt){ life[i] = life[i] >= amt ? life[i] - amt : 0; }
   function spawnFire(i){ grid[i] = FIRE; shade[i] = (Math.random() * SHADES) | 0; life[i] = randFireLife(); moved[i] = 1; }
-  function spawnSteam(i){ grid[i] = STEAM; shade[i] = (Math.random() * SHADES) | 0; life[i] = randSteamLife(); moved[i] = 1; }
+  function spawnSteam(i){ grid[i] = STEAM; shade[i] = (Math.random() * SHADES) | 0; life[i] = randSteamLife(); moved[i] = 1; sfxHiss(); }
   function hasNeighborMat(i, x, y, mat){
     for (var d = 0; d < 4; d++){
       var nx = x + N4X[d], ny = y + N4Y[d];
@@ -295,16 +350,27 @@
   function slideDiag(i, x, y, dir, mat){
     var nx = x + dir;
     if (nx < 0 || nx >= COLS) return false;
-    var ny = y + 1;
-    if (ny >= ROWS) return false;
+    var ny = y + gdir;
+    if (ny < 0 || ny >= ROWS) return false;
     var ni = ny * COLS + nx;
     if (grid[ni] === EMPTY){ moveCell(i, ni, mat); return true; }
     return false;
   }
+  function windPush(i, x, y, mat){
+    if (windX === 0 && windY === 0) return false;
+    var nx = x + windX, ny = y + windY;
+    if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) return false;
+    if (grid[ny * COLS + nx] !== EMPTY) return false;
+    if (Math.random() >= WIND_PUSH) return false;
+    moveCell(i, ny * COLS + nx, mat);
+    return true;
+  }
 
   function updateSand(i, x, y){
-    if (y + 1 >= ROWS) return;
-    var below = i + COLS;
+    if (gdir === 0) return;
+    var ny = y + gdir;
+    if (ny < 0 || ny >= ROWS) return;
+    var below = i + gdir * COLS;
     var bm = grid[below];
     if (bm === EMPTY){ moveCell(i, below, SAND); return; }
     if (bm === WATER || bm === OIL){ swapCells(i, below); moved[below] = 1; return; }
@@ -330,8 +396,10 @@
   }
 
   function updateWater(i, x, y){
-    if (y + 1 < ROWS){
-      var below = i + COLS;
+    if (gdir === 0) return;
+    var ny = y + gdir;
+    if (ny >= 0 && ny < ROWS){
+      var below = i + gdir * COLS;
       var bm = grid[below];
       if (bm === EMPTY){ moveCell(i, below, WATER); return; }
       if (bm === OIL){ swapCells(i, below); moved[below] = 1; return; }
@@ -343,8 +411,10 @@
   }
 
   function updateOil(i, x, y){
-    if (y + 1 < ROWS){
-      var below = i + COLS;
+    if (gdir === 0) return;
+    var ny = y + gdir;
+    if (ny >= 0 && ny < ROWS){
+      var below = i + gdir * COLS;
       var bm = grid[below];
       if (bm === EMPTY){ moveCell(i, below, OIL); return; }
       if (bm !== WATER){
@@ -354,6 +424,153 @@
       }
     }
     spreadMat(i, x, y, OIL, DISPERSION_OIL);
+  }
+
+  function updateAcid(i, x, y){
+    for (var d = 0; d < 4; d++){
+      var nx = x + N4X[d], ny = y + N4Y[d];
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      var ni = ny * COLS + nx;
+      var nm = grid[ni];
+      if (nm === EMPTY || nm === STONE || nm === ROCK || nm === ACID || nm === STEAM) continue;
+      if (Math.random() < ACID_DISSOLVE){
+        grid[ni] = EMPTY;
+        shade[i] = (Math.random() * SHADES) | 0;
+        if (Math.random() < ACID_SELF){ grid[i] = EMPTY; return; }
+      }
+    }
+    if (grid[i] !== ACID) return;
+    if (gdir === 0) return;
+    var dy = y + gdir;
+    if (dy >= 0 && dy < ROWS){
+      var below = i + gdir * COLS;
+      if (grid[below] === EMPTY){ moveCell(i, below, ACID); return; }
+      var dir = Math.random() < 0.5 ? -1 : 1;
+      if (slideDiag(i, x, y, dir, ACID)) return;
+      if (slideDiag(i, x, y, -dir, ACID)) return;
+    }
+    spreadMat(i, x, y, ACID, DISPERSION_ACID);
+  }
+
+  function updatePlant(i, x, y){
+    if (hasNeighborMat(i, x, y, FIRE) || hasNeighborMat(i, x, y, LAVA)){
+      if (Math.random() < PLANT_BURN){ spawnFire(i); return; }
+    }
+    for (var d = 0; d < 4; d++){
+      var nx = x + N4X[d], ny = y + N4Y[d];
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      var ni = ny * COLS + nx;
+      if (grid[ni] !== WATER) continue;
+      if (Math.random() < PLANT_GROW){
+        grid[ni] = PLANT;
+        shade[ni] = (Math.random() * SHADES) | 0;
+        life[ni] = 0;
+        return;
+      }
+    }
+  }
+
+  function updateWood(i, x, y){
+    if (hasNeighborMat(i, x, y, FIRE) || hasNeighborMat(i, x, y, LAVA)){
+      if (Math.random() < WOOD_IGNITE){
+        grid[i] = FIRE;
+        shade[i] = (Math.random() * SHADES) | 0;
+        life[i] = WOOD_LIFE + ((Math.random() * WOOD_LIFE_VAR) | 0);
+        moved[i] = 1;
+      }
+    }
+  }
+
+  var blastQueue = [];
+  function updateGunpowder(i, x, y){
+    if (hasNeighborMat(i, x, y, FIRE) || hasNeighborMat(i, x, y, LAVA)){
+      grid[i] = EMPTY;
+      blastQueue.push(x, y);
+      return;
+    }
+    if (gdir === 0) return;
+    var ny = y + gdir;
+    if (ny < 0 || ny >= ROWS) return;
+    var below = i + gdir * COLS;
+    var bm = grid[below];
+    if (bm === EMPTY){ moveCell(i, below, GUNPOWDER); return; }
+    if (bm === WATER || bm === OIL){ swapCells(i, below); moved[below] = 1; return; }
+    var dir = Math.random() < 0.5 ? -1 : 1;
+    if (slideDiag(i, x, y, dir, GUNPOWDER)) return;
+    if (slideDiag(i, x, y, -dir, GUNPOWDER)) return;
+  }
+  function runBlasts(){
+    var guard = 0;
+    while (blastQueue.length && guard++ < 4000){
+      var by = blastQueue.pop(), bx = blastQueue.pop();
+      explodeAt(bx, by);
+    }
+    blastQueue.length = 0;
+  }
+  function explodeAt(x, y){
+    var r2 = BLAST_R * BLAST_R;
+    grid[y * COLS + x] = EMPTY;
+    for (var dy = -BLAST_R; dy <= BLAST_R; dy++){
+      var ny = y + dy;
+      if (ny < 0 || ny >= ROWS) continue;
+      for (var dx = -BLAST_R; dx <= BLAST_R; dx++){
+        var nx = x + dx;
+        if (nx < 0 || nx >= COLS) continue;
+        var d2 = dx * dx + dy * dy;
+        if (d2 > r2 || d2 === 0) continue;
+        var ni = ny * COLS + nx;
+        var nm = grid[ni];
+        if (nm === EMPTY || nm === STONE || nm === ROCK) continue;
+        if (nm === GUNPOWDER){
+          grid[ni] = EMPTY;
+          blastQueue.push(nx, ny);
+          continue;
+        }
+        if (nm === WOOD || nm === PLANT){
+          if (d2 <= 6) spawnFire(ni);
+          continue;
+        }
+        if (d2 <= 4 && Math.random() < 0.6){ spawnFire(ni); continue; }
+        var sx = dx > 0 ? 1 : (dx < 0 ? -1 : 0);
+        var sy = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
+        var tx = nx + sx, ty = ny + sy;
+        if (tx < 0 || tx >= COLS || ty < 0 || ty >= ROWS) continue;
+        var ti = ty * COLS + tx;
+        if (grid[ti] === EMPTY) moveCell(ni, ti, nm);
+      }
+    }
+    var ci = y * COLS + x;
+    if (grid[ci] === EMPTY){ spawnFire(ci); sfxBoom(); }
+  }
+
+  function updateRock(i, x, y){
+    if (gdir === 0) return;
+    var ny = y + gdir;
+    if (ny < 0 || ny >= ROWS) return;
+    var below = i + gdir * COLS;
+    var bm = grid[below];
+    if (bm === EMPTY){ moveCell(i, below, ROCK); return; }
+    if (bm === WATER || bm === OIL){ swapCells(i, below); moved[below] = 1; return; }
+    var dir = Math.random() < 0.5 ? -1 : 1;
+    if (slideDiag(i, x, y, dir, ROCK)) return;
+    if (slideDiag(i, x, y, -dir, ROCK)) return;
+  }
+
+  function updateGen(i, x, y){
+    if (Math.random() >= EMIT_RATE) return;
+    var mat = GENLIQ[life[i] & 3];
+    var cand = [[0, gdir], [-1, 0], [1, 0], [0, -gdir]];
+    for (var d = 0; d < 4; d++){
+      var nx = x + cand[d][0], ny = y + cand[d][1];
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      var ni = ny * COLS + nx;
+      if (grid[ni] !== EMPTY) continue;
+      grid[ni] = mat;
+      shade[ni] = (Math.random() * SHADES) | 0;
+      life[ni] = mat === LAVA ? randLavaHeat() : 0;
+      moved[ni] = 1;
+      return;
+    }
   }
 
   function solidifyLava(i){
@@ -372,8 +589,10 @@
     meltNeighbors(i, x, y);
     if (life[i] <= 0){ solidifyLava(i); return; }
     igniteAround(i, x, y, OIL, LAVA_IGNITE);
-    if (y + 1 < ROWS){
-      var below = i + COLS;
+    if (gdir === 0) return;
+    var ny = y + gdir;
+    if (ny >= 0 && ny < ROWS){
+      var below = i + gdir * COLS;
       var bm = grid[below];
       if (bm === EMPTY){ moveCell(i, below, LAVA); return; }
       var dir = Math.random() < 0.5 ? -1 : 1;
@@ -390,8 +609,11 @@
     if (Math.random() < FIRE_FLICKER) shade[i] = (Math.random() * SHADES) | 0;
     if (hasNeighborMat(i, x, y, WATER)){ spawnSteam(i); return; }
     igniteAround(i, x, y, OIL, OIL_IGNITE);
-    if (y - 1 >= 0 && grid[i - COLS] === EMPTY && Math.random() < FIRE_RISE){
-      moveCell(i, i - COLS, FIRE);
+    if (windPush(i, x, y, FIRE)) return;
+    if (gdir === 0) return;
+    var up = y - gdir;
+    if (up >= 0 && up < ROWS && grid[i - gdir * COLS] === EMPTY && Math.random() < FIRE_RISE){
+      moveCell(i, i - gdir * COLS, FIRE);
     }
   }
 
@@ -399,8 +621,11 @@
     if (life[i] > 0) life[i]--;
     else { grid[i] = EMPTY; return; }
     if (grid[i] !== STEAM) return;
-    if (y - 1 >= 0 && grid[i - COLS] === EMPTY && Math.random() < 0.8){
-      moveCell(i, i - COLS, STEAM); return;
+    if (windPush(i, x, y, STEAM)) return;
+    if (gdir === 0) return;
+    var up = y - gdir;
+    if (up >= 0 && up < ROWS && grid[i - gdir * COLS] === EMPTY && Math.random() < 0.8){
+      moveCell(i, i - gdir * COLS, STEAM); return;
     }
     if (Math.random() < 0.3){
       var dir = Math.random() < 0.5 ? -1 : 1;
@@ -418,6 +643,12 @@
     else if (m === LAVA) updateLava(i, x, y);
     else if (m === FIRE) updateFire(i, x, y);
     else if (m === STEAM) updateSteam(i, x, y);
+    else if (m === ACID) updateAcid(i, x, y);
+    else if (m === PLANT) updatePlant(i, x, y);
+    else if (m === WOOD) updateWood(i, x, y);
+    else if (m === GUNPOWDER) updateGunpowder(i, x, y);
+    else if (m === ROCK) updateRock(i, x, y);
+    else if (m === GEN) updateGen(i, x, y);
   }
 
   function step(){
@@ -431,26 +662,258 @@
         for (var x2 = COLS - 1; x2 >= 0; x2--) processCell(base + x2, x2, y);
       }
     }
+    runBlasts();
     frameCount++;
   }
 
+  var fireCount = 0, lavaCount = 0;
   function render(){
     var count = 0;
+    fireCount = 0; lavaCount = 0;
+    glowBuf.fill(0);
     for (var i = 0; i < COLS * ROWS; i++){
       var m = grid[i];
-      if (m === EMPTY){ px[i] = EMPTY_COLOR; }
-      else {
-        if (m === LAVA){
-          var hi = life[i] >> 5;
-          px[i] = PAL[LAVA][hi > 7 ? 7 : hi];
-        } else {
-          px[i] = PAL[m][shade[i]];
-        }
-        count++;
+      if (m === EMPTY){ px[i] = EMPTY_COLOR; continue; }
+      if (m === LAVA){
+        var hi = life[i] >> 5;
+        px[i] = PAL[LAVA][hi > 7 ? 7 : hi];
+        lavaCount++;
+      } else if (m === FIRE){
+        px[i] = PAL[FIRE][shade[i]];
+        fireCount++;
+      } else if (m === GEN){
+        px[i] = GENS[life[i] & 3][shade[i]];
+      } else {
+        px[i] = PAL[m][shade[i]];
       }
+      count++;
+    }
+    for (var s = 0; s < COLS * ROWS; s++){
+      var sm = grid[s];
+      if (sm !== FIRE && sm !== LAVA) continue;
+      var sx = s % COLS, sy = (s / COLS) | 0;
+      var cr, cg, cb, inten;
+      if (sm === FIRE){ cr = 255; cg = 140; cb = 40; inten = 0.45; }
+      else {
+        var h = life[s] >> 5;
+        cr = 255; cg = 80 + h * 8; cb = 20; inten = 0.2 + h * 0.04;
+      }
+      for (var dy = -2; dy <= 2; dy++){
+        var gy = sy + dy;
+        if (gy < 0 || gy >= ROWS) continue;
+        var fy = 1 - (Math.abs(dy) + 0.5) / 3;
+        for (var dx = -2; dx <= 2; dx++){
+          var gx = sx + dx;
+          if (gx < 0 || gx >= COLS) continue;
+          var d = Math.sqrt(dx * dx + dy * dy);
+          var f = fy * (1 - d / 3.5);
+          if (f <= 0) continue;
+          var gi = (gy * COLS + gx) * 3;
+          glowBuf[gi] += cr * f * inten;
+          glowBuf[gi + 1] += cg * f * inten;
+          glowBuf[gi + 2] += cb * f * inten;
+        }
+      }
+    }
+    for (var j = 0; j < COLS * ROWS; j++){
+      var gj = j * 3;
+      var addR = glowBuf[gj], addG = glowBuf[gj + 1], addB = glowBuf[gj + 2];
+      if (addR < 0.5 && addG < 0.5 && addB < 0.5) continue;
+      var c = px[j];
+      px[j] = pack(
+        clamp255((c & 255) + addR),
+        clamp255(((c >> 8) & 255) + addG),
+        clamp255(((c >> 16) & 255) + addB)
+      );
     }
     particleCount = count;
     ctx.putImageData(img, 0, 0);
+  }
+
+  var sfxOn = false, actx = null, sfxMaster = null, rumbleGain = null, noiseBuf = null;
+  var lastCrackle = 0, lastHiss = 0, lastBoom = 0;
+  function initAudio(){
+    if (actx) return;
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    actx = new AC();
+    sfxMaster = actx.createGain();
+    sfxMaster.gain.value = 0.5;
+    sfxMaster.connect(actx.destination);
+    var len = (actx.sampleRate * 1) | 0;
+    noiseBuf = actx.createBuffer(1, len, actx.sampleRate);
+    var d = noiseBuf.getChannelData(0);
+    for (var i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    var osc = actx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.value = 42;
+    rumbleGain = actx.createGain();
+    rumbleGain.gain.value = 0;
+    osc.connect(rumbleGain);
+    rumbleGain.connect(sfxMaster);
+    osc.start();
+    var nz = actx.createBufferSource();
+    nz.buffer = noiseBuf;
+    nz.loop = true;
+    var lp = actx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 110;
+    nz.connect(lp);
+    lp.connect(rumbleGain);
+    nz.start();
+  }
+  function burst(freq, q, dur, gain, type){
+    if (!actx || !sfxOn) return;
+    var src = actx.createBufferSource();
+    src.buffer = noiseBuf;
+    var f = actx.createBiquadFilter();
+    f.type = type || "bandpass";
+    f.frequency.value = freq;
+    f.Q.value = q;
+    var g = actx.createGain();
+    var t = actx.currentTime;
+    g.gain.setValueAtTime(gain, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(sfxMaster);
+    src.start(t);
+    src.stop(t + dur + 0.02);
+  }
+  function sfxCrackle(){
+    var n = performance.now();
+    if (n - lastCrackle < 120) return;
+    lastCrackle = n;
+    burst(700 + Math.random() * 1400, 6, 0.07, 0.25);
+  }
+  function sfxHiss(){
+    var n = performance.now();
+    if (n - lastHiss < 150) return;
+    lastHiss = n;
+    burst(5200, 1.2, 0.3, 0.22, "highpass");
+  }
+  function sfxBoom(){
+    var n = performance.now();
+    if (n - lastBoom < 90) return;
+    lastBoom = n;
+    burst(180, 0.8, 0.35, 0.5, "lowpass");
+    if (!actx || !sfxOn) return;
+    var o = actx.createOscillator();
+    o.type = "sine";
+    o.frequency.setValueAtTime(120, actx.currentTime);
+    o.frequency.exponentialRampToValueAtTime(30, actx.currentTime + 0.3);
+    var g = actx.createGain();
+    g.gain.setValueAtTime(0.4, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + 0.3);
+    o.connect(g);
+    g.connect(sfxMaster);
+    o.start();
+    o.stop(actx.currentTime + 0.32);
+  }
+  var soundBtn = document.getElementById("soundBtn");
+  function toggleSound(){
+    sfxOn = !sfxOn;
+    if (sfxOn){
+      initAudio();
+      if (actx && actx.state === "suspended") actx.resume();
+    }
+    soundBtn.textContent = sfxOn ? "Sound: on" : "Sound: off";
+    soundBtn.classList.toggle("active", sfxOn);
+  }
+  soundBtn.addEventListener("click", toggleSound);
+
+  function setCell(x, y, mat){
+    if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return;
+    var i = y * COLS + x;
+    grid[i] = mat;
+    shade[i] = (Math.random() * SHADES) | 0;
+    life[i] = 0;
+    if (mat === LAVA) life[i] = randLavaHeat();
+    else if (mat === FIRE) life[i] = randFireLife();
+  }
+  function presetVolcano(){
+    clearAll();
+    var cx = (COLS / 2) | 0, top = ROWS - 70;
+    for (var y = ROWS - 1; y >= top; y--){
+      var w = 8 + (y - top) * 0.7;
+      for (var x = cx - w; x <= cx + w; x++) setCell(x, y, STONE);
+    }
+    for (var dy = -9; dy <= 9; dy++) for (var dx = -9; dx <= 9; dx++){
+      if (dx * dx + dy * dy > 81) continue;
+      setCell(cx + dx, top + 5 + dy, EMPTY);
+    }
+    for (var dy2 = -5; dy2 <= 5; dy2++) for (var dx2 = -5; dx2 <= 5; dx2++){
+      if (dx2 * dx2 + dy2 * dy2 > 25) continue;
+      setCell(cx + dx2, top + 8 + dy2, LAVA);
+    }
+    for (var s = 0; s < 240; s++){
+      var sx = (Math.random() * COLS) | 0;
+      var side = sx < cx ? -1 : 1;
+      var dw = 8 + ((ROWS - 1 - top) * 0.7) + 2 + Math.random() * 30;
+      setCell(cx + side * dw | 0, ROWS - 1 - ((Math.random() * 6) | 0), SAND);
+    }
+  }
+  function presetDam(){
+    clearAll();
+    var cx = (COLS / 2) | 0, floor = ROWS - 1;
+    for (var x = 0; x < COLS; x++) setCell(x, floor, STONE);
+    for (var y = floor - 60; y <= floor - 1; y++){
+      setCell(cx - 16, y, STONE);
+      setCell(cx - 15, y, STONE);
+    }
+    for (var wx = 0; wx <= cx - 18; wx++)
+      for (var wy = floor - 45; wy <= floor - 1; wy++) setCell(wx, wy, WATER);
+    for (var sx2 = cx + 4; sx2 < COLS; sx2++)
+      for (var h = 0; h < 10; h++) setCell(sx2, floor - h, SAND);
+  }
+  function presetFuse(){
+    clearAll();
+    var cx = (COLS / 2) | 0, floor = ROWS - 1;
+    for (var x = 0; x < COLS; x++) setCell(x, floor, STONE);
+    for (var fx = 8; fx <= cx + 20; fx++){
+      setCell(fx, floor - 1, GUNPOWDER);
+      setCell(fx, floor - 2, GUNPOWDER);
+    }
+    for (var wx2 = cx + 24; wx2 <= cx + 36; wx2++)
+      for (var wy2 = floor - 1; wy2 >= floor - 12; wy2--) setCell(wx2, wy2, WOOD);
+    for (var ix = 3; ix <= 7; ix++) setCell(ix, floor - 2, FIRE);
+  }
+  function presetRain(){
+    clearAll();
+    for (var x = 0; x < COLS; x++){
+      var h = 18 + ((Math.sin(x * 0.045) * 10 + Math.sin(x * 0.013 + 2) * 8) | 0);
+      for (var y = ROWS - 1; y >= ROWS - h; y--) setCell(x, y, SAND);
+      for (var ry = 2; ry <= 10; ry++) setCell(x, ry, WATER);
+    }
+    for (var px2 = (COLS * 0.3) | 0; px2 < (COLS * 0.3) + 4; px2++)
+      for (var py = ROWS - 40; py < ROWS; py++) setCell(px2, py, STONE);
+  }
+  document.getElementById("volcanoBtn").addEventListener("click", presetVolcano);
+  document.getElementById("damBtn").addEventListener("click", presetDam);
+  document.getElementById("fuseBtn").addEventListener("click", presetFuse);
+  document.getElementById("rainBtn").addEventListener("click", presetRain);
+
+  var gravBtn = document.getElementById("gravBtn");
+  function toggleGravity(){
+    gdir = gdir === 1 ? -1 : (gdir === -1 ? 0 : 1);
+    gravBtn.textContent = gdir === 1 ? "Gravity: down" : (gdir === -1 ? "Gravity: up" : "Gravity: none");
+    gravBtn.classList.toggle("active", gdir !== 1);
+  }
+  gravBtn.addEventListener("click", toggleGravity);
+
+  var windWrap = document.getElementById("windWrap");
+  var windDir = document.getElementById("windDir");
+  function updateWindUI(){
+    if (windX === 0 && windY === 0){
+      windWrap.style.display = "none";
+      return;
+    }
+    windWrap.style.display = "";
+    windDir.textContent = (windY < 0 ? "↑" : windY > 0 ? "↓" : "") + (windX < 0 ? "←" : windX > 0 ? "→" : "");
+  }
+  function setWind(dx, dy){ windX = dx; windY = dy; updateWindUI(); }
+  function releaseWind(dx, dy){
+    if (windX === dx && windY === dy) setWind(0, 0);
   }
 
   function paintAt(cx, cy){
@@ -471,6 +934,7 @@
         shade[i] = (Math.random() * SHADES) | 0;
         if (mat === FIRE) life[i] = randFireLife();
         else if (mat === LAVA) life[i] = randLavaHeat();
+        else if (mat === GEN) life[i] = genVariant;
       }
     }
   }
@@ -531,11 +995,22 @@
     else {
       isEraser = false;
       activeMat = name === "sand" ? SAND : name === "water" ? WATER : name === "oil" ? OIL
-                : name === "stone" ? STONE : name === "fire" ? FIRE : LAVA;
+                : name === "stone" ? STONE : name === "fire" ? FIRE : name === "lava" ? LAVA
+                : name === "acid" ? ACID : name === "plant" ? PLANT : name === "wood" ? WOOD
+                : name === "gunpowder" ? GUNPOWDER : GEN;
     }
   }
   matButtons.forEach(function(b){
     b.addEventListener("click", function(){ selectMat(b.getAttribute("data-mat")); });
+  });
+
+  var genButtons = Array.prototype.slice.call(document.querySelectorAll(".genv"));
+  function setGenVariant(v){
+    genVariant = v & 3;
+    genButtons.forEach(function(b, idx){ b.classList.toggle("active", idx === genVariant); });
+  }
+  genButtons.forEach(function(b){
+    b.addEventListener("click", function(){ setGenVariant(+b.getAttribute("data-genv")); });
   });
 
   var brushEl = document.getElementById("brush");
@@ -556,6 +1031,14 @@
     setGrain(g);
   });
 
+  var speedEl = document.getElementById("speed");
+  var speedVal = document.getElementById("speedVal");
+  var timeSpeed = 1, stepAcc = 0;
+  speedEl.addEventListener("input", function(){
+    timeSpeed = +speedEl.value;
+    speedVal.textContent = timeSpeed;
+  });
+
   function clearAll(){ grid.fill(EMPTY); }
   document.getElementById("clearBtn").addEventListener("click", clearAll);
 
@@ -574,11 +1057,28 @@
     else if (e.key === "4") selectMat("stone");
     else if (e.key === "5") selectMat("fire");
     else if (e.key === "6") selectMat("lava");
-    else if (e.key === "7") selectMat("eraser");
+    else if (e.key === "7") selectMat("acid");
+    else if (e.key === "8") selectMat("plant");
+    else if (e.key === "9") selectMat("wood");
+    else if (e.key === "0") selectMat("gunpowder");
+    else if (e.key === "e" || e.key === "E") selectMat("eraser");
+    else if (e.key === "v" || e.key === "V") setGenVariant(genVariant + 1);
+    else if (e.key === "g" || e.key === "G") toggleGravity();
+    else if (e.key === "s" || e.key === "S") toggleSound();
     else if (e.key === "[" || e.key === "-") setBrush(brushSize - 1);
     else if (e.key === "]" || e.key === "+" || e.key === "=") setBrush(brushSize + 1);
     else if (e.key === "c" || e.key === "C") clearAll();
     else if (e.key === " "){ togglePause(); e.preventDefault(); }
+    else if (e.key === "ArrowLeft"){ setWind(-1, 0); e.preventDefault(); }
+    else if (e.key === "ArrowRight"){ setWind(1, 0); e.preventDefault(); }
+    else if (e.key === "ArrowUp"){ setWind(0, -1); e.preventDefault(); }
+    else if (e.key === "ArrowDown"){ setWind(0, 1); e.preventDefault(); }
+  });
+  window.addEventListener("keyup", function(e){
+    if (e.key === "ArrowLeft") releaseWind(-1, 0);
+    else if (e.key === "ArrowRight") releaseWind(1, 0);
+    else if (e.key === "ArrowUp") releaseWind(0, -1);
+    else if (e.key === "ArrowDown") releaseWind(0, 1);
   });
 
   var stage = document.getElementById("stage");
@@ -604,10 +1104,18 @@
     lastT = now;
     fpsFrames = 0;
     countEl.textContent = particleCount;
+    if (actx && rumbleGain){
+      var target = (sfxOn && lavaCount > 0) ? Math.min(0.15, 0.02 + lavaCount / 4000) : 0;
+      rumbleGain.gain.setTargetAtTime(target, actx.currentTime, 0.2);
+      if (sfxOn && fireCount > 0 && Math.random() < 0.8) sfxCrackle();
+    }
   }, 500);
 
   var loop = function(){
-    if (!paused) step();
+    if (!paused){
+      stepAcc += timeSpeed;
+      while (stepAcc >= 1){ step(); stepAcc -= 1; }
+    }
     if (painting){
       var saved = isEraser;
       if (eraseMode) isEraser = true;
@@ -617,6 +1125,12 @@
     render();
     fpsFrames++;
     requestAnimationFrame(loop);
+  };
+
+  window.__sandDebug = function(){
+    var n = {};
+    for (var i = 0; i < COLS * ROWS; i++) n[grid[i]] = (n[grid[i]] || 0) + 1;
+    return n;
   };
 
   selectMat("sand");
