@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebVibes — browser experiences coded by local LLMs</title>
+<meta name="description" content="Self-contained HTML projects written prompt-by-prompt by local LLMs. No cloud, no API keys, no hosted assistants — serve it and play.">
+<style>
+  :root {
+    --bg: #0a0d13;
+    --panel: #121722;
+    --panel-edge: rgba(255, 255, 255, 0.07);
+    --text: #e8ecf3;
+    --muted: #9aa4b5;
+    --accent-a: #f7b733;
+    --accent-b: #fc4a1a;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    background:
+      radial-gradient(1100px 500px at 85% -10%, rgba(252, 74, 26, 0.16), transparent 60%),
+      radial-gradient(900px 480px at 8% -12%, rgba(247, 183, 51, 0.12), transparent 55%),
+      var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .wrap { width: min(1100px, 92%); margin: 0 auto; }
+
+  header.hero { padding: 72px 0 40px; text-align: center; }
+  .kicker {
+    display: inline-block;
+    font-size: 13px;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border: 1px solid var(--panel-edge);
+    background: rgba(255, 255, 255, 0.03);
+    border-radius: 999px;
+    padding: 7px 16px;
+    margin-bottom: 22px;
+  }
+  h1 {
+    font-size: clamp(44px, 8vw, 84px);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.02;
+  }
+  h1 .grad {
+    background: linear-gradient(92deg, var(--accent-a), var(--accent-b));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .tagline {
+    margin: 18px auto 0;
+    max-width: 640px;
+    color: var(--muted);
+    font-size: clamp(16px, 2.2vw, 19px);
+    line-height: 1.55;
+  }
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    justify-content: center;
+    margin-top: 26px;
+  }
+  .badge {
+    font-size: 13px;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--panel-edge);
+    border-radius: 999px;
+    padding: 6px 14px;
+  }
+  .badge b { color: var(--accent-a); font-weight: 600; }
+
+  main { flex: 1; padding: 26px 0 64px; }
+  .section-title {
+    font-size: 14px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 26px 0 18px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+    gap: 22px;
+  }
+  a.card {
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--panel-edge);
+    border-radius: 16px;
+    overflow: hidden;
+    text-decoration: none;
+    color: inherit;
+    transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+  a.card:hover, a.card:focus-visible {
+    transform: translateY(-4px);
+    border-color: rgba(252, 74, 26, 0.55);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(252, 74, 26, 0.25);
+    outline: none;
+  }
+  .shot { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: #000; }
+  .shot img {
+    width: 100%; height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.35s ease;
+  }
+  a.card:hover .shot img { transform: scale(1.045); }
+  .shot::after {
+    content: "";
+    position: absolute; inset: 0;
+    background: linear-gradient(to top, rgba(10, 13, 19, 0.55), transparent 45%);
+    pointer-events: none;
+  }
+  .card-body { padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+  .card-body h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+  .card-body p { color: var(--muted); font-size: 14.5px; line-height: 1.55; flex: 1; }
+  .cta {
+    align-self: flex-start;
+    margin-top: 4px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--accent-a);
+    border: 1px solid rgba(247, 183, 51, 0.35);
+    background: rgba(247, 183, 51, 0.08);
+    border-radius: 999px;
+    padding: 7px 16px;
+    transition: background 0.18s ease, color 0.18s ease;
+  }
+  a.card:hover .cta { background: rgba(247, 183, 51, 0.18); color: #ffd76a; }
+
+  footer {
+    border-top: 1px solid var(--panel-edge);
+    padding: 26px 0 34px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13.5px;
+    line-height: 1.7;
+  }
+  footer a { color: var(--accent-a); text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <span class="kicker">Local LLM &middot; Prompt by prompt</span>
+    <h1>Web<span class="grad">Vibes</span></h1>
+    <p class="tagline">
+      Self-contained browser experiences, written entirely by local LLMs —
+      no cloud, no API keys, no hosted assistants. Every folder is a project
+      you can serve and play.
+    </p>
+    <div class="badges">
+      <span class="badge"><b>No</b> cloud</span>
+      <span class="badge"><b>No</b> API keys</span>
+      <span class="badge"><b>No</b> build step</span>
+      <span class="badge"><b>100%</b> local hardware</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="section-title">Projects</div>
+  <div class="grid">
+
+    <!-- To add a project: copy one card block, point href at the
+         subfolder's main HTML file and src at its main screenshot. -->
+    <a class="card" href="Ralley3D/index.html">
+      <div class="shot">
+        <img src="Ralley3D/screenshot.png" alt="Rally Legends in-game — racing the Finnish gravel forest at sunset" loading="lazy">
+      </div>
+      <div class="card-body">
+        <h2>Ralley3D — Rally Legends</h2>
+        <p>
+          A realistic 3D rally racing game that runs entirely in the browser:
+          four procedurally grown stages, three WRC cars with distinct handling,
+          arcade-sim physics with handbrake drifts, fully synthesized engine
+          audio, day/night and weather, and AI opponents.
+        </p>
+        <span class="cta">Launch &#9656;</span>
+      </div>
+    </a>
+
+    <a class="card" href="FallingSand/index.html">
+      <div class="shot">
+        <img src="FallingSand/screenshot.png" alt="FallingSand — a glowing lava pool spreading beside water and a sand cone on a stone floor" loading="lazy">
+      </div>
+      <div class="card-body">
+        <h2>FallingSand — Sand, Fire &amp; Lava</h2>
+        <p>
+          A falling-sand cellular automaton in a single self-contained HTML
+          file: paint sand, water, oil, stone, fire and lava. Sand piles up and
+          sinks, water pools and spreads, oil floats and burns, fire rises and
+          dies, and lava melts rock before quenching into steam.
+        </p>
+        <span class="cta">Launch &#9656;</span>
+      </div>
+    </a>
+
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    Every project in this repo was written prompt-by-prompt by a model running on
+    local hardware. Current crew: OpenCode / Basalt, powered by Qwen4-35B-A3B.<br>
+    <a href="https://github.com/morbobon/WebVibes">github.com/morbobon/WebVibes</a>
+  </div>
+</footer>
+
+</body>
+</html>

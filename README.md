@@ -7,14 +7,6 @@ self-contained browser experience: serve it and play.
 
 **Current crew:** OpenCode / Basalt, powered by Qwen4-35B-A3B — all local.
 
-## Rules
-
-Every folder in this repo is a subproject, and every subproject must include:
-
-1. **A subsection description** — a short, engaging description of what it is.
-2. **A reproduction prompt** — the prompt that recreates the subproject from scratch.
-3. **A screenshot** — an image of the subproject running.
-
 ## Subprojects
 
 ### Ralley3D — Rally Legends
