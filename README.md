@@ -1,11 +1,14 @@
 # WebVibes
 
+**Live page:** [morbobon.github.io/WebVibes](https://morbobon.github.io/WebVibes/)
+
 WebVibes are HTML projects entirely coded using local LLMs — no cloud, no API
 keys, no hosted assistants. Every project in this repo was written
 prompt-by-prompt by a model running on local hardware, and every folder is a
 self-contained browser experience: serve it and play.
 
-**Current crew:** OpenCode / Basalt, powered by Qwen4-35B-A3B — all local.
+**Current crew:** [OpenCode](https://opencode.ai) / [Basalt](https://basalt.jgulfo.com),
+powered by [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) — all local.
 
 ## Subprojects
 
