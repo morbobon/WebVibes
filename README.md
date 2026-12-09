@@ -285,11 +285,11 @@ ring of stones around the pit; the fire is the only strong light source.
   forward while keeping their natural stagger. The bottom UI is two compact
   collapsible panels (fuel / presets); the top-right fire stats start
   minimised to a heat chip and expand on click.
-- Ground feedback: a scorch decal of procedural charred crust — radial
-  fade, cracked fissures and ash speckle — drawn unlit so firelight never
-  turns the burnt patch into lit brown mud; its size and darkness track
-  the fire's live size and history, with a pale ash bloom over it and the
-  glowing char-coal bed under the stack; heat shimmer omitted.
+- Ground feedback: a pale ash bloom capped inside the stone ring that
+  grows with the fire's live size and history, the glowing char-coal bed
+  under the stack, and warm light bleed pooled on the surrounding ground;
+  an earlier expanding scorch decal was removed — as a transparent disc it
+  stretched past the stones and read as junk; heat shimmer omitted.
 - Environment: a 76 m subdivided ground plane displaced by layered fBm value
   noise (large uneven structures plus fine bumps, kept flat around the pit),
   with a tileable soil color texture and matching normal map built from the

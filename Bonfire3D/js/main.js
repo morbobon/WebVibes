@@ -48,19 +48,9 @@
   bleed.layers.set(1);
   scene.add(bleed);
 
-  /* scorch decal + ash pile (grow with fire history). The scorch is an
-     unlit basic-material darkening — pure char colour with cracked-fissure
-     texture — so firelight never turns the burnt patch into lit brown mud */
-  var scorch = new THREE.Mesh(
-    new THREE.CircleGeometry(1, 32),
-    new THREE.MeshBasicMaterial({
-      map: TEX.charGround(), transparent: true, opacity: 0.55, depthWrite: false
-    }));
-  scorch.rotation.x = -Math.PI / 2;
-  scorch.position.y = 0.012;
-  scorch.renderOrder = 1;
-  scene.add(scorch);
-
+  /* ash bloom under the fire (grows with fire history, kept inside the
+     stone ring). No scorch decal: an expanding transparent disc stretched
+     past the stones and read as junk on the ground */
   var ashPile = new THREE.Mesh(
     new THREE.CircleGeometry(1, 28),
     new THREE.MeshStandardMaterial({
@@ -249,7 +239,6 @@
   var simTime = 0;
   var intensity = 0.3;
   var ashAmount = 0;
-  var scorchAmount = 0.5;
   var bedAcc = 0;
   var coalSparkAcc = 0;
   var emberAcc = 0;
@@ -1210,15 +1199,11 @@
 
     fx.setGlow(intensity, simTime);
 
-    /* scorch + ash growth: the burnt patch tracks the fire's live size as
-       well as its history, so a big blaze blackens a big patch */
-    if (intensity > 0.3) scorchAmount = Math.min(4.5, scorchAmount + dt * intensity * 0.016);
-    var sc = 0.9 + Math.min(3.6, scorchAmount * 0.5 + intensity * 1.1);
-    scorch.scale.set(sc, sc, 1);
-    scorch.material.opacity = Math.min(0.9, 0.3 + scorchAmount * 0.1 + intensity * 0.22);
-    var as = 0.5 + Math.min(2.1, ashAmount * 0.22 + intensity * 0.35);
+    /* ash bloom tracks the fire's live size as well as its history, but
+       stays capped inside the stone ring */
+    var as = 0.5 + Math.min(1.3, ashAmount * 0.16 + intensity * 0.25);
     ashPile.scale.set(as, as, 1);
-    ashPile.material.opacity = 0.16 + Math.min(0.5, ashAmount * 0.045 + intensity * 0.12);
+    ashPile.material.opacity = 0.14 + Math.min(0.3, ashAmount * 0.035 + intensity * 0.09);
   }
 
   /* the coal bed tracks the wood fire: glow climbs with heat while wood
@@ -1427,7 +1412,6 @@
     fx.clear();
     field.clear();
     ashAmount = 0;
-    scorchAmount = 0.5;
     intensity = 0.3;
     bedGlow = 0;
     bed.visible = false;
@@ -1481,7 +1465,6 @@
     addItem('oil', { instant: true, silent: true });
     for (var i = 0; i < 8; i++) makeCoal(rnd(-0.7, 0.7), rnd(-0.7, 0.7), rnd(15, 40));
     ashAmount = 1.4;
-    scorchAmount = 1.9;
     intensity = 1.35;
   }
 
