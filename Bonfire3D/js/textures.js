@@ -477,6 +477,81 @@
       });
     },
 
+    /* Charred ground crust for the scorch decal: blackened soil crossed by
+       cracked fissures, dusted with ash, fading out radially. Used as both
+       map and bumpMap so the burnt patch catches the firelight in relief. */
+    charGround: function () {
+      return cached('charGround', function () {
+        var c = makeCanvas(256), g = c.getContext('2d');
+        g.clearRect(0, 0, 256, 256);
+        var grad = g.createRadialGradient(128, 128, 14, 128, 128, 126);
+        grad.addColorStop(0, 'rgba(16,10,7,0.96)');
+        grad.addColorStop(0.5, 'rgba(11,8,6,0.85)');
+        grad.addColorStop(0.78, 'rgba(9,7,5,0.4)');
+        grad.addColorStop(1, 'rgba(9,7,5,0)');
+        g.fillStyle = grad;
+        g.fillRect(0, 0, 256, 256);
+        /* cracked fissures radiating through the crust */
+        g.lineCap = 'round';
+        var v, s, x, y, a, pts;
+        for (v = 0; v < 26; v++) {
+          a = rnd(0, 6.283);
+          x = 128 + Math.cos(a) * rnd(6, 40);
+          y = 128 + Math.sin(a) * rnd(6, 40);
+          pts = [[x, y]];
+          var steps = 4 + ((Math.random() * 7) | 0);
+          for (s = 0; s < steps; s++) {
+            a += rnd(-0.8, 0.8);
+            x += Math.cos(a) * rnd(7, 18);
+            y += Math.sin(a) * rnd(7, 18);
+            pts.push([x, y]);
+          }
+          g.strokeStyle = 'rgba(0,0,0,0.85)';
+          g.lineWidth = rnd(1.2, 2.6);
+          strokePath(g, pts);
+          g.strokeStyle = 'rgba(90,82,74,0.28)';
+          g.lineWidth = rnd(0.5, 1.1);
+          strokePath(g, pts);
+        }
+        /* ash dust speckles toward the rim */
+        var i2, ax, ay, ar;
+        for (i2 = 0; i2 < 130; i2++) {
+          ax = rnd(20, 236); ay = rnd(20, 236); ar = rnd(0.6, 2.2);
+          var d2 = Math.hypot(ax - 128, ay - 128);
+          if (d2 < 60) continue;
+          g.fillStyle = 'rgba(126,118,110,' + rnd(0.08, 0.3).toFixed(2) + ')';
+          g.beginPath();
+          g.arc(ax, ay, ar, 0, 6.283);
+          g.fill();
+        }
+        return toTex(c);
+      });
+    },
+
+    /* Pale ash bloom for the pile under the fire: soft grey blotches and
+       fine speckle, radially faded. */
+    ash: function () {
+      return cached('ash', function () {
+        var c = makeCanvas(128), g = c.getContext('2d');
+        g.clearRect(0, 0, 128, 128);
+        var grad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+        grad.addColorStop(0, 'rgba(150,144,138,0.75)');
+        grad.addColorStop(0.55, 'rgba(120,114,108,0.4)');
+        grad.addColorStop(1, 'rgba(110,104,98,0)');
+        g.fillStyle = grad;
+        g.fillRect(0, 0, 128, 128);
+        var i, x, y, r;
+        for (i = 0; i < 90; i++) {
+          x = rnd(10, 118); y = rnd(10, 118); r = rnd(0.5, 1.6);
+          g.fillStyle = 'rgba(190,184,176,' + rnd(0.1, 0.4).toFixed(2) + ')';
+          g.beginPath();
+          g.arc(x, y, r, 0, 6.283);
+          g.fill();
+        }
+        return toTex(c);
+      });
+    },
+
     /* Small gray flake for ash / debris. */
     flake: function () {
       return cached('flake', function () {

@@ -48,11 +48,14 @@
   bleed.layers.set(1);
   scene.add(bleed);
 
-  /* scorch decal + ash pile (grow with fire history) */
+  /* scorch decal + ash pile (grow with fire history): charred crust with a
+     bump-mapped crack relief, and a pale ash bloom over it */
   var scorch = new THREE.Mesh(
     new THREE.CircleGeometry(1, 32),
-    new THREE.MeshBasicMaterial({
-      map: TEX.soft(), color: 0x000000, transparent: true, opacity: 0.55, depthWrite: false
+    new THREE.MeshStandardMaterial({
+      map: TEX.charGround(), bumpMap: TEX.charGround(), bumpScale: 0.6,
+      color: 0xffffff, transparent: true, opacity: 0.55,
+      roughness: 1, depthWrite: false
     }));
   scorch.rotation.x = -Math.PI / 2;
   scorch.position.y = 0.012;
@@ -62,13 +65,41 @@
   var ashPile = new THREE.Mesh(
     new THREE.CircleGeometry(1, 28),
     new THREE.MeshStandardMaterial({
-      map: TEX.soft(), color: 0x33302c, transparent: true, opacity: 0.10,
+      map: TEX.ash(), bumpMap: TEX.ash(), bumpScale: 0.35,
+      color: 0x9a948c, transparent: true, opacity: 0.10,
       roughness: 1, depthWrite: false
     }));
   ashPile.rotation.x = -Math.PI / 2;
   ashPile.position.y = 0.02;
   ashPile.renderOrder = 2;
   scene.add(ashPile);
+
+  /* char-coal bed under the fire: a crust of glowing chunks that wakes with
+     the wood fire, climbs as heat rises, and flattens, greys and fades as
+     the fire dies — the bed of coals a real stack sits on */
+  var bed = new THREE.Group();
+  var bedChunks = [];
+  (function buildBed() {
+    var geo = new THREE.IcosahedronGeometry(1, 1);
+    for (var i = 0; i < 44; i++) {
+      var m = new THREE.MeshStandardMaterial({
+        color: 0x1a120c, roughness: 0.92, flatShading: true,
+        emissive: 0xd82600, emissiveIntensity: 0,
+        transparent: true, opacity: 0
+      });
+      var chunk = new THREE.Mesh(geo, m);
+      var a = rnd(0, 6.283), d = Math.sqrt(Math.random()) * 0.78;
+      var s = rnd(0.06, 0.14);
+      chunk.position.set(Math.cos(a) * d, s * 0.5, Math.sin(a) * d);
+      chunk.scale.set(s * rnd(0.8, 1.4), s * rnd(0.9, 1.3), s * rnd(0.8, 1.4));
+      chunk.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
+      bed.add(chunk);
+      bedChunks.push({ mesh: chunk, mat: m, seed: rnd(0, 10) });
+    }
+    bed.visible = false;
+    scene.add(bed);
+  })();
+  var bedGlow = 0;
 
   /* lights */
   scene.add(new THREE.HemisphereLight(0x1c2a40, 0x05060a, 0.34));
@@ -257,9 +288,16 @@
       var a = _teepeeN * 2.399963 + rnd(-0.3, 0.3);
       _teepeeN++;
       var L = b.length, rad = b.radius;
-      /* small pieces rest near the middle, big ones towards the edges */
-      var Rb = 0.3 + rad + clamp(item.def.mass * 0.09, 0, 0.55);
-      var E = clamp(rnd(1.02, 1.3) - (L - 0.9) * 0.22, 0.78, 1.32);
+      /* a physically plausible cone: every piece aims its tip at one shared
+         apex region above the coal bed, so the tips cross and lean on each
+         other instead of hovering at random heights. The elevation comes
+         from the piece's own length (short pieces steeper, beams shallow),
+         and the base ring from where that length actually reaches the apex,
+         clamped wide enough that nothing stands near-vertical. */
+      var H = 0.62 + rad * 2 + rnd(-0.06, 0.06);
+      var s = clamp(H / L, 0.42, 0.92);
+      var E = Math.asin(s);
+      var Rb = clamp(L * Math.cos(E) + rnd(-0.12, 0.12), 0.34, 1.6);
       var ca = Math.cos(a), sa = Math.sin(a);
       var dir = new THREE.Vector3(-ca * Math.cos(E), Math.sin(E), -sa * Math.cos(E));
       /* sink the axis base so the lowest rim of the tilted log (rad*cos(E)
@@ -619,16 +657,20 @@
 
   var _v = new THREE.Vector3();
   var _q = new THREE.Quaternion();
+  var _ax = new THREE.Vector3();
+  var _tv = new THREE.Vector3();
   var _box = new THREE.Box3();
 
-  /* how many solid neighbours still stand close enough to lean on */
+  /* how many teepee neighbours still stand close enough to lean on — a
+     piece that has toppled or lies flat supports nothing */
   function supportNear(item) {
     var n = 0, p = item.group.position;
     for (var j = 0; j < items.length; j++) {
       var o = items[j];
       if (o === item || !o.group) continue;
       if (o.state !== 'wait' && o.state !== 'burn') continue;
-      if (o.def.liquid) continue;
+      if (o.def.liquid || o.fall) continue;
+      if (!o.rest.teepee) continue;
       var dx = o.group.position.x - p.x, dz = o.group.position.z - p.z;
       if (dx * dx + dz * dz < 2.1) n++;
     }
@@ -919,12 +961,34 @@
         }
       }
 
+      /* charring shortens the piece, so it slips down against its
+         neighbours before it lets go: a bounded lean that tracks the char
+         instead of a frozen mid-air pose with a growing gap at the tips */
+      if (item.group && item.rest.teepee && !item.fall && item.char > 0.3 &&
+          item.state === 'burn') {
+        var slipTarget = clamp(item.char - 0.3, 0, 0.4) * 1.5;
+        var slip = slipTarget - (item.slide || 0);
+        if (slip > 0.0005) {
+          var la = _v.set(1, 0, 0).applyQuaternion(item.group.quaternion);
+          var td = _tv.set(-item.group.position.x, 0, -item.group.position.z);
+          if (td.lengthSq() > 1e-6) {
+            td.normalize();
+            _ax.crossVectors(la, td);
+            if (_ax.lengthSq() > 1e-6) {
+              _ax.normalize();
+              _q.setFromAxisAngle(_ax, Math.min(slip, 0.06));
+              item.group.quaternion.premultiply(_q);
+              item.slide = (item.slide || 0) + Math.min(slip, 0.06);
+            }
+          }
+        }
+      }
       /* lose support and topple: a teepee piece stands only while its
          neighbours stand. When they burn away — or it chars through — it
          tumbles down onto the coal bed instead of hovering mid-lean */
       if (item.group && item.rest.teepee && !item.fall &&
           (item.state === 'wait' || item.state === 'burn')) {
-        if (item.char > 0.62 || supportNear(item) === 0) {
+        if (item.char > 0.55 || supportNear(item) === 0) {
           var ax = rnd(0, 6.283);
           item.fall = {
             axis: new THREE.Vector3(Math.cos(ax), 0, Math.sin(ax)),
@@ -1109,13 +1173,14 @@
     if (hot > 0) _tint.lerp(_FIREW_HOT, hot);
     fireWide.color.copy(_tint);
 
-    /* ember bed glow under the stack + warm bleed pooled on the ground */
+    /* ember bed glow under the stack + warm bleed pooled on the ground:
+       the coal bed's own glow lifts both as the wood fire climbs */
     emberLight.intensity = (0.25 + 0.95 * intensity) * flick *
-      (coals.length ? 1 : 0.55);
+      (coals.length ? 1 : 0.55) + bedGlow * 1.1 * flick;
     var bs = 0.8 + 0.25 * (SETTINGS.flameScale || 1);
     bleed.scale.set(bs, bs, 1);
     bleed.material.opacity = (0.10 + 0.22 * intensity +
-      0.05 * Math.min(1, coals.length / 6)) * (0.85 + 0.15 * flick);
+      0.05 * Math.min(1, coals.length / 6) + bedGlow * 0.03) * (0.85 + 0.15 * flick);
     bleed.material.color.copy(_tint);
 
     /* in-smoke lighting: the fire's power drives the warm light and
@@ -1129,13 +1194,55 @@
 
     fx.setGlow(intensity, simTime);
 
-    /* scorch + ash growth */
+    /* scorch + ash growth: the burnt patch tracks the fire's live size as
+       well as its history, so a big blaze blackens a big patch */
     if (intensity > 0.3) scorchAmount = Math.min(4.5, scorchAmount + dt * intensity * 0.016);
-    var sc = 0.9 + Math.min(3.3, scorchAmount * 0.55);
+    var sc = 0.9 + Math.min(3.6, scorchAmount * 0.5 + intensity * 1.1);
     scorch.scale.set(sc, sc, 1);
-    var as = 0.5 + Math.min(2.1, ashAmount * 0.22);
+    scorch.material.opacity = Math.min(0.9, 0.3 + scorchAmount * 0.1 + intensity * 0.22);
+    var as = 0.5 + Math.min(2.1, ashAmount * 0.22 + intensity * 0.35);
     ashPile.scale.set(as, as, 1);
-    ashPile.material.opacity = 0.22 + Math.min(0.38, ashAmount * 0.045);
+    ashPile.material.opacity = 0.16 + Math.min(0.5, ashAmount * 0.045 + intensity * 0.12);
+  }
+
+  /* the coal bed tracks the wood fire: glow climbs with heat while wood
+     burns, and once the wood is gone it cools slowly, flattens, greys and
+     fades out instead of blinking off */
+  function updateBed(dt) {
+    var woodHeat = 0, i, it;
+    for (i = 0; i < items.length; i++) {
+      it = items[i];
+      if (it.state !== 'burn' || it.def.liquid || it.def.powder) continue;
+      woodHeat += it.def.flameMul * 0.3 *
+        (0.4 + 0.6 * clamp(it.fuel / it.def.fuel, 0, 1));
+    }
+    var target = clamp(woodHeat * 1.5, 0, 1);
+    if (woodHeat > 0.001) {
+      bedGlow += (target - bedGlow) * (1 - Math.exp(-dt * 0.7));
+    } else {
+      bedGlow -= bedGlow * (1 - Math.exp(-dt * 0.1));
+      if (bedGlow < 0.004) bedGlow = 0;
+    }
+    bed.visible = bedGlow > 0.004;
+    if (!bed.visible) return;
+    var size = 0.8 + 0.5 * clamp(intensity / 1.5, 0, 1);
+    /* flattens as it dies: the crust sinks into the ash */
+    bed.scale.set(size, 0.35 + 0.65 * bedGlow, size);
+    for (i = 0; i < bedChunks.length; i++) {
+      var c = bedChunks[i];
+      var fl = 0.62 + 0.38 * (
+        Math.sin(simTime * 2.3 + c.seed * 9) * 0.5 +
+        Math.sin(simTime * 3.7 + c.seed * 5) * 0.3 +
+        Math.sin(simTime * 1.1 + c.seed * 13) * 0.45) / 1.25;
+      /* deep red coals, not a yellow wash: keep the emissive well below the
+         tone-mapping clip so the crust reads as char and only the glow is
+         ember-red — the additive bleed would push it yellow otherwise */
+      c.mat.emissiveIntensity = bedGlow * fl * 0.6;
+      /* cooling coals grey out as the bed dies */
+      var grey = 1 - bedGlow;
+      c.mat.color.setRGB(0.08 + 0.1 * grey, 0.05 + 0.09 * grey, 0.03 + 0.09 * grey);
+      c.mat.opacity = clamp(bedGlow * 2.2 - 0.12, 0, 1);
+    }
   }
 
   /* ------------------------------------------------------------------ UI */
@@ -1302,6 +1409,8 @@
     ashAmount = 0;
     scorchAmount = 0.5;
     intensity = 0.3;
+    bedGlow = 0;
+    bed.visible = false;
     if (noSeed) return;
     seedInitial(true);
     toast('Fire reset — a fresh pile is glowing.');
@@ -1403,6 +1512,7 @@
 
     updateItems(dt);
     updateCoals(dt);
+    updateBed(dt);
     updateSurges(dt);
     updateFlashes(dt);
     updateFire(dt);

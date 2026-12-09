@@ -292,7 +292,7 @@
   var DEFS = {
     kindling: {
       label: 'Kindling', icon: SVG_TWIGS, key: '1',
-      ignite: [2.5, 5], burnTime: 9, fuel: 1.0, mass: 0.35, teepee: true, ca: true,
+      ignite: [2.5, 5], burnTime: 9, fuel: 1.0, mass: 0.35, ca: true,
       /* [rate, lift, spread, rise]: vapour given off per second, how far it
          rises above the surface, spawn spread and its upward speed */
       evap: [0.5, 0.12, 0.3, 0.3],

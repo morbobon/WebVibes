@@ -227,8 +227,14 @@ ring of stones around the pit; the fire is the only strong light source.
   lowest vertex sinks a hair below the ground at any tilt, and stays seated
   while it shrinks — no floating logs; each piece also topples, tumbling
   onto the coal bed with a damped spin once its neighbours burn away or it
-  chars through, so nothing hovers unsupported; a red
-  ember light glows under the stack through the gaps, and an additive
+  chars through, so nothing hovers unsupported. The wood stacks as a
+  physically plausible cone: every piece aims its tip at one shared apex
+  (elevation from its own length, base ring where that length reaches),
+  kindling lies as a flat tinder pile, charring pieces slip down against
+  their neighbours before toppling, and fallen pieces support nothing. A
+  bed of forty-odd char-coal chunks glows red under the stack while wood
+  burns — climbing with heat, then flattening, greying and fading as the
+  fire dies — a red ember light lifts with it, and an additive
   radial decal pools warm light bleed on the surrounding ground.
 - Fuels (fuel panel + keys 1-0): kindling, split log, oak beam, gasoline, oil,
   firecrackers, gunpowder, paper, charcoal and spirit.
@@ -277,8 +283,11 @@ ring of stones around the pit; the fire is the only strong light source.
   forward while keeping their natural stagger. The bottom UI is two compact
   collapsible panels (fuel / presets); the top-right fire stats start
   minimised to a heat chip and expand on click.
-- Ground feedback: a growing scorch decal and ash pile under the fire, a coal
-  bed of pulsing emissive coals; heat shimmer omitted.
+- Ground feedback: a scorch decal of procedural charred crust — radial
+  fade, cracked fissures and ash speckle used as map and bumpMap — whose
+  size and darkness track the fire's live size and history, a pale ash
+  bloom over it, and the glowing char-coal bed under the stack; heat
+  shimmer omitted.
 - Environment: a 76 m subdivided ground plane displaced by layered fBm value
   noise (large uneven structures plus fine bumps, kept flat around the pit),
   with a tileable soil color texture and matching normal map built from the
