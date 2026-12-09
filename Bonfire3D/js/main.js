@@ -71,8 +71,10 @@
 
   /* simulation settings (driven by the settings panel sliders) */
   var SETTINGS = {
-    density: 1, pSize: 1, power: 1, smoke: 1, sparks: 1,
-    wind: 0, glow: 1, autoRotate: true, ao: true, aoStrength: 1.6
+    density: 10, pSize: 1, power: 1, smoke: 1, sparks: 1,
+    wind: 0, glow: 1, autoRotate: true, ao: true, aoStrength: 1.6,
+    flameScale: 1,   /* 0.25..10 — stretches the flame column */
+    burnScale: 2     /* 0.02..1000 — multiplies every fuel's burn time */
   };
 
   /* fire particles */
@@ -180,7 +182,7 @@
   var CHAR_COLOR = new THREE.Color(0x140d08);
   var COOL_COLOR = new THREE.Color(0x35322d);
 
-  function flameHeight() { return 0.7 + intensity * 1.05; }
+  function flameHeight() { return (0.7 + intensity * 1.05) * (SETTINGS.flameScale || 1); }
 
   /* ------------------------------------------------------------- items */
 
@@ -510,7 +512,7 @@
 
         case 'burn': {
           var burnRate = def.fuel / def.burnTime;
-          item.fuel -= burnRate * dt;
+          item.fuel -= burnRate * dt / (SETTINGS.burnScale || 1);
           item.char = clamp(1 - item.fuel / def.fuel, 0, 1);
           var burn01 = clamp(item.fuel / def.fuel, 0, 1);
           applyChar(item);
@@ -755,6 +757,10 @@
     var fh = flameHeight();
     fireLight.intensity = (0.55 + 1.5 * intensity) * flick;
     fireLight.position.y = 0.55 + fh * 0.3;
+    /* a taller flame sits higher and lights a wider pool of ground */
+    var lReach = 0.75 + 0.25 * (SETTINGS.flameScale || 1);
+    fireLight.distance = 8 * lReach;
+    fireWide.distance = 8 * lReach;
     fireWide.intensity = (0.12 + 0.30 * intensity) * (0.85 + 0.15 * flick);
     fx.setGlow(intensity, simTime);
 
@@ -807,8 +813,18 @@
     on();
   }
 
-  bindSlider('s-density', 'v-density', function (v) { SETTINGS.density = v / 100; });
+  bindSlider('s-density', 'v-density', function (v) { SETTINGS.density = v; },
+    function (v) { return v + '\u00d7'; });
   bindSlider('s-size', 'v-size', function (v) { SETTINGS.pSize = v / 100; });
+  bindSlider('s-flameh', 'v-flameh', function (v) { SETTINGS.flameScale = v / 100; },
+    function (v) { return (v / 100) + '\u00d7'; });
+  bindSlider('s-burnt', 'v-burnt', function (v) {
+    /* exponential 0.02x (instant) .. 1000x (effectively endless), 1x mid-low */
+    SETTINGS.burnScale = 0.02 * Math.pow(50000, v / 100);
+  }, function (v) {
+    var s = 0.02 * Math.pow(50000, v / 100);
+    return (s < 1 ? s.toFixed(2) : s < 10 ? s.toFixed(1) : Math.round(s)) + '\u00d7';
+  });
   bindSlider('s-power', 'v-power', function (v) { SETTINGS.power = v / 100; });
   bindSlider('s-smoke', 'v-smoke', function (v) { SETTINGS.smoke = v / 100; });
   bindSlider('s-sparks', 'v-sparks', function (v) { SETTINGS.sparks = v / 100; });

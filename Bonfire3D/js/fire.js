@@ -17,6 +17,7 @@
     'varying float vLife;',
     'varying float vSeed;',
     'varying float vTint;',
+    'varying float vPix;',
     'void main() {',
     '  vLife = aLife;',
     '  vSeed = aSeed;',
@@ -24,7 +25,8 @@
     '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
     '  float grow = 1.0 + (1.0 - aLife) * 0.5;',
     '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
-    '  gl_PointSize = clamp(s, 1.0, 240.0);',
+    '  gl_PointSize = clamp(s, 1.0, 420.0);',
+    '  vPix = gl_PointSize;',
     '  gl_Position = projectionMatrix * mv;',
     '}'
   ].join('\n');
@@ -64,6 +66,7 @@
     'varying float vLife;',
     'varying float vSeed;',
     'varying float vTint;',
+    'varying float vPix;',
     NOISE_GLSL,
     'void main() {',
     '  if (vLife <= 0.0) discard;',
@@ -86,8 +89,12 @@
        ones (top) get eaten away so the column breaks into flickering
        tongues; noise scrolls upward like rising gas */
     '  vec2 pc = gl_PointCoord;',
-    '  float n1 = fbm3(pc * 2.6 + vec2(vSeed * 41.0, uTime * -1.9 + vSeed * 17.0));',
-    '  float n2 = vnoise(pc * 6.5 - vec2(uTime * 2.4, vSeed * 23.0));',
+    /* keep erosion detail per-pixel: big sprites (tall flames) get finer
+       noise so tongues stay torn instead of stretching into blobs */
+    '  float ns = clamp(vPix * 0.014, 1.0, 5.0);',
+    '  vec2 np = pc * ns;',
+    '  float n1 = fbm3(np * 2.6 + vec2(vSeed * 41.0, uTime * -1.9 + vSeed * 17.0));',
+    '  float n2 = vnoise(np * 6.5 - vec2(uTime * 2.4, vSeed * 23.0));',
     '  float erosion = n1 * 0.74 + n2 * 0.26;',
     '  float mask = smoothstep(0.24, 0.62, erosion + l * 0.55 - 0.12);',
     '  float a = t.a * mask * smoothstep(0.0, 0.12, l) * (0.22 + 0.60 * l) * mix(1.0, 0.72, vTint);',
@@ -330,11 +337,13 @@
     dripMat.uniforms.uColor.value = new THREE.Color(0x191006);
     dripMat.uniforms.uOpacity.value = 0.95;
 
-    this.flame = new Pool(5000, flameMat, 'aTint');
-    this.spark = new Pool(2500, sparkMat, null);
-    this.smoke = new Pool(1800, smokeMat, 'aDark');
-    this.debris = new Pool(900, debrisMat, null);
-    this.drip = new Pool(400, dripMat, null);
+    /* pools are sized for the density slider's full 1..100x range so raising
+       it keeps spawning visibly more particles instead of saturating a cap */
+    this.flame = new Pool(40000, flameMat, 'aTint');
+    this.spark = new Pool(12000, sparkMat, null);
+    this.smoke = new Pool(10000, smokeMat, 'aDark');
+    this.debris = new Pool(3000, debrisMat, null);
+    this.drip = new Pool(1200, dripMat, null);
 
     this.flame.points.renderOrder = 11;
     this.spark.points.renderOrder = 12;
@@ -380,12 +389,16 @@
 
     this.flamePuff = function (x, y, z, o) {
       o = o || {};
-      var size = (o.size || 0.4) * (0.75 + Math.random() * 0.6) * (settings.pSize || 1);
-      var speed = (o.speed || 2.0) * (0.7 + Math.random() * 0.7);
+      /* flameScale stretches the whole flame: launch speed drives the rise
+         height (~linear), size and spawn radius widen the column with it */
+      var fs = settings.flameScale || 1;
+      var size = (o.size || 0.4) * (0.75 + Math.random() * 0.6) *
+        (settings.pSize || 1) * (0.7 + 0.3 * fs);
+      var speed = (o.speed || 2.0) * fs * (0.7 + Math.random() * 0.7);
       var spread = o.spread === undefined ? 0.35 : o.spread;
       var ttl = (o.ttl || 0.9) * (0.7 + Math.random() * 0.7);
       var a = Math.random() * 6.283;
-      var r = Math.random() * (o.radius || 0.25);
+      var r = Math.random() * (o.radius || 0.25) * (0.7 + 0.3 * fs);
       this.flame.spawn(
         x + Math.cos(a) * r, y + Math.random() * (o.yJitter || 0.12), z + Math.sin(a) * r,
         Math.cos(a) * spread * Math.random(), speed, Math.sin(a) * spread * Math.random(),

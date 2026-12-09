@@ -174,16 +174,21 @@ ring of stones around the pit; the fire is the only strong light source.
   ranges and damping.
 - Fire: pooled GPU point-sprite particle systems with custom shaders — additive
   flames (life-based white→yellow→orange→red color ramp, per-particle tint for
-  blue spirit flames, alpha eroded by scrolling 3-octave value noise so tongues
-  tear and flicker, buoyancy, swirl turbulence, convergence toward the fire
-  axis), sparks with voronoi-cell grain, mild gravity and wind drift, smoke puffs
-  (fire-lit when young, grey or black when old, growing and dissipating), ash
-  flakes and liquid drips with gravity, plus layered additive glow sprites faking
-  bloom around the core. Pools in the thousands of particles, all small.
+  blue spirit flames, alpha eroded by scrolling 3-octave value noise whose
+  frequency scales with on-screen point size so tongues stay torn instead of
+  stretching into blobs at 10x flame scale, buoyancy, swirl turbulence,
+  convergence toward the fire axis), sparks with voronoi-cell grain, mild
+  gravity and wind drift, smoke puffs (fire-lit when young, grey or black when
+  old, growing and dissipating), ash flakes and liquid drips with gravity, plus
+  layered additive glow sprites faking bloom around the core. Pools are sized
+  for the density slider's full 1-100x range (40k flames, 12k sparks, 10k
+  smoke) so raising it keeps spawning visibly more particles.
 - Fuels (dock buttons + keys 1-0 and E): kindling, split log, oak beam, plastic
   bottle, gasoline, oil, firecrackers, gunpowder, paper, charcoal and spirit.
   Each has an ignition delay (gasoline ~instant, gunpowder ~1 s, oil 2-3 s,
-  plastic 3-6 s, charcoal 4-8 s, wood 6-18 s by size) and a burn time; items are
+  plastic 3-6 s, charcoal 4-8 s, wood 6-18 s by size) and a burn time stretched
+  by the burn-time slider (default 2x, from near-instant to effectively
+  endless); items are
   tossed onto the pile in an arc, then char (color to black with a pulsing ember
   emissive), shrink, shed ash flakes and collapse into glowing coals that cool to
   grey ash (charcoal leaves long-lived coals; paper and gunpowder leave none).
@@ -228,10 +233,13 @@ ring of stones around the pit; the fire is the only strong light source.
 - Audio: fully synthesized Web Audio (filtered-noise roar tracking intensity,
   random crackle/pop bursts, bangs, whooshes, pours, landing thuds) with a mute
   toggle, initialized on the first user gesture.
-- Settings panel (gear button): live sliders for particle density (25-300%),
-  particle size (50-200%), fire power (50-200%), smoke amount, spark amount,
-  wind (-100..100, leans flames/sparks/smoke) and glow/bloom, an AO strength
-  slider (0-300%) plus auto-rotate-camera and ambient-occlusion (SSAO) toggles.
+- Settings panel (gear button): live sliders for particle density (1-100x,
+  default 10x), particle size (50-200%), flame height (0.25-10x — stretches the
+  column, widens its base and lifts the smoke origin), burn time (exponential
+  0.02x near-instant to 1000x effectively endless, default ~2x), fire power
+  (50-200%), smoke amount, spark amount, wind (-100..100, leans
+  flames/sparks/smoke) and glow/bloom, an AO strength slider (0-300%) plus
+  auto-rotate-camera and ambient-occlusion (SSAO) toggles.
 - UI: dark overlay with a title, live fire stats (heat bar, flame height, fuel
   load, coal count, fps), a fuel dock with SVG/emoji icons and key hints, toast
   messages, and sound + settings + reset buttons; if the fire dies out
