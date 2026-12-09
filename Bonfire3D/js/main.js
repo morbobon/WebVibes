@@ -110,8 +110,14 @@
   fireWide.position.set(0, 0.35, 0);
   scene.add(fireWide);
 
+  /* simulation settings (driven by the settings panel sliders) */
+  var SETTINGS = {
+    density: 1, pSize: 1, power: 1, smoke: 1, sparks: 1,
+    wind: 0, glow: 1, autoRotate: true
+  };
+
   /* fire particles */
-  var fx = new window.FireFX(scene);
+  var fx = new window.FireFX(scene, SETTINGS);
 
   /* ------------------------------------------------------------ orbit cam */
 
@@ -230,7 +236,7 @@
       state: 'toss',
       fuel: def.fuel, fuel0: def.fuel,
       char: 0,
-      flameAcc: 0, sparkAcc: 0, smokeAcc: 0, flakeAcc: 0,
+      flameAcc: 0, sparkAcc: 0, smokeAcc: 0, flakeAcc: 0, flashAcc: 0,
       jolt: 0, dieT: 0,
       fuseT: 0,
       built: null, group: null, puddle: null, can: null,
@@ -247,7 +253,7 @@
       if (opts.instant) {
         item.puddle.mesh.scale.setScalar(1);
       } else {
-        item.can = window.ITEMS.buildCan();
+        item.can = window.ITEMS.buildCan(type === 'spirit' ? 0xc9d2da : 0xb3202a);
         item.can.position.set(0.82, 1.55, 0.28);
         scene.add(item.can);
         audio.pour(0.85);
@@ -291,6 +297,10 @@
       if (type === 'gasoline') toast('Gasoline poured — it will whoosh in a heartbeat!');
       else if (type === 'oil') toast('Oil slick added — it smoulders, then burns dirty.');
       else if (type === 'firecracker') toast('Firecracker fuse lit…');
+      else if (type === 'powder') toast('Gunpowder spilled — mind the chain reaction.');
+      else if (type === 'paper') toast('Paper tossed — it will flare fast.');
+      else if (type === 'charcoal') toast('Charcoal on the pile — slow to catch, long glow.');
+      else if (type === 'spirit') toast('Spirit poured — blue flame incoming.');
       else if (def.ignite) toast(def.label + ' on the pile — catches fire in ~' +
         Math.round((def.ignite[0] + def.ignite[1]) / 2) + 's');
     }
@@ -317,6 +327,9 @@
             { size: 0.5, speed: 3.4, radius: 0.5, ttl: 0.7 });
         }
         toast('WHOOOSH! The gasoline erupts!');
+      } else if (def.blue) {
+        audio.crackleBurst(5);
+        toast('The spirit catches — a pale blue flame.');
       } else {
         audio.crackleBurst(10);
         audio.whoosh();
@@ -338,7 +351,7 @@
       var mats = item.built.mats;
       var pulse = 0.55 + 0.45 * Math.sin(simTime * 6.3 + item.rest.yaw * 7);
       var glow = Math.pow(clamp(char * 1.4, 0, 1), 1.3) *
-        (1 - clamp((char - 0.72) / 0.28, 0, 1)) * pulse;
+        (1 - clamp((char - 0.72) / 0.28, 0, 1)) * pulse * (def.emberGlow || 1);
       for (var i = 0; i < mats.length; i++) {
         var m = mats[i];
         if (m.userData.baseColor) {
@@ -382,19 +395,47 @@
     coals[coals.length - 1].max = coals[coals.length - 1].life;
   }
 
-  function bang(item) {
-    var p = item.group.position;
-    audio.bang();
-    /* flash sprite */
+  function addFlash(x, y, z, s0, s1, dur) {
     var fm = new THREE.SpriteMaterial({
       map: TEX.glow(), blending: THREE.AdditiveBlending,
       depthWrite: false, transparent: true, opacity: 0.95
     });
     var fl = new THREE.Sprite(fm);
-    fl.position.set(p.x, p.y + 0.25, p.z);
-    fl.scale.setScalar(0.6);
+    fl.position.set(x, y, z);
+    fl.scale.setScalar(s0);
     scene.add(fl);
-    flashes.push({ sprite: fl, t: 0, dur: 0.28 });
+    flashes.push({ sprite: fl, t: 0, dur: dur, s0: s0, s1: s1 });
+  }
+
+  function powderDetonate(item) {
+    var p = item.group.position;
+    audio.bang();
+    addFlash(p.x, p.y + 0.15, p.z, 0.35, 1.4, 0.2);
+    fx.sparkBurst(p.x, p.y + 0.1, p.z,
+      { count: 34, speed: 4.6, ttl: 1.0, tilt: 1, up: 0.9, radius: 0.2, size: 0.035 });
+    fx.smokePuff(p.x, p.y + 0.25, p.z, { dark: 0.5, size: 0.4, speed: 1.1, ttl: 1.8 });
+    surges.push({ v: 0.8, decay: 1.4 });
+    ashAmount += 0.05;
+    /* chain-detonate nearby powder, jolt everything close */
+    for (var j = 0; j < items.length; j++) {
+      var o = items[j];
+      if (o === item || !o.group) continue;
+      var dx = o.group.position.x - p.x, dz = o.group.position.z - p.z;
+      if (dx * dx + dz * dz < 5.8) {
+        o.jolt = 1;
+        if (o.def.powder) {
+          if (o.state === 'wait') o.igniteAt = Math.min(o.igniteAt, simTime + rnd(0.15, 0.45));
+          else if (o.state === 'burn') o.fuel = Math.min(o.fuel, o.def.fuel * 0.35);
+        }
+      }
+    }
+    removeItem(item);
+  }
+
+  function bang(item) {
+    var p = item.group.position;
+    audio.bang();
+    addFlash(p.x, p.y + 0.25, p.z, 0.6, 3.2, 0.28);
     /* spark storm + smoke + surge */
     fx.sparkBurst(p.x, p.y + 0.15, p.z, { count: 46, speed: 5.5, ttl: 1.25, tilt: 1, up: 0.85, radius: 0.15 });
     for (var i = 0; i < 5; i++) {
@@ -511,52 +552,77 @@
             gx = 0; gz = 0; gy = 0.06;
           }
 
-          /* flames along the item */
-          var fRate = (6 + 26 * intensity) * def.flameMul * (0.35 + 0.65 * burn01);
-          item.flameAcc += fRate * dt;
-          while (item.flameAcc >= 1) {
-            item.flameAcc -= 1;
-            var lx, ly, lz;
-            if (def.liquid) {
-              var la = rnd(0, Math.PI * 2), lr = Math.sqrt(Math.random()) * item.puddle.radius * burn01;
-              lx = Math.cos(la) * lr; lz = Math.sin(la) * lr; ly = 0.05;
-            } else {
-              lx = rnd(-item.built.length / 2, item.built.length / 2);
-              ly = item.built.radius * rnd(0.4, 1.0);
-              lz = rnd(-item.built.radius, item.built.radius);
-              item.group.localToWorld(_v.set(lx, ly, lz));
-              lx = _v.x; ly = _v.y; lz = _v.z;
+          if (def.powder) {
+            /* fuse hiss: a crawl of fast sparks plus micro-flash pops */
+            item.sparkAcc += 55 * SETTINGS.density * SETTINGS.sparks * dt;
+            while (item.sparkAcc >= 1) {
+              item.sparkAcc -= 1;
+              fx.sparkBurst(gx + rnd(-0.14, 0.14), gy + 0.05, gz + rnd(-0.14, 0.14),
+                { count: 1, speed: 1.7, ttl: rnd(0.25, 0.5), size: 0.028, tilt: 1, up: 0.85 });
             }
-            fx.flamePuff(lx, ly, lz, {
-              size: (0.10 + 0.13 * def.flameMul) * (0.5 + 0.5 * burn01) + 0.05,
-              speed: 1.2 + 1.1 * intensity,
-              radius: def.liquid ? 0.25 : item.built.radius * 1.2,
-              ttl: 0.45 + 0.22 * burn01 + 0.18 * intensity,
-              spread: 0.3
-            });
-          }
+            item.flameAcc += 7 * SETTINGS.density * dt;
+            while (item.flameAcc >= 1) {
+              item.flameAcc -= 1;
+              fx.flamePuff(gx + rnd(-0.1, 0.1), 0.05, gz + rnd(-0.1, 0.1),
+                { size: 0.05, speed: 1.3, ttl: 0.28, radius: 0.1, spread: 0.4 });
+            }
+            item.flashAcc += dt;
+            if (item.flashAcc > 0.22) {
+              item.flashAcc = 0;
+              addFlash(gx, 0.14, gz, 0.22, 0.6, 0.14);
+              audio.crackleBurst(2);
+            }
+          } else {
+            /* flames along the item */
+            var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) * SETTINGS.density;
+            item.flameAcc += fRate * dt;
+            while (item.flameAcc >= 1) {
+              item.flameAcc -= 1;
+              var lx, ly, lz;
+              if (def.liquid) {
+                var la = rnd(0, Math.PI * 2), lr = Math.sqrt(Math.random()) * item.puddle.radius * burn01;
+                lx = Math.cos(la) * lr; lz = Math.sin(la) * lr; ly = 0.05;
+              } else {
+                lx = rnd(-item.built.length / 2, item.built.length / 2);
+                ly = item.built.radius * rnd(0.4, 1.0);
+                lz = rnd(-item.built.radius, item.built.radius);
+                item.group.localToWorld(_v.set(lx, ly, lz));
+                lx = _v.x; ly = _v.y; lz = _v.z;
+              }
+              fx.flamePuff(lx, ly, lz, {
+                size: (0.055 + 0.075 * def.flameMul) * (0.5 + 0.5 * burn01) + 0.028,
+                speed: 1.2 + 1.1 * intensity,
+                radius: def.liquid ? 0.25 : item.built.radius * 1.2,
+                ttl: 0.45 + 0.22 * burn01 + 0.18 * intensity,
+                spread: 0.3,
+                tint: def.blue ? 1 : 0
+              });
+            }
 
-          /* sparks */
-          var sRate = (2 + 9 * intensity) * def.sparkMul * (0.3 + 0.7 * burn01);
-          item.sparkAcc += sRate * dt;
-          while (item.sparkAcc >= 1) {
-            item.sparkAcc -= 1;
-            fx.sparkBurst(gx, gy + (def.liquid ? 0.1 : 0.15), gz,
-              { count: 1, speed: 2.6 + 1.6 * intensity, ttl: rnd(0.9, 1.9), radius: def.liquid ? 0.5 : 0.25, up: 1.05, size: 0.055 });
-          }
+            /* sparks */
+            var sRate = (4 + 18 * intensity) * def.sparkMul * (0.3 + 0.7 * burn01) *
+              SETTINGS.density * SETTINGS.sparks;
+            item.sparkAcc += sRate * dt;
+            while (item.sparkAcc >= 1) {
+              item.sparkAcc -= 1;
+              fx.sparkBurst(gx, gy + (def.liquid ? 0.1 : 0.15), gz,
+                { count: 1, speed: 2.6 + 1.6 * intensity, ttl: rnd(0.9, 1.9), radius: def.liquid ? 0.5 : 0.25, up: 1.05, size: 0.035 });
+            }
 
-          /* smoke */
-          var mRate = (1.2 + 7 * intensity) * def.smokeMul * 0.42 * (0.4 + 0.6 * burn01);
-          item.smokeAcc += mRate * dt;
-          while (item.smokeAcc >= 1) {
-            item.smokeAcc -= 1;
-            fx.smokePuff(gx + rnd(-0.2, 0.2), gy + flameHeight() * rnd(0.8, 1.1), gz + rnd(-0.2, 0.2), {
-              dark: def.smokeMul > 1.5 ? 0.85 : 0.12,
-              size: 0.4 + 0.25 * intensity,
-              speed: 0.7 + 0.4 * intensity,
-              ttl: 2.6 + rnd(0, 1.2),
-              radius: 0.3
-            });
+            /* smoke */
+            var mRate = (3 + 16 * intensity) * def.smokeMul * 0.42 * (0.4 + 0.6 * burn01) *
+              SETTINGS.density * SETTINGS.smoke;
+            item.smokeAcc += mRate * dt;
+            while (item.smokeAcc >= 1) {
+              item.smokeAcc -= 1;
+              fx.smokePuff(gx + rnd(-0.2, 0.2), gy + flameHeight() * rnd(0.8, 1.1), gz + rnd(-0.2, 0.2), {
+                dark: def.smokeMul > 1.5 ? 0.85 : 0.12,
+                size: 0.28 + 0.18 * intensity,
+                speed: 0.7 + 0.4 * intensity,
+                ttl: 2.6 + rnd(0, 1.2),
+                radius: 0.3
+              });
+            }
           }
 
           /* ash flakes late in the burn */
@@ -570,15 +636,21 @@
           }
 
           if (item.fuel <= 0) {
+            if (def.powder) {
+              powderDetonate(item);
+              break;
+            }
             /* solid turns to coal + ash */
             if (!def.liquid) {
-              makeCoal(gx, gz);
-              fx.sparkBurst(gx, gy + 0.1, gz, { count: 6, speed: 1.0, ttl: 2.4, up: 0.55, size: 0.04 });
+              if (!def.noCoal) {
+                makeCoal(gx, gz, def.coalLife ? rnd(def.coalLife[0], def.coalLife[1]) : undefined);
+              }
+              fx.sparkBurst(gx, gy + 0.1, gz, { count: 6, speed: 1.0, ttl: 2.4, up: 0.55, size: 0.03 });
               for (var af = 0; af < 9; af++) {
                 fx.ashFlake(gx + rnd(-0.15, 0.15), gy + 0.1, gz + rnd(-0.15, 0.15),
-                  { size: 0.045, speed: 0.7, up: 0.9, ttl: rnd(1.6, 3) });
+                  { size: 0.03, speed: 0.7, up: 0.9, ttl: rnd(1.6, 3) });
               }
-              ashAmount += def.mass * 0.3;
+              ashAmount += def.mass * (def.noCoal ? 0.6 : 0.3);
             } else {
               ashAmount += 0.1;
             }
@@ -651,7 +723,7 @@
       var f = flashes[i];
       f.t += dt;
       var s = clamp(f.t / f.dur, 0, 1);
-      f.sprite.scale.setScalar(0.6 + s * 2.6);
+      f.sprite.scale.setScalar(f.s0 + s * (f.s1 - f.s0));
       f.sprite.material.opacity = 0.95 * (1 - s);
       if (s >= 1) {
         scene.remove(f.sprite);
@@ -672,7 +744,7 @@
       }
     }
     for (var j = 0; j < surges.length; j++) target += surges[j].v;
-    target = clamp(target, 0, 3);
+    target = clamp(target * SETTINGS.power, 0, 3);
 
     var rate = target > intensity ? 1.7 : 0.55; /* fast attack, slow decay */
     intensity += (target - intensity) * (1 - Math.exp(-dt * rate));
@@ -741,6 +813,39 @@
 
   var btnSound = document.getElementById('btn-sound');
   var btnReset = document.getElementById('btn-reset');
+  var btnSettings = document.getElementById('btn-settings');
+  var panel = document.getElementById('panel');
+
+  btnSettings.addEventListener('click', function () { panel.hidden = !panel.hidden; });
+  document.getElementById('panel-close').addEventListener('click', function () {
+    panel.hidden = true;
+  });
+
+  function bindSlider(id, labelId, apply, fmt) {
+    var el = document.getElementById(id);
+    var lbl = document.getElementById(labelId);
+    function on() {
+      var v = +el.value;
+      apply(v);
+      lbl.textContent = fmt ? fmt(v) : v + '%';
+    }
+    el.addEventListener('input', on);
+    on();
+  }
+
+  bindSlider('s-density', 'v-density', function (v) { SETTINGS.density = v / 100; });
+  bindSlider('s-size', 'v-size', function (v) { SETTINGS.pSize = v / 100; });
+  bindSlider('s-power', 'v-power', function (v) { SETTINGS.power = v / 100; });
+  bindSlider('s-smoke', 'v-smoke', function (v) { SETTINGS.smoke = v / 100; });
+  bindSlider('s-sparks', 'v-sparks', function (v) { SETTINGS.sparks = v / 100; });
+  bindSlider('s-wind', 'v-wind', function (v) { SETTINGS.wind = v / 100; },
+    function (v) { return (v > 0 ? '+' : '') + v; });
+  bindSlider('s-glow', 'v-glow', function (v) { SETTINGS.glow = v / 100; });
+
+  document.getElementById('s-rotate').addEventListener('change', function () {
+    SETTINGS.autoRotate = this.checked;
+    orbit.autoRotate = this.checked;
+  });
 
   function toggleSound() {
     audio.init();
@@ -774,7 +879,7 @@
   window.addEventListener('keydown', function (e) {
     if (e.repeat) return;
     var k = e.key.toLowerCase();
-    var idx = ORDER.findIndex(function (t) { return DEFS[t].key === k; });
+    var idx = ORDER.findIndex(function (t) { return DEFS[t].key.toLowerCase() === k; });
     if (idx >= 0) {
       audio.init();
       addItem(ORDER[idx]);

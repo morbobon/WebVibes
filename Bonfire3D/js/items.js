@@ -21,6 +21,20 @@
     '<rect x="1.5" y="8.2" width="20" height="8.4" rx="4.2" fill="#7c4f2a"/>' +
     '<ellipse cx="20.2" cy="12.4" rx="3" ry="4.2" fill="#c89a62"/>' +
     '<ellipse cx="20.2" cy="12.4" rx="1.4" ry="2.1" fill="#7c4f2a"/></svg>';
+  var SVG_POWDER = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">' +
+    '<path d="M4 19c1-4.5 4-6.5 8-6.5s7 2 8 6.5z" fill="#3a3a40"/>' +
+    '<circle cx="15" cy="8.5" r="1.1" fill="#ffb347"/><circle cx="18" cy="5.5" r="0.8" fill="#ff8c42"/>' +
+    '<circle cx="12" cy="6" r="0.7" fill="#ffd166"/></svg>';
+  var SVG_PAPER = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">' +
+    '<circle cx="12" cy="12" r="8" fill="#e6e0d2"/>' +
+    '<path d="M7 9l4 3-2 4M13 6l1 5 4 1M9 16l4-1" stroke="#b5ae9e" fill="none" stroke-width="1"/></svg>';
+  var SVG_CHARCOAL = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">' +
+    '<path d="M5 15l3-7 6-2 5 4-2 6-8 2z" fill="#1b1815"/>' +
+    '<path d="M9 10l3 2 3-1" stroke="#4a443c" fill="none" stroke-width="1"/>' +
+    '<circle cx="15.5" cy="15" r="1" fill="#ff6a2a"/></svg>';
+  var SVG_SPIRIT = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">' +
+    '<path d="M10 3h4v5l4 8a3 3 0 0 1-3 4H9a3 3 0 0 1-3-4l4-8z" fill="#dfe8f2" opacity="0.9"/>' +
+    '<path d="M12 8c1.5 2 2 3 2 4a2 2 0 1 1-4 0c0-1 .5-2 2-4z" fill="#5aa7ff"/></svg>';
 
   function jitterGeometry(geo, amount) {
     var pos = geo.attributes.position;
@@ -188,7 +202,10 @@
     log: buildLog,
     beam: buildBeam,
     plastic: buildPlastic,
-    firecracker: buildCrackers
+    firecracker: buildCrackers,
+    powder: buildPowder,
+    paper: buildPaper,
+    charcoal: buildCharcoal
   };
 
   /* ------------------------------------------------------------- puddles */
@@ -223,9 +240,9 @@
   }
 
   /* jerrycan shown briefly while pouring */
-  function buildCan() {
+  function buildCan(color) {
     var g = new THREE.Group();
-    var bodyMat = new THREE.MeshStandardMaterial({ color: 0xb3202a, roughness: 0.42, metalness: 0.25 });
+    var bodyMat = new THREE.MeshStandardMaterial({ color: color || 0xb3202a, roughness: 0.42, metalness: 0.25 });
     var body = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.32, 0.15), bodyMat);
     g.add(body);
     var spout = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.03, 0.14, 8),
@@ -238,6 +255,47 @@
     cap.position.set(-0.07, 0.175, 0);
     g.add(cap);
     return g;
+  }
+
+  function buildPowder() {
+    var g = new THREE.Group();
+    var mat = new THREE.MeshStandardMaterial({ color: 0x33333a, roughness: 1 });
+    for (var i = 0; i < 3; i++) {
+      var r = rnd(0.07, 0.12);
+      var mound = new THREE.Mesh(jitterGeometry(new THREE.IcosahedronGeometry(r, 1), 0.02), mat);
+      mound.position.set(rnd(-0.08, 0.08), r * 0.3, rnd(-0.08, 0.08));
+      mound.scale.y = 0.4;
+      g.add(mound);
+    }
+    return { group: g, radius: 0.16, length: 0.24, restY: 0.01, mats: collectMats(g) };
+  }
+
+  function buildPaper() {
+    var g = new THREE.Group();
+    var mat = new THREE.MeshStandardMaterial({ color: 0xded8ca, roughness: 0.9 });
+    for (var i = 0; i < 3; i++) {
+      var r = rnd(0.06, 0.1);
+      var ball = new THREE.Mesh(jitterGeometry(new THREE.IcosahedronGeometry(r, 1), r * 0.45), mat);
+      ball.position.set(rnd(-0.1, 0.1), r * 0.8, rnd(-0.1, 0.1));
+      ball.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
+      g.add(ball);
+    }
+    return { group: g, radius: 0.14, length: 0.24, restY: 0.02, mats: collectMats(g) };
+  }
+
+  function buildCharcoal() {
+    var g = new THREE.Group();
+    var mat = new THREE.MeshStandardMaterial({
+      color: 0x171411, roughness: 0.55, metalness: 0.15
+    });
+    for (var i = 0; i < 3; i++) {
+      var r = rnd(0.06, 0.1);
+      var lump = new THREE.Mesh(jitterGeometry(new THREE.IcosahedronGeometry(r, 0), r * 0.3), mat);
+      lump.position.set(rnd(-0.1, 0.1), r * 0.7, rnd(-0.1, 0.1));
+      lump.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
+      g.add(lump);
+    }
+    return { group: g, radius: 0.14, length: 0.26, restY: 0.02, mats: collectMats(g) };
   }
 
   /* ------------------------------------------------------------ defs table */
@@ -284,10 +342,38 @@
       fuse: [1.3, 2.3], fuel: 0, mass: 0.05,
       flameMul: 0, smokeMul: 0.3, sparkMul: 0,
       tip: 'fuse hisses… BANG!'
+    },
+    powder: {
+      label: 'Gunpowder', icon: SVG_POWDER, key: '8',
+      ignite: [0.8, 1.6], burnTime: 1.3, fuel: 0.5, mass: 0.1,
+      flameMul: 0.5, smokeMul: 0.4, sparkMul: 2.2,
+      powder: true, noCoal: true,
+      tip: 'hisses, pops — and chain-detonates nearby powder'
+    },
+    paper: {
+      label: 'Paper', icon: SVG_PAPER, key: '9',
+      ignite: [1, 2.5], burnTime: 7, fuel: 0.5, mass: 0.15,
+      flameMul: 1.15, smokeMul: 0.5, sparkMul: 0.5,
+      noCoal: true, tip: 'flares bright and burns away to nothing'
+    },
+    charcoal: {
+      label: 'Charcoal', icon: SVG_CHARCOAL, key: '0',
+      ignite: [4, 8], burnTime: 45, fuel: 3.0, mass: 1.2,
+      flameMul: 0.35, smokeMul: 0.25, sparkMul: 1.7,
+      emberGlow: 2.2, coalLife: [40, 70],
+      tip: 'hard to light, glows for ages with little flame'
+    },
+    spirit: {
+      label: 'Spirit', icon: SVG_SPIRIT, key: 'E',
+      liquid: true, ignite: [0.5, 1.2], burnTime: 7, fuel: 1.2, mass: 0,
+      flameMul: 1.5, smokeMul: 0.15, sparkMul: 0.3,
+      blue: true, surge: 0.9, surgeDecay: 2.5,
+      tip: 'pale blue flame, almost no smoke'
     }
   };
 
-  var ORDER = ['kindling', 'log', 'beam', 'plastic', 'gasoline', 'oil', 'firecracker'];
+  var ORDER = ['kindling', 'log', 'beam', 'plastic', 'gasoline', 'oil',
+    'firecracker', 'powder', 'paper', 'charcoal', 'spirit'];
 
   window.ITEMS = {
     DEFS: DEFS,

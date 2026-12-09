@@ -13,11 +13,14 @@
     'attribute float aSize;',
     'attribute float aLife;',
     'attribute float aSeed;',
+    'attribute float aTint;',
     'varying float vLife;',
     'varying float vSeed;',
+    'varying float vTint;',
     'void main() {',
     '  vLife = aLife;',
     '  vSeed = aSeed;',
+    '  vTint = aTint;',
     '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
     '  float grow = 1.0 + (1.0 - aLife) * 0.5;',
     '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
@@ -26,10 +29,42 @@
     '}'
   ].join('\n');
 
+  /* value-noise helpers — ported from the technique in BlendSwap's
+     "procedural flame and sparks" (CC0, id 28835): scrolling fbm noise
+     erodes the flame silhouette so tongues tear and flicker */
+  var NOISE_GLSL = [
+    'float hash21(vec2 p) {',
+    '  p = fract(p * vec2(234.34, 435.345));',
+    '  p += dot(p, p + 34.23);',
+    '  return fract(p.x * p.y);',
+    '}',
+    'float vnoise(vec2 p) {',
+    '  vec2 i = floor(p), f = fract(p);',
+    '  f = f * f * (3.0 - 2.0 * f);',
+    '  float a = hash21(i);',
+    '  float b = hash21(i + vec2(1.0, 0.0));',
+    '  float c = hash21(i + vec2(0.0, 1.0));',
+    '  float d = hash21(i + vec2(1.0, 1.0));',
+    '  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);',
+    '}',
+    'float fbm3(vec2 p) {',
+    '  float v = 0.0, a = 0.55;',
+    '  for (int i = 0; i < 3; i++) {',
+    '    v += a * vnoise(p);',
+    '    p *= 2.13;',
+    '    a *= 0.5;',
+    '  }',
+    '  return v;',
+    '}'
+  ].join('\n');
+
   var FLAME_FS = [
     'uniform sampler2D uMap;',
+    'uniform float uTime;',
     'varying float vLife;',
     'varying float vSeed;',
+    'varying float vTint;',
+    NOISE_GLSL,
     'void main() {',
     '  if (vLife <= 0.0) discard;',
     '  vec4 t = texture2D(uMap, gl_PointCoord);',
@@ -41,7 +76,21 @@
     '  vec3 c = mix(cDark, cLow,  smoothstep(0.00, 0.30, l));',
     '  c = mix(c, cMid, smoothstep(0.35, 0.70, l));',
     '  c = mix(c, cHot, smoothstep(0.78, 0.99, l));',
-    '  float a = t.a * smoothstep(0.0, 0.12, l) * (0.20 + 0.55 * l);',
+    '  vec3 bDeep = vec3(0.10, 0.28, 0.95);',
+    '  vec3 bPale = vec3(0.45, 0.75, 1.00);',
+    '  vec3 bCore = vec3(0.88, 0.96, 1.00);',
+    '  vec3 cb = mix(bDeep, bPale, smoothstep(0.00, 0.55, l));',
+    '  cb = mix(cb, bCore, smoothstep(0.65, 0.97, l));',
+    '  c = mix(c, cb, vTint);',
+    /* noise erosion: young particles (base of the plume) stay solid, old
+       ones (top) get eaten away so the column breaks into flickering
+       tongues; noise scrolls upward like rising gas */
+    '  vec2 pc = gl_PointCoord;',
+    '  float n1 = fbm3(pc * 2.6 + vec2(vSeed * 41.0, uTime * -1.9 + vSeed * 17.0));',
+    '  float n2 = vnoise(pc * 6.5 - vec2(uTime * 2.4, vSeed * 23.0));',
+    '  float erosion = n1 * 0.74 + n2 * 0.26;',
+    '  float mask = smoothstep(0.24, 0.62, erosion + l * 0.55 - 0.12);',
+    '  float a = t.a * mask * smoothstep(0.0, 0.12, l) * (0.22 + 0.60 * l) * mix(1.0, 0.72, vTint);',
     '  gl_FragColor = vec4(c * (0.68 + 0.40 * vSeed), a);',
     '}'
   ].join('\n');
@@ -69,13 +118,29 @@
     'uniform float uTime;',
     'varying float vLife;',
     'varying float vSeed;',
+    NOISE_GLSL,
+    /* voronoi grain — from the "Sparkles" material in BlendSwap 28835:
+       each spark reads as a cluster of tiny glowing grains */
+    'float voronoi(vec2 p) {',
+    '  vec2 i = floor(p), f = fract(p);',
+    '  float d = 1.0;',
+    '  for (int y = -1; y <= 1; y++) {',
+    '    for (int x = -1; x <= 1; x++) {',
+    '      vec2 g = vec2(float(x), float(y));',
+    '      vec2 o = vec2(hash21(i + g), hash21(i + g + 57.0));',
+    '      d = min(d, length(g + o - f));',
+    '    }',
+    '  }',
+    '  return d;',
+    '}',
     'void main() {',
     '  if (vLife <= 0.0) discard;',
     '  vec4 t = texture2D(uMap, gl_PointCoord);',
     '  float fl = 0.55 + 0.45 * sin(uTime * (22.0 + vSeed * 34.0) + vSeed * 91.0);',
+    '  float grain = smoothstep(0.42, 0.02, voronoi(gl_PointCoord * 3.0 + vSeed * 29.0));',
     '  vec3 c = mix(vec3(1.0, 0.52, 0.10), vec3(1.0, 0.92, 0.58), vSeed * 0.75);',
     '  float a = t.a * max(0.0, fl) * smoothstep(0.0, 0.07, vLife) * (0.25 + 0.75 * vLife);',
-    '  gl_FragColor = vec4(c * 1.7, a);',
+    '  gl_FragColor = vec4(c * (1.35 + 1.15 * grain), a);',
     '}'
   ].join('\n');
 
@@ -213,8 +278,9 @@
 
   /* --------------------------------------------------------------- FireFX */
 
-  window.FireFX = function (scene) {
+  window.FireFX = function (scene, settings) {
     var self = this;
+    settings = settings || {};
 
     function additive(map, vs, fs, uniforms) {
       return new THREE.ShaderMaterial({
@@ -229,7 +295,8 @@
 
     var flameMat = additive(TEX.flame(0), FLAME_VS, FLAME_FS, {
       uMap: { value: TEX.flame(0) },
-      uScale: { value: 400 }
+      uScale: { value: 400 },
+      uTime: { value: 0 }
     });
     var sparkMat = additive(TEX.spark(), SPARK_VS, SPARK_FS, {
       uMap: { value: TEX.spark() },
@@ -263,11 +330,11 @@
     dripMat.uniforms.uColor.value = new THREE.Color(0x191006);
     dripMat.uniforms.uOpacity.value = 0.95;
 
-    this.flame = new Pool(1400, flameMat, null);
-    this.spark = new Pool(700, sparkMat, null);
-    this.smoke = new Pool(520, smokeMat, 'aDark');
-    this.debris = new Pool(260, debrisMat, null);
-    this.drip = new Pool(160, dripMat, null);
+    this.flame = new Pool(5000, flameMat, 'aTint');
+    this.spark = new Pool(2500, sparkMat, null);
+    this.smoke = new Pool(1800, smokeMat, 'aDark');
+    this.debris = new Pool(900, debrisMat, null);
+    this.drip = new Pool(400, dripMat, null);
 
     this.flame.points.renderOrder = 11;
     this.spark.points.renderOrder = 12;
@@ -313,7 +380,7 @@
 
     this.flamePuff = function (x, y, z, o) {
       o = o || {};
-      var size = (o.size || 0.4) * (0.75 + Math.random() * 0.6);
+      var size = (o.size || 0.4) * (0.75 + Math.random() * 0.6) * (settings.pSize || 1);
       var speed = (o.speed || 2.0) * (0.7 + Math.random() * 0.7);
       var spread = o.spread === undefined ? 0.35 : o.spread;
       var ttl = (o.ttl || 0.9) * (0.7 + Math.random() * 0.7);
@@ -322,7 +389,7 @@
       this.flame.spawn(
         x + Math.cos(a) * r, y + Math.random() * (o.yJitter || 0.12), z + Math.sin(a) * r,
         Math.cos(a) * spread * Math.random(), speed, Math.sin(a) * spread * Math.random(),
-        ttl, size, Math.random(), 0
+        ttl, size, Math.random(), o.tint || 0
       );
     };
 
@@ -342,7 +409,7 @@
           speed * el * (0.55 + Math.random() * 0.7),
           Math.sin(a) * speed * tilt * Math.random(),
           (o.ttl || 1.6) * (0.5 + Math.random()),
-          (o.size || 0.05) * (0.6 + Math.random() * 0.9),
+          (o.size || 0.05) * (0.6 + Math.random() * 0.9) * (settings.pSize || 1),
           Math.random(), 0
         );
       }
@@ -357,7 +424,7 @@
         (Math.random() - 0.5) * 0.3, (o.speed || 0.9) * (0.7 + Math.random() * 0.6),
         (Math.random() - 0.5) * 0.3,
         (o.ttl || 4.0) * (0.7 + Math.random() * 0.7),
-        (o.size || 0.7) * (0.7 + Math.random() * 0.7),
+        (o.size || 0.7) * (0.7 + Math.random() * 0.7) * (settings.pSize || 1),
         Math.random(), o.dark || 0
       );
     };
@@ -370,14 +437,14 @@
         Math.cos(a) * (o.speed || 0.5) * Math.random(), (o.up || 0.7) * Math.random(),
         Math.sin(a) * (o.speed || 0.5) * Math.random(),
         (o.ttl || 2.2) * (0.6 + Math.random() * 0.9),
-        (o.size || 0.05) * (0.6 + Math.random() * 0.9),
+        (o.size || 0.05) * (0.6 + Math.random() * 0.9) * (settings.pSize || 1),
         Math.random(), 0
       );
     };
 
     this.liquidDrip = function (x, y, z, vx, vy, vz) {
       this.drip.spawn(x, y, z, vx, vy, vz,
-        0.55 + Math.random() * 0.3, 0.035 + Math.random() * 0.03, Math.random(), 0);
+        0.55 + Math.random() * 0.3, (0.035 + Math.random() * 0.03) * (settings.pSize || 1), Math.random(), 0);
     };
 
     /* glow sprites follow fire size; called from main each frame */
@@ -390,7 +457,7 @@
         var s = def.scale * (0.55 + intensity * 0.75) * flick;
         sp.scale.set(s, s * (0.85 + intensity * 0.25), 1);
         sp.position.y = def.y * (0.5 + intensity * 0.55);
-        sp.material.opacity = def.opacity * (0.22 + 0.50 * Math.min(1, intensity)) * flick;
+        sp.material.opacity = def.opacity * (0.22 + 0.50 * Math.min(1, intensity)) * flick * (settings.glow || 1);
       }
     };
 
@@ -406,16 +473,18 @@
 
     this.update = function (dt, time) {
       sparkMat.uniforms.uTime.value = time;
+      flameMat.uniforms.uTime.value = time;
 
       /* flames: buoyancy + swirl + converge toward the fire axis */
       var f = this.flame, i, i3, x, y, z, s;
+      var fw = (settings.wind || 0) * 0.8;
       for (i = 0; i < f.max; i++) {
         if (!f.alive[i]) continue;
         f.life[i] -= dt / f.ttl[i];
         if (f.life[i] <= 0) { f.alive[i] = 0; f.life[i] = 0; continue; }
         i3 = i * 3; x = f.pos[i3]; y = f.pos[i3 + 1]; z = f.pos[i3 + 2];
         s = f.seed[i] * 6.283;
-        f.vel[i3] += Math.sin(time * 2.3 + s + y * 1.9) * 2.6 * dt;
+        f.vel[i3] += Math.sin(time * 2.3 + s + y * 1.9) * 2.6 * dt + fw * dt;
         f.vel[i3 + 2] += Math.cos(time * 1.9 + s * 1.31 + y * 1.4) * 2.6 * dt;
         var pull = y < 1.2 ? 0.95 : 0.25;
         f.vel[i3] -= x * pull * dt;
@@ -431,13 +500,14 @@
 
       /* sparks: hot but heavy — mild gravity, gentle wind, flicker in shader */
       var k = this.spark;
+      var sw = (settings.wind || 0) * 0.7 + 0.1;
       for (i = 0; i < k.max; i++) {
         if (!k.alive[i]) continue;
         k.life[i] -= dt / k.ttl[i];
         if (k.life[i] <= 0) { k.alive[i] = 0; k.life[i] = 0; continue; }
         i3 = i * 3;
         k.vel[i3 + 1] -= 1.5 * dt;
-        k.vel[i3] += Math.sin(time * 0.9 + k.seed[i] * 20) * 0.5 * dt + 0.22 * dt;
+        k.vel[i3] += Math.sin(time * 0.9 + k.seed[i] * 20) * 0.5 * dt + sw * dt;
         k.vel[i3 + 1] *= 1 - 0.25 * dt;
         k.pos[i3] += k.vel[i3] * dt;
         k.pos[i3 + 1] += k.vel[i3 + 1] * dt;
@@ -447,7 +517,7 @@
 
       /* smoke: buoyant, swirls, drifts with a slow wind */
       var m = this.smoke;
-      var wind = 0.30 + 0.18 * Math.sin(time * 0.21);
+      var wind = 0.12 + (settings.wind || 0) * 0.9 + 0.18 * Math.sin(time * 0.21);
       for (i = 0; i < m.max; i++) {
         if (!m.alive[i]) continue;
         m.life[i] -= dt / m.ttl[i];

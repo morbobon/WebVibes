@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bonfire3D — realtime fire</title>
-<meta name="description" content="A web-based, realistic realtime 3D bonfire simulation. Orbit the fire, throw on wood, plastic, gasoline, oil and firecrackers — watch the flames, sparks, smoke and coals respond.">
+<meta name="description" content="A web-based, realistic realtime 3D bonfire simulation. Orbit the fire, throw on wood, plastic, gasoline, oil, gunpowder, charcoal, paper or spirit — watch flames, sparks, smoke and coals respond, and tune particles, wind and glow in settings.">
 <style>
   :root {
     --bg: #05060a;
@@ -194,6 +194,60 @@
   }
   #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+  /* settings panel (sits below the stats card) */
+  #panel {
+    top: 196px;
+    right: 22px;
+    width: 264px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 14px 14px;
+    backdrop-filter: blur(6px);
+  }
+  #panel[hidden] { display: none; }
+  .panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .panel-x {
+    border: none;
+    background: none;
+    color: var(--muted);
+    font-size: 13px;
+    cursor: pointer;
+    padding: 2px 4px;
+  }
+  .panel-x:hover { color: var(--text); }
+  .srow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 9px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .srow label { flex: 1; }
+  .srow input[type="range"] {
+    flex: 1.15;
+    accent-color: var(--ember);
+    height: 14px;
+  }
+  .srow input[type="checkbox"] { accent-color: var(--ember); width: 15px; height: 15px; }
+  .srow b {
+    width: 42px;
+    text-align: right;
+    color: var(--text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
   #hint {
     left: 50%;
     bottom: 4px;
@@ -207,6 +261,7 @@
   @media (max-width: 720px) {
     #stats { display: none; }
     #corner { right: 22px; top: 66px; }
+    #panel { top: 118px; }
     #brand h1 { font-size: 18px; }
     .dock-btn { min-width: 72px; }
     .dock-btn .key { display: none; }
@@ -232,12 +287,59 @@
 
 <div class="ui" id="corner">
   <button class="icon-btn" id="btn-sound" title="Sound on/off (M)">&#128266;</button>
+  <button class="icon-btn" id="btn-settings" title="Settings">&#9881;</button>
   <button class="icon-btn" id="btn-reset" title="Reset the fire (R)">&#8634;</button>
+</div>
+
+<div class="ui" id="panel" hidden>
+  <div class="panel-head">
+    <span>Settings</span>
+    <button class="panel-x" id="panel-close" title="Close">&#10005;</button>
+  </div>
+  <div class="srow">
+    <label for="s-density">Particle density</label>
+    <input id="s-density" type="range" min="25" max="300" step="5" value="100">
+    <b id="v-density">100%</b>
+  </div>
+  <div class="srow">
+    <label for="s-size">Particle size</label>
+    <input id="s-size" type="range" min="50" max="200" step="5" value="100">
+    <b id="v-size">100%</b>
+  </div>
+  <div class="srow">
+    <label for="s-power">Fire power</label>
+    <input id="s-power" type="range" min="50" max="200" step="5" value="100">
+    <b id="v-power">100%</b>
+  </div>
+  <div class="srow">
+    <label for="s-smoke">Smoke amount</label>
+    <input id="s-smoke" type="range" min="0" max="200" step="5" value="100">
+    <b id="v-smoke">100%</b>
+  </div>
+  <div class="srow">
+    <label for="s-sparks">Spark amount</label>
+    <input id="s-sparks" type="range" min="0" max="250" step="5" value="100">
+    <b id="v-sparks">100%</b>
+  </div>
+  <div class="srow">
+    <label for="s-wind">Wind</label>
+    <input id="s-wind" type="range" min="-100" max="100" step="5" value="0">
+    <b id="v-wind">0</b>
+  </div>
+  <div class="srow">
+    <label for="s-glow">Glow / bloom</label>
+    <input id="s-glow" type="range" min="0" max="200" step="5" value="100">
+    <b id="v-glow">100%</b>
+  </div>
+  <div class="srow check">
+    <label for="s-rotate">Auto-rotate camera</label>
+    <input id="s-rotate" type="checkbox" checked>
+  </div>
 </div>
 
 <div class="ui" id="dock"></div>
 <div class="ui" id="toast"></div>
-<div class="ui" id="hint">keys 1&ndash;7 add fuel &middot; M mute &middot; R reset</div>
+<div class="ui" id="hint">keys 1&ndash;0 &amp; E add fuel &middot; M mute &middot; R reset &middot; &#9881; settings</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="js/textures.js"></script>

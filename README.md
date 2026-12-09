@@ -139,13 +139,17 @@ requestAnimationFrame loop on a dark slate page with a clean toolbar.
 A web-based, realistic realtime 3D bonfire simulation — plain HTML, CSS and
 JavaScript (Three.js r128), no build step, no external assets: every texture,
 mesh and sound is generated procedurally at runtime. Orbit the fire at night and
-throw on fuel: kindling, split logs, oak beams, plastic, gasoline, oil and
-firecrackers. Each material catches on its own schedule — gasoline whoishes
-instantly, wood takes seconds to minutes — and the flames, sparks, smoke, heat
-and light scale with the amount burning. Solids char, glow as embers, shrink and
-collapse into coals that cool to ash, while firecrackers fuse, spark and bang.
-Fully synthesized fire audio, a live fire HUD, and a fire that relights itself if
-you let it burn out.
+throw on fuel: kindling, split logs, oak beams, plastic, gasoline, oil,
+firecrackers, gunpowder, paper, charcoal and spirit. Each material catches on
+its own schedule — gasoline whoishes instantly, gunpowder pops and
+chain-detonates, wood takes seconds to minutes — and the flames, sparks, smoke,
+heat and light scale with the amount burning. Flame sprites are eroded by
+scrolling fbm noise and sparks carry voronoi grain (techniques adapted from
+BlendSwap's CC0 asset ["procedural flame and sparks"](https://blendswap.com/blend/28835)
+by skuax). Solids char, glow as embers, shrink and collapse into coals that
+cool to ash. A settings panel tunes particle density and size, fire power,
+smoke, sparks, wind and glow live; audio is fully synthesized and the fire
+relights itself if you let it burn out.
 
 **Reproduction prompt**
 
@@ -160,35 +164,44 @@ ring of stones around the pit; the fire is the only strong light source.
   gentle auto-rotate until the first interaction), with clamped polar and zoom
   ranges and damping.
 - Fire: pooled GPU point-sprite particle systems with custom shaders — additive
-  flames (life-based white→yellow→orange→red color ramp, buoyancy, swirl
-  turbulence, convergence toward the fire axis), flickering sparks with mild
-  gravity and wind drift, smoke puffs (fire-lit when young, grey or black when
-  old, growing and dissipating), ash flakes and liquid drips with gravity, plus
-  layered additive glow sprites faking bloom around the core.
-- Fuels (dock buttons + keys 1-7): kindling, split log, oak beam, plastic bottle,
-  gasoline, oil and firecrackers. Each has an ignition delay (gasoline ~instant,
-  oil 2-3 s, plastic 3-6 s, wood 6-18 s by size) and a burn time; items are tossed
-  onto the pile in an arc, then char (color to black with a pulsing ember
+  flames (life-based white→yellow→orange→red color ramp, per-particle tint for
+  blue spirit flames, alpha eroded by scrolling 3-octave value noise so tongues
+  tear and flicker, buoyancy, swirl turbulence, convergence toward the fire
+  axis), sparks with voronoi-cell grain, mild gravity and wind drift, smoke puffs
+  (fire-lit when young, grey or black when old, growing and dissipating), ash
+  flakes and liquid drips with gravity, plus layered additive glow sprites faking
+  bloom around the core. Pools in the thousands of particles, all small.
+- Fuels (dock buttons + keys 1-0 and E): kindling, split log, oak beam, plastic
+  bottle, gasoline, oil, firecrackers, gunpowder, paper, charcoal and spirit.
+  Each has an ignition delay (gasoline ~instant, gunpowder ~1 s, oil 2-3 s,
+  plastic 3-6 s, charcoal 4-8 s, wood 6-18 s by size) and a burn time; items are
+  tossed onto the pile in an arc, then char (color to black with a pulsing ember
   emissive), shrink, shed ash flakes and collapse into glowing coals that cool to
-  grey ash.
+  grey ash (charcoal leaves long-lived coals; paper and gunpowder leave none).
 - Proportional fire: the total burn power of all burning items plus transient
-  surges (gasoline whoosh, firecracker bang) drives a smoothed intensity that
-  scales flame height, rate and size, spark and smoke output, the flickering
+  surges (gasoline whoosh, spirit flare, powder bang) drives a smoothed intensity
+  that scales flame height, rate and size, spark and smoke output, the flickering
   point lights and the glow.
 - Special behaviours: gasoline pours from a jerrycan and erupts in an instant
-  whoosh; oil forms a puddle that smoulders before burning with thick black
-  smoke; plastic melts and shrivels while smoking; firecrackers hiss a sparking
-  fuse, then explode with a flash, a spark storm, smoke and a jolt to nearby
-  items.
+  whoosh; spirit burns with a pale blue flame and almost no smoke; oil forms a
+  puddle that smoulders before burning with thick black smoke; plastic melts and
+  shrivels while smoking; firecrackers hiss a sparking fuse, then explode with a
+  flash, a spark storm, smoke and a jolt to nearby items; gunpowder hisses,
+  spits sparks and micro-flash pops, then detonates and chain-detonates nearby
+  powder (pulling their fuses forward).
 - Ground feedback: a growing scorch decal and ash pile under the fire, a coal
   bed of pulsing emissive coals; heat shimmer omitted.
 - Audio: fully synthesized Web Audio (filtered-noise roar tracking intensity,
   random crackle/pop bursts, bangs, whooshes, pours, landing thuds) with a mute
   toggle, initialized on the first user gesture.
+- Settings panel (gear button): live sliders for particle density (25-300%),
+  particle size (50-200%), fire power (50-200%), smoke amount, spark amount,
+  wind (-100..100, leans flames/sparks/smoke) and glow/bloom, plus an
+  auto-rotate-camera toggle.
 - UI: dark overlay with a title, live fire stats (heat bar, flame height, fuel
   load, coal count, fps), a fuel dock with SVG/emoji icons and key hints, toast
-  messages, and sound + reset buttons; if the fire dies out completely, a fresh
-  pile relights itself.
+  messages, and sound + settings + reset buttons; if the fire dies out
+  completely, a fresh pile relights itself.
 ```
 
 **Screenshots**
