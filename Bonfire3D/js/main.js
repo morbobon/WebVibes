@@ -48,14 +48,13 @@
   bleed.layers.set(1);
   scene.add(bleed);
 
-  /* scorch decal + ash pile (grow with fire history): charred crust with a
-     bump-mapped crack relief, and a pale ash bloom over it */
+  /* scorch decal + ash pile (grow with fire history). The scorch is an
+     unlit basic-material darkening — pure char colour with cracked-fissure
+     texture — so firelight never turns the burnt patch into lit brown mud */
   var scorch = new THREE.Mesh(
     new THREE.CircleGeometry(1, 32),
-    new THREE.MeshStandardMaterial({
-      map: TEX.charGround(), bumpMap: TEX.charGround(), bumpScale: 0.6,
-      color: 0xffffff, transparent: true, opacity: 0.55,
-      roughness: 1, depthWrite: false
+    new THREE.MeshBasicMaterial({
+      map: TEX.charGround(), transparent: true, opacity: 0.55, depthWrite: false
     }));
   scorch.rotation.x = -Math.PI / 2;
   scorch.position.y = 0.012;
@@ -65,8 +64,7 @@
   var ashPile = new THREE.Mesh(
     new THREE.CircleGeometry(1, 28),
     new THREE.MeshStandardMaterial({
-      map: TEX.ash(), bumpMap: TEX.ash(), bumpScale: 0.35,
-      color: 0x9a948c, transparent: true, opacity: 0.10,
+      map: TEX.ash(), color: 0x9a948c, transparent: true, opacity: 0.10,
       roughness: 1, depthWrite: false
     }));
   ashPile.rotation.x = -Math.PI / 2;
@@ -74,24 +72,40 @@
   ashPile.renderOrder = 2;
   scene.add(ashPile);
 
-  /* char-coal bed under the fire: a crust of glowing chunks that wakes with
-     the wood fire, climbs as heat rises, and flattens, greys and fades as
-     the fire dies — the bed of coals a real stack sits on */
+  /* char-coal bed under the fire: a dense crust of rounded char chunks —
+     dark crust crossed by glowing fissures — sitting in a continuous ember
+     glow, so the gaps between chunks read as hot seams like a real coal
+     bed. Wakes with the wood fire, climbs as heat rises, and flattens,
+     greys and fades as the fire dies */
   var bed = new THREE.Group();
   var bedChunks = [];
+  var bedGlowPlane = null;
   (function buildBed() {
+    bedGlowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({
+        map: TEX.glow(), color: 0xff5510, transparent: true,
+        blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0
+      }));
+    bedGlowPlane.rotation.x = -Math.PI / 2;
+    bedGlowPlane.position.y = 0.02;
+    bedGlowPlane.renderOrder = 3;
+    bedGlowPlane.layers.set(1);
+    bed.add(bedGlowPlane);
     var geo = new THREE.IcosahedronGeometry(1, 1);
-    for (var i = 0; i < 44; i++) {
+    for (var i = 0; i < 110; i++) {
       var m = new THREE.MeshStandardMaterial({
-        color: 0x1a120c, roughness: 0.92, flatShading: true,
-        emissive: 0xd82600, emissiveIntensity: 0,
+        color: 0x241206, roughness: 0.9, flatShading: true,
+        emissive: 0xff5a00, emissiveMap: TEX.emberVeins(),
+        emissiveIntensity: 0,
         transparent: true, opacity: 0
       });
       var chunk = new THREE.Mesh(geo, m);
-      var a = rnd(0, 6.283), d = Math.sqrt(Math.random()) * 0.78;
-      var s = rnd(0.06, 0.14);
-      chunk.position.set(Math.cos(a) * d, s * 0.5, Math.sin(a) * d);
-      chunk.scale.set(s * rnd(0.8, 1.4), s * rnd(0.9, 1.3), s * rnd(0.8, 1.4));
+      var a = rnd(0, 6.283), d = Math.sqrt(Math.random()) * 0.9;
+      var s = rnd(0.045, 0.105);
+      /* half-sunk and packed close so they read as a crust, not tokens */
+      chunk.position.set(Math.cos(a) * d, s * rnd(0.2, 0.45), Math.sin(a) * d);
+      chunk.scale.set(s * rnd(0.9, 1.5), s * rnd(0.5, 0.8), s * rnd(0.9, 1.5));
       chunk.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
       bed.add(chunk);
       bedChunks.push({ mesh: chunk, mat: m, seed: rnd(0, 10) });
@@ -294,8 +308,10 @@
          from the piece's own length (short pieces steeper, beams shallow),
          and the base ring from where that length actually reaches the apex,
          clamped wide enough that nothing stands near-vertical. */
-      var H = 0.62 + rad * 2 + rnd(-0.06, 0.06);
-      var s = clamp(H / L, 0.42, 0.92);
+      var H = 0.5 + rad * 2.2 + rnd(-0.05, 0.05);
+      /* elevation capped below vertical: short pieces stay a plausible
+         leaning cone instead of becoming near-vertical struts */
+      var s = clamp(H / L, 0.4, 0.78);
       var E = Math.asin(s);
       var Rb = clamp(L * Math.cos(E) + rnd(-0.12, 0.12), 0.34, 1.6);
       var ca = Math.cos(a), sa = Math.sin(a);
@@ -503,7 +519,7 @@
   /* scene presets: gasoline pool evaporating unlit, bonfires in four sizes
      and a gunpowder mound that detonates the instant it lands */
   var BONFIRES = {
-    S:  { kindling: 1, log: 2, beam: 0, coal: 2, msg: 'Small bonfire stacked.' },
+    S:  { kindling: 1, log: 3, beam: 0, coal: 2, msg: 'Small bonfire stacked.' },
     M:  { kindling: 2, log: 3, beam: 1, coal: 3, msg: 'Medium bonfire stacked.' },
     L:  { kindling: 3, log: 4, beam: 3, coal: 4, msg: 'Large bonfire stacked — Light fires it kindling-first.' },
     XL: { kindling: 4, log: 6, beam: 5, coal: 6, msg: 'Extra-large bonfire stacked — a proper campfire.' }
@@ -1228,20 +1244,24 @@
     var size = 0.8 + 0.5 * clamp(intensity / 1.5, 0, 1);
     /* flattens as it dies: the crust sinks into the ash */
     bed.scale.set(size, 0.35 + 0.65 * bedGlow, size);
+    /* continuous ember glow under the crust: the hot seams between chunks */
+    var gs = 1.6 + 0.9 * clamp(intensity / 1.5, 0, 1);
+    bedGlowPlane.scale.set(gs, gs, 1);
+    bedGlowPlane.material.opacity = bedGlow * 0.8 *
+      (0.88 + 0.12 * Math.sin(simTime * 5.3));
     for (i = 0; i < bedChunks.length; i++) {
       var c = bedChunks[i];
       var fl = 0.62 + 0.38 * (
         Math.sin(simTime * 2.3 + c.seed * 9) * 0.5 +
         Math.sin(simTime * 3.7 + c.seed * 5) * 0.3 +
         Math.sin(simTime * 1.1 + c.seed * 13) * 0.45) / 1.25;
-      /* deep red coals, not a yellow wash: keep the emissive well below the
-         tone-mapping clip so the crust reads as char and only the glow is
-         ember-red — the additive bleed would push it yellow otherwise */
-      c.mat.emissiveIntensity = bedGlow * fl * 0.6;
+      /* keep the fissure glow selective: dark char crust with occasional
+         hot cracks, the bright seams come from the glow plane between */
+      c.mat.emissiveIntensity = bedGlow * fl * 1.4;
       /* cooling coals grey out as the bed dies */
       var grey = 1 - bedGlow;
-      c.mat.color.setRGB(0.08 + 0.1 * grey, 0.05 + 0.09 * grey, 0.03 + 0.09 * grey);
-      c.mat.opacity = clamp(bedGlow * 2.2 - 0.12, 0, 1);
+      c.mat.color.setRGB(0.14 + 0.1 * grey, 0.07 + 0.09 * grey, 0.024 + 0.09 * grey);
+      c.mat.opacity = clamp(bedGlow * 2.4 - 0.15, 0, 1);
     }
   }
 

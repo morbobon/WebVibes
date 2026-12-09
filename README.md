@@ -229,11 +229,13 @@ ring of stones around the pit; the fire is the only strong light source.
   onto the coal bed with a damped spin once its neighbours burn away or it
   chars through, so nothing hovers unsupported. The wood stacks as a
   physically plausible cone: every piece aims its tip at one shared apex
-  (elevation from its own length, base ring where that length reaches),
-  kindling lies as a flat tinder pile, charring pieces slip down against
-  their neighbours before toppling, and fallen pieces support nothing. A
-  bed of forty-odd char-coal chunks glows red under the stack while wood
-  burns — climbing with heat, then flattening, greying and fading as the
+  (elevation from its own length, capped below vertical so short pieces
+  never become struts, base ring where that length reaches), kindling
+  lies as a flat tinder pile, charring pieces slip down against their
+  neighbours before toppling, and fallen pieces support nothing. A dense
+  bed of rounded char-coal chunks — dark crust crossed by glowing
+  fissures — sits in a continuous ember glow under the stack while wood
+  burns, climbing with heat, then flattening, greying and fading as the
   fire dies — a red ember light lifts with it, and an additive
   radial decal pools warm light bleed on the surrounding ground.
 - Fuels (fuel panel + keys 1-0): kindling, split log, oak beam, gasoline, oil,
@@ -284,10 +286,10 @@ ring of stones around the pit; the fire is the only strong light source.
   collapsible panels (fuel / presets); the top-right fire stats start
   minimised to a heat chip and expand on click.
 - Ground feedback: a scorch decal of procedural charred crust — radial
-  fade, cracked fissures and ash speckle used as map and bumpMap — whose
-  size and darkness track the fire's live size and history, a pale ash
-  bloom over it, and the glowing char-coal bed under the stack; heat
-  shimmer omitted.
+  fade, cracked fissures and ash speckle — drawn unlit so firelight never
+  turns the burnt patch into lit brown mud; its size and darkness track
+  the fire's live size and history, with a pale ash bloom over it and the
+  glowing char-coal bed under the stack; heat shimmer omitted.
 - Environment: a 76 m subdivided ground plane displaced by layered fBm value
   noise (large uneven structures plus fine bumps, kept flat around the pit),
   with a tileable soil color texture and matching normal map built from the
