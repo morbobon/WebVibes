@@ -304,48 +304,58 @@
     kindling: {
       label: 'Kindling', icon: SVG_TWIGS, key: '1',
       ignite: [2.5, 5], burnTime: 9, fuel: 1.0, mass: 0.35, teepee: true, ca: true,
+      /* [rate, lift, spread, rise]: vapour given off per second, how far it
+         rises above the surface, spawn spread and its upward speed */
+      evap: [0.5, 0.12, 0.3, 0.3],
       flameMul: 0.65, smokeMul: 0.55, sparkMul: 0.7,
       tip: 'twigs — catches quickly, burns fast'
     },
     log: {
       label: 'Split log', icon: SVG_LOG, key: '2',
       ignite: [6, 10], burnTime: 26, fuel: 3.2, mass: 1.6, teepee: true, ca: true,
+      evap: [0.45, 0.15, 0.35, 0.3],
       flameMul: 1.0, smokeMul: 0.8, sparkMul: 0.9,
       tip: 'splits kindling after a while'
     },
     beam: {
       label: 'Oak beam', icon: SVG_BEAM, key: '3',
       ignite: [11, 18], burnTime: 55, fuel: 9.0, mass: 6.0, teepee: true, ca: true,
+      evap: [0.4, 0.18, 0.4, 0.35],
       flameMul: 1.7, smokeMul: 1.0, sparkMul: 1.2,
       tip: 'slow to catch, a roaring blaze once lit'
     },
     plastic: {
       label: 'Plastic', icon: '\u{1F9F4}', key: '4',
       ignite: [3, 6], burnTime: 11, fuel: 0.8, mass: 0.2,
+      evap: [1.1, 0.3, 0.3, 0.55],
       flameMul: 0.85, smokeMul: 2.4, sparkMul: 0.4,
       melt: true, tip: 'melts and burns hot — thick black smoke'
     },
     gasoline: {
       label: 'Gasoline', icon: '\u{26FD}', key: '5',
       liquid: true, ignite: [0.15, 0.4], burnTime: 4.5, fuel: 1.6, mass: 0,
+      evap: [3.0, 1.5, 0.9, 1.8],
       flameMul: 2.3, smokeMul: 0.35, sparkMul: 1.7,
       surge: 1.7, surgeDecay: 2.0, tip: 'instant WHOOSH — brief, furious flare'
     },
     oil: {
       label: 'Oil', icon: '\u{1F6E2}', key: '6',
       liquid: true, ignite: [1.6, 3.0], burnTime: 13, fuel: 2.6, mass: 0,
+      evap: [0.9, 0.7, 0.6, 0.8],
       flameMul: 1.25, smokeMul: 2.9, sparkMul: 0.5,
       surge: 0.7, surgeDecay: 5.0, tip: 'smoulders first, then a dirty steady burn'
     },
     firecracker: {
       label: 'Firecrackers', icon: '\u{1F9E8}', key: '7',
       fuse: [1.3, 2.3], fuel: 0, mass: 0.05,
+      evap: [0.2, 0.25, 0.2, 0.4],
       flameMul: 0, smokeMul: 0.3, sparkMul: 0,
       tip: 'fuse hisses… BANG!'
     },
     powder: {
       label: 'Gunpowder', icon: SVG_POWDER, key: '8',
       ignite: [0.8, 1.6], burnTime: 1.3, fuel: 0.5, mass: 0.1,
+      evap: [1.4, 0.03, 0.7, 0.02],
       flameMul: 0.5, smokeMul: 0.4, sparkMul: 2.2,
       powder: true, noCoal: true,
       tip: 'hisses, pops — and chain-detonates nearby powder'
@@ -353,12 +363,14 @@
     paper: {
       label: 'Paper', icon: SVG_PAPER, key: '9',
       ignite: [1, 2.5], burnTime: 7, fuel: 0.5, mass: 0.15, ca: true,
+      evap: [0.8, 0.25, 0.3, 0.5],
       flameMul: 1.15, smokeMul: 0.5, sparkMul: 0.5,
       noCoal: true, tip: 'flares bright and burns away to nothing'
     },
     charcoal: {
       label: 'Charcoal', icon: SVG_CHARCOAL, key: '0',
       ignite: [4, 8], burnTime: 45, fuel: 3.0, mass: 1.2, ca: true,
+      evap: [0.15, 0.1, 0.25, 0.15],
       flameMul: 0.35, smokeMul: 0.25, sparkMul: 1.7,
       emberGlow: 2.2, coalLife: [40, 70],
       tip: 'hard to light, glows for ages with little flame'
@@ -366,6 +378,7 @@
     spirit: {
       label: 'Spirit', icon: SVG_SPIRIT, key: 'E',
       liquid: true, ignite: [0.5, 1.2], burnTime: 7, fuel: 1.2, mass: 0,
+      evap: [1.2, 1.1, 0.6, 1.3],
       flameMul: 1.5, smokeMul: 0.15, sparkMul: 0.3,
       blue: true, surge: 0.9, surgeDecay: 2.5,
       tip: 'pale blue flame, almost no smoke'

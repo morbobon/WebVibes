@@ -157,9 +157,12 @@ vertically stretched Worley fissures for bark, weathered pebble-and-crack relief
 for rock — and screen-space ambient occlusion grounds every stone in its contact
 shadow without ever darkening the fire, while the fogged near-black backdrop
 hides the edge of the ground mesh. A settings panel tunes particle count and
-opacity, smoke tone and size, fire power, smoke, sparks, wind, glow, SSAO
-strength and the AO toggle live; audio is fully synthesized and the fire
-relights itself if it burns out.
+opacity, smoke tone and size, fuel-fluctuation amplitude and period, fire
+power, smoke, sparks, wind, glow, SSAO strength and the AO toggle live;
+every fuel also evaporates — fluctuating vapour rises off it and ignites in
+mid-air where a flame reaches it — and scene presets stage a gasoline pile,
+a graded big bonfire or a gunpowder mound, lit by a zippo. Audio is fully
+synthesized and the fire relights itself if it burns out.
 
 **Reproduction prompt**
 
@@ -177,7 +180,8 @@ ring of stones around the pit; the fire is the only strong light source.
   flames (life-based white→yellow→orange→red color ramp, per-particle tint for
   blue spirit flames, alpha eroded by scrolling 3-octave value noise whose
   frequency scales with on-screen point size so tongues stay torn instead of
-  stretching into blobs at 10x flame scale, buoyancy, swirl turbulence,
+  stretching into blobs at 10x flame scale, strong buoyancy so flames always
+  rise (sideways drift only from wind), gentle swirl turbulence,
   convergence toward the fire axis), sparks with voronoi-cell grain, mild
   gravity and wind drift, smoke puffs (fire-lit when young, grey or black when
   old, growing and dissipating), ash flakes and liquid drips with gravity, plus
@@ -225,6 +229,22 @@ ring of stones around the pit; the fire is the only strong light source.
   flash, a spark storm, smoke and a jolt to nearby items; gunpowder hisses,
   spits sparks and micro-flash pops, then detonates and chain-detonates nearby
   powder (pulling their fuses forward).
+- Evaporation and vapour: every fuel definition carries an evaporation
+  profile (rate, lift above the surface, spawn spread, rise speed) — cold
+  wood gives off a little vapour low and slow, plastic faster even when
+  cold, oil higher, gasoline far and fast as a light gas, gunpowder potent
+  but standing still. A per-item three-sine fluctuator (amplitude and
+  period from the fuel-fluctuation / variation-time sliders, hotter fire
+  and charring evaporating more) modulates both the vapour rate and the
+  flame rate, so flame tongues vary in height locally. Vapour is a faint
+  additive particle pool; any flame reaching it ignites it in place.
+- Scene presets and zippo (dock): Gasoline pile — unlit puddles evaporating
+  until you hit the Zippo; Big bonfire — kindling small in the middle, logs
+  mid-ring, beams at the edges, catching kindling-first and growing;
+  Gunpowder — a ten-powder mound that self-fuses and chain-detonates almost
+  instantly. The Zippo (button or key Z) flicks a flame at the pit that
+  ignites hanging vapour and pulls nearby fuses forward while keeping their
+  natural stagger.
 - Ground feedback: a growing scorch decal and ash pile under the fire, a coal
   bed of pulsing emissive coals; heat shimmer omitted.
 - Environment: a 76 m subdivided ground plane displaced by layered fBm value
@@ -258,8 +278,10 @@ ring of stones around the pit; the fire is the only strong light source.
 - Settings panel (gear button): live sliders for particle count (1-1000x,
   default 10x — the spawn-rate multiplier), particle opacity (20-100%,
   default 70% — per-sprite alpha thinning so stacked additive colour never
-  clips to white), smoke tone (0-100%, default 45% — grey to fire-lit
-  brown), particle size (50-200%), flame height (0.25-10x — stretches the
+  clips to white), smoke tone (0-100%, default 35% — grey-to-white smoke
+  with a flame tint weighted by proximity to the burning column), fuel
+  fluctuation (0-100%) and variation time (0.5-10s — the per-item evaporation
+  wobble), particle size (50-200%), flame height (0.25-10x — stretches the
   column, widens its base and lifts the smoke origin), burn time (exponential
   0.02x near-instant to 1000x effectively endless, default ~2x), fire power
   (50-200%), flame temperature (0-200%: shifts the flame and spark palette

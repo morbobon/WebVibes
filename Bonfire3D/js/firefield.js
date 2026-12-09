@@ -173,7 +173,13 @@
               { count: 1, speed: 2.6, ttl: 1.2, radius: 0.06, up: 1.05, size: 0.032 });
           }
           if (mBudget > 0 && fuel[idx] < 0.06 && temp[idx] > 0.45) {
-            if (Math.random() < (temp[idx] / S) * mBudget) {
+            /* fractional spawn like the flames, so the smoke-amount slider
+               scales the rate linearly instead of saturating at one per
+               cell per frame */
+            e = (temp[idx] / S) * mBudget;
+            if (e > 1) { e = Math.floor(e) + (Math.random() < e % 1 ? 1 : 0); }
+            else if (Math.random() >= e) { e = 0; }
+            for (k = 0; k < e; k++) {
               fx.smokePuff(
                 OX + (x + 0.5) * SX, OY + (y + 0.5) * SY, OZ + (z + 0.5) * SZ,
                 { dark: 0.55, size: 0.3, speed: 0.8, ttl: 2.4, radius: 0.1 });

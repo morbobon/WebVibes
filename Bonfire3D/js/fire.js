@@ -186,10 +186,12 @@
     'varying float vLife;',
     'varying float vSeed;',
     'varying float vDark;',
+    'varying vec3 vWorld;',
     'void main() {',
     '  vLife = aLife;',
     '  vSeed = aSeed;',
     '  vDark = aDark;',
+    '  vWorld = (modelMatrix * vec4(position, 1.0)).xyz;',
     '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
     '  float grow = 0.3 + (1.0 - aLife) * 1.5;',
     '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
@@ -207,15 +209,17 @@
     'varying float vLife;',
     'varying float vSeed;',
     'varying float vDark;',
+    'varying vec3 vWorld;',
     'void main() {',
     '  if (vLife <= 0.0) discard;',
     '  vec4 t = texture2D(uMap, gl_PointCoord);',
-    /* smoke tone: uWarm blends the fire-lit colour from neutral grey to
-       the warm brown the flames cast on young puffs */
-    '  vec3 lit  = mix(vec3(0.16, 0.17, 0.19), vec3(0.32, 0.20, 0.12), uWarm) * (0.6 + 0.5 * vSeed);',
-    '  vec3 gray = mix(vec3(0.17, 0.16, 0.16), vec3(0.055, 0.05, 0.05), vDark);',
-    '  float litMix = smoothstep(0.05, 0.45, vLife) * (1.0 - vDark * 0.75) * 0.8 * (0.2 + 0.8 * uWarm);',
-    '  vec3 c = mix(gray, lit, litMix);',
+    /* grey-to-white smoke; uWarm adds a slight flame tint, weighted by how
+       close the puff is to the burning column (proximity, not the temp
+       slider — smoke has its own tone control) */
+    '  vec3 base = mix(vec3(0.30, 0.30, 0.32), vec3(0.60, 0.61, 0.65), smoothstep(0.25, 0.95, vLife));',
+    '  vec3 gray = mix(base, vec3(0.10, 0.095, 0.09), vDark);',
+    '  float prox = exp(-length(vWorld.xz) * 1.15) * smoothstep(2.4, 0.3, vWorld.y);',
+    '  vec3 c = gray + vec3(0.55, 0.26, 0.09) * prox * uWarm;',
     '  float a = t.a * uOpacity * smoothstep(1.0, 0.90, vLife) * smoothstep(0.0, 0.38, vLife) * uAtten;',
     '  gl_FragColor = vec4(c * uExposure, a);',
     '}'
@@ -253,6 +257,43 @@
     '  float born = smoothstep(0.0, 0.18, 1.0 - vLife);',
     '  float a = t.a * uOpacity * born * smoothstep(0.0, 0.05, vLife) * smoothstep(0.0, 0.22, vLife);',
     '  gl_FragColor = vec4(c * uExposure, a);',
+    '}'
+  ].join('\n');
+
+  /* fuel vapour: a barely-visible pale haze rising off every fuel. Light
+     fuels (gasoline, spirit) throw it high and fast; gunpowder vapour
+     barely moves. When a flame reaches it, main.js ignites it in place. */
+  var VAPOR_VS = [
+    'uniform float uScale;',
+    'attribute float aSize;',
+    'attribute float aLife;',
+    'attribute float aSeed;',
+    'varying float vLife;',
+    'varying float vSeed;',
+    'void main() {',
+    '  vLife = aLife;',
+    '  vSeed = aSeed;',
+    '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+    '  float born = smoothstep(0.0, 0.25, 1.0 - aLife);',
+    '  float grow = (0.4 + (1.0 - aLife) * 1.4) * mix(0.4, 1.0, born);',
+    '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
+    '  gl_PointSize = clamp(s, 1.0, 220.0);',
+    '  gl_Position = projectionMatrix * mv;',
+    '}'
+  ].join('\n');
+
+  var VAPOR_FS = [
+    'uniform sampler2D uMap;',
+    'uniform float uOpacity;',
+    'uniform float uExposure;',
+    'varying float vLife;',
+    'varying float vSeed;',
+    'void main() {',
+    '  if (vLife <= 0.0) discard;',
+    '  vec4 t = texture2D(uMap, gl_PointCoord);',
+    '  float born = smoothstep(0.0, 0.2, 1.0 - vLife);',
+    '  float a = t.a * uOpacity * born * smoothstep(1.0, 0.8, vLife) * (0.6 + 0.4 * vSeed);',
+    '  gl_FragColor = vec4(vec3(0.62, 0.68, 0.78) * uExposure, a);',
     '}'
   ].join('\n');
 
@@ -362,9 +403,9 @@
       uniforms: {
         uMap: { value: TEX.smoke() },
         uScale: { value: 400 },
-        uOpacity: { value: 0.62 },
+        uOpacity: { value: 0.5 },
         uAtten: { value: 1 },
-        uWarm: { value: 0.45 },
+        uWarm: { value: 0.35 },
         uExposure: { value: 1 }
       },
       vertexShader: SMOKE_VS,
@@ -388,6 +429,12 @@
     var dripMat = debrisMat.clone();
     dripMat.uniforms.uColor.value = new THREE.Color(0x191006);
     dripMat.uniforms.uOpacity.value = 0.95;
+    var vaporMat = additive(TEX.smoke(), VAPOR_VS, VAPOR_FS, {
+      uMap: { value: TEX.smoke() },
+      uScale: { value: 400 },
+      uOpacity: { value: 0.085 },
+      uExposure: { value: 1 }
+    });
 
     /* pools are sized for the particle-count slider's full 1..1000x range;
        the headroom throttle plateaus gracefully at whatever the machine
@@ -397,21 +444,23 @@
     this.smoke = new Pool(36000, smokeMat, 'aDark');
     this.debris = new Pool(10000, debrisMat, null);
     this.drip = new Pool(4000, dripMat, null);
+    this.vapor = new Pool(8000, vaporMat, null);
 
     this.flame.points.renderOrder = 11;
     this.spark.points.renderOrder = 12;
     this.smoke.points.renderOrder = 10;
     this.debris.points.renderOrder = 9;
     this.drip.points.renderOrder = 9;
+    this.vapor.points.renderOrder = 8;
 
     /* material handles so main can drive atten/temp/exposure uniforms */
     this.mats = {
       flame: flameMat, spark: sparkMat, smoke: smokeMat,
-      debris: debrisMat, drip: dripMat
+      debris: debrisMat, drip: dripMat, vapor: vaporMat
     };
 
     scene.add(this.flame.points, this.spark.points, this.smoke.points,
-      this.debris.points, this.drip.points);
+      this.debris.points, this.drip.points, this.vapor.points);
 
     /* fire haze: layered additive glow sprites faking bloom around the core */
     this.glows = [];
@@ -442,6 +491,7 @@
       smokeMat.uniforms.uScale.value = s;
       debrisMat.uniforms.uScale.value = s;
       dripMat.uniforms.uScale.value = s;
+      vaporMat.uniforms.uScale.value = s;
     };
 
     /* ------------------------------------------------------------ emitters */
@@ -521,6 +571,21 @@
         0.55 + Math.random() * 0.3, (0.035 + Math.random() * 0.03) * (settings.pSize || 1), Math.random(), 0);
     };
 
+    /* fuel vapour: o.rise sets how high the gas climbs (gasoline far and
+       fast, gunpowder almost not at all) */
+    this.vaporPuff = function (x, y, z, o) {
+      o = o || {};
+      var a = Math.random() * 6.283;
+      var r = Math.random() * (o.radius || 0.2);
+      this.vapor.spawn(
+        x + Math.cos(a) * r, y, z + Math.sin(a) * r,
+        (Math.random() - 0.5) * 0.12, (o.rise || 0.5) * (0.7 + Math.random() * 0.6),
+        (Math.random() - 0.5) * 0.12,
+        (o.ttl || 2.6) * (0.7 + Math.random() * 0.8),
+        (o.size || 0.3) * (0.7 + Math.random() * 0.8) * (settings.pSize || 1),
+        Math.random(), 0);
+    };
+
     /* glow sprites follow fire size; called from main each frame */
     this.setGlow = function (intensity, time) {
       /* glow sprites follow the temperature slider's tint */
@@ -546,6 +611,7 @@
       this.smoke.clear();
       this.debris.clear();
       this.drip.clear();
+      this.vapor.clear();
     };
 
     /* -------------------------------------------------------------- update */
@@ -554,31 +620,30 @@
       sparkMat.uniforms.uTime.value = time;
       flameMat.uniforms.uTime.value = time;
 
-      /* flames: buoyancy + swirl + converge toward the fire axis */
+      /* flames: buoyancy + swirl + converge toward the fire axis. Lateral
+         motion is gentle turbulence only — flames always rise; sideways
+         drift comes from the wind slider. */
       var f = this.flame, i, i3, x, y, z, s;
-      /* idle gusts: two beating sines so the column sways and licks even
-         with the wind slider at zero */
-      var gust = Math.sin(time * 0.37 + 1.3) * Math.sin(time * 0.13) * 0.45 +
-        Math.sin(time * 1.7 + 0.5) * Math.sin(time * 0.61) * 0.18;
-      var fw = (settings.wind || 0) * 0.8 + gust * 0.4;
+      var fw = (settings.wind || 0) * 0.8;
       for (i = 0; i < f.hi; i++) {
         if (!f.alive[i]) continue;
         f.life[i] -= dt / f.ttl[i];
         if (f.life[i] <= 0) { f.alive[i] = 0; f.life[i] = 0; f.count--; continue; }
         i3 = i * 3; x = f.pos[i3]; y = f.pos[i3 + 1]; z = f.pos[i3 + 2];
         s = f.seed[i] * 6.283;
-        f.vel[i3] += (Math.sin(time * 2.3 + s + y * 1.9) * 2.6 +
-          Math.sin(time * 5.9 + s * 2.7 + y * 3.1) * 1.2) * dt + fw * dt;
-        f.vel[i3 + 2] += (Math.cos(time * 1.9 + s * 1.31 + y * 1.4) * 2.6 +
-          Math.cos(time * 4.7 + s * 3.3 + y * 2.3) * 1.2) * dt;
+        f.vel[i3] += (Math.sin(time * 2.3 + s + y * 1.9) * 0.9 +
+          Math.sin(time * 5.9 + s * 2.7 + y * 3.1) * 0.45) * dt + fw * dt;
+        f.vel[i3 + 2] += (Math.cos(time * 1.9 + s * 1.31 + y * 1.4) * 0.9 +
+          Math.cos(time * 4.7 + s * 3.3 + y * 2.3) * 0.45) * dt;
         /* gentle convergence near the base so tongues rise along the stack
            silhouette instead of being sucked into one column */
         var pull = y < 0.8 ? 0.30 : (y < 1.6 ? 0.55 : 0.25);
         f.vel[i3] -= x * pull * dt;
         f.vel[i3 + 2] -= z * pull * dt;
-        f.vel[i3 + 1] += 0.9 * dt;
+        f.vel[i3 + 1] += 1.6 * dt;
         var drag = 1 - 1.3 * dt;
         f.vel[i3] *= drag; f.vel[i3 + 1] *= drag; f.vel[i3 + 2] *= drag;
+        if (f.vel[i3 + 1] < 0.15) f.vel[i3 + 1] = 0.15;
         f.pos[i3] += f.vel[i3] * dt;
         f.pos[i3 + 1] += f.vel[i3 + 1] * dt;
         f.pos[i3 + 2] += f.vel[i3 + 2] * dt;
@@ -653,6 +718,25 @@
         if (p.pos[i3 + 1] < 0.03) { p.alive[i] = 0; p.life[i] = 0; p.count--; }
       }
       p.flush();
+
+      /* fuel vapour: rises with its own launch speed, drifts with wind */
+      var vg = this.vapor;
+      var vwind = 0.08 + (settings.wind || 0) * 0.7;
+      for (i = 0; i < vg.hi; i++) {
+        if (!vg.alive[i]) continue;
+        vg.life[i] -= dt / vg.ttl[i];
+        if (vg.life[i] <= 0) { vg.alive[i] = 0; vg.life[i] = 0; vg.count--; continue; }
+        i3 = i * 3;
+        vg.vel[i3 + 1] += 0.25 * dt;
+        vg.vel[i3] += (vwind + Math.sin(time * 0.7 + vg.seed[i] * 12) * 0.1) * dt;
+        vg.vel[i3 + 2] += Math.cos(time * 0.6 + vg.seed[i] * 15) * 0.08 * dt;
+        var vdrag = 1 - 0.5 * dt;
+        vg.vel[i3] *= vdrag; vg.vel[i3 + 1] *= vdrag; vg.vel[i3 + 2] *= vdrag;
+        vg.pos[i3] += vg.vel[i3] * dt;
+        vg.pos[i3 + 1] += vg.vel[i3 + 1] * dt;
+        vg.pos[i3 + 2] += vg.vel[i3 + 2] * dt;
+      }
+      vg.flush();
     };
   };
 })();

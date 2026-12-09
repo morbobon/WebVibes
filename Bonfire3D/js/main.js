@@ -96,6 +96,7 @@
   var SETTINGS = {
     count: 10, opacity: 0.7,   /* particle-count multiplier, sprite opacity */
     pSize: 1, power: 1, smoke: 1, sparks: 1,
+    evapFluct: 0.5, evapPeriod: 2.5,  /* fuel-fluctuation amplitude + period */
     wind: 0, glow: 1, autoRotate: true, ao: true, aoStrength: 1.6,
     flameScale: 1,   /* 0.25..10 — stretches the flame column */
     burnScale: 2,    /* 0.02..1000 — multiplies every fuel's burn time */
@@ -253,7 +254,8 @@
       var a = _teepeeN * 2.399963 + rnd(-0.3, 0.3);
       _teepeeN++;
       var L = b.length, rad = b.radius;
-      var Rb = 0.4 + rad + rnd(0, 0.22);
+      /* small pieces rest near the middle, big ones towards the edges */
+      var Rb = 0.3 + rad + clamp(item.def.mass * 0.09, 0, 0.55);
       var E = clamp(rnd(1.02, 1.3) - (L - 0.9) * 0.22, 0.78, 1.32);
       var ca = Math.cos(a), sa = Math.sin(a);
       var dir = new THREE.Vector3(-ca * Math.cos(E), Math.sin(E), -sa * Math.cos(E));
@@ -331,7 +333,8 @@
       }
     }
 
-    item.igniteAt = simTime + rnd(def.ignite ? def.ignite[0] : 0, def.ignite ? def.ignite[1] : 0);
+    item.igniteAt = opts.unlit ? Infinity :
+      simTime + rnd(def.ignite ? def.ignite[0] : 0, def.ignite ? def.ignite[1] : 0);
     if (def.fuse) {
       item.fuseT = rnd(def.fuse[0], def.fuse[1]);
       item.fuseLeft = item.fuseT;
@@ -363,6 +366,9 @@
 
   function ignite(item) {
     var def = item.def;
+    /* the catching fuel also ignites vapour hanging around it */
+    var ip = item.group ? item.group.position : null;
+    igniteVapor(ip ? ip.x : 0, (ip ? ip.y : 0.1) + 0.2, ip ? ip.z : 0, 2.4);
     if (def.liquid) {
       surges.push({ v: def.surge, decay: def.surgeDecay });
       if (item.type === 'gasoline') {
@@ -387,6 +393,75 @@
         { count: 7, speed: 2.2, ttl: 0.9 });
     }
     item.state = 'burn';
+  }
+
+  /* a flame reaching vapour ignites it in place: the gas bursts into
+     flame where it hangs. Returns how much vapour was lit. */
+  function igniteVapor(x, y, z, r) {
+    var v = fx.vapor, r2 = r * r, lit = 0;
+    for (var i = 0; i < v.hi; i++) {
+      if (!v.alive[i]) continue;
+      var i3 = i * 3;
+      var dx = v.pos[i3] - x, dy = v.pos[i3 + 1] - y, dz = v.pos[i3 + 2] - z;
+      if (dx * dx + dy * dy + dz * dz < r2) {
+        v.alive[i] = 0; v.life[i] = 0; v.count--;
+        lit++;
+        fx.flamePuff(v.pos[i3], v.pos[i3 + 1], v.pos[i3 + 2],
+          { size: 0.22, speed: 2.0, ttl: 0.45, radius: 0.08, spread: 0.5 });
+      }
+    }
+    if (lit) {
+      addFlash(x, y + 0.1, z, 0.25, 0.9, 0.16);
+      audio.crackleBurst(Math.min(6, 2 + lit * 0.05));
+    }
+    return lit;
+  }
+
+  /* the zippo: a small flame at the pit that ignites vapour in the air and
+     pulls every fuse nearby forward, keeping the natural stagger so a big
+     stack still catches kindling-first and grows */
+  function zippo() {
+    audio.crackleBurst(4);
+    addFlash(0, 0.16, 0, 0.14, 0.45, 0.14);
+    fx.flamePuff(0, 0.1, 0, { size: 0.1, speed: 1.1, ttl: 0.3, radius: 0.04, spread: 0.25 });
+    var lit = igniteVapor(0, 0.5, 0, 4.5);
+    var n = 0;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.state !== 'wait') continue;
+      var px = it.group ? it.group.position.x : 0;
+      var pz = it.group ? it.group.position.z : 0;
+      if (px * px + pz * pz > 20) continue;
+      n++;
+      if (it.def.fuse) it.fuseLeft = Math.min(it.fuseLeft, rnd(0.08, 0.25));
+      else it.igniteAt = Math.min(it.igniteAt,
+        simTime + (it.def.ignite ? it.def.ignite[0] * 0.25 : 0.1) + rnd(0, 0.2));
+    }
+    toast(lit > 0 ? 'Zippo! ' + lit + ' vapour cloud ignites.' :
+      n > 0 ? 'Zippo! The pile catches.' : 'Zippo flick — nothing close to light.');
+  }
+
+  /* scene presets: gasoline pool evaporating unlit, a graded big bonfire,
+     and a gunpowder mound that goes off almost instantly once lit */
+  var presetFuse = 0;
+  function applyPreset(name) {
+    resetFire(true);
+    presetFuse = 0;
+    var i;
+    if (name === 'gasoline') {
+      for (i = 0; i < 4; i++) addItem('gasoline', { instant: true, unlit: true, silent: true });
+      toast('Gasoline pooled, vapour rising — hit the Zippo.');
+    } else if (name === 'bonfire') {
+      for (i = 0; i < 3; i++) addItem('kindling', { instant: true, unlit: true, silent: true });
+      for (i = 0; i < 4; i++) addItem('log', { instant: true, unlit: true, silent: true });
+      for (i = 0; i < 3; i++) addItem('beam', { instant: true, unlit: true, silent: true });
+      for (i = 0; i < 4; i++) makeCoal(rnd(-0.4, 0.4), rnd(-0.4, 0.4), rnd(20, 40));
+      toast('Big bonfire stacked — the Zippo lights it kindling-first.');
+    } else if (name === 'powder') {
+      for (i = 0; i < 10; i++) addItem('powder', { instant: true, unlit: true, silent: true });
+      presetFuse = simTime + 1.1;
+      toast('A mound of gunpowder — live vapour, fuse hissing…');
+    }
   }
 
   /* char + glow + shrink for one item */
@@ -459,6 +534,7 @@
   function powderDetonate(item) {
     var p = item.group.position;
     audio.bang();
+    igniteVapor(p.x, p.y + 0.2, p.z, 2.6);
     addFlash(p.x, p.y + 0.15, p.z, 0.35, 1.4, 0.2);
     fx.sparkBurst(p.x, p.y + 0.1, p.z,
       { count: 34, speed: 4.6, ttl: 1.0, tilt: 1, up: 0.9, radius: 0.2, size: 0.035 });
@@ -484,6 +560,7 @@
   function bang(item) {
     var p = item.group.position;
     audio.bang();
+    igniteVapor(p.x, p.y + 0.2, p.z, 2.6);
     addFlash(p.x, p.y + 0.25, p.z, 0.6, 3.2, 0.28);
     /* spark storm + smoke + surge */
     fx.sparkBurst(p.x, p.y + 0.15, p.z, { count: 46, speed: 5.5, ttl: 1.25, tilt: 1, up: 0.85, radius: 0.15 });
@@ -518,6 +595,44 @@
         item.jolt *= Math.exp(-dt * 3.2);
         item.group.position.x += Math.sin(simTime * 43 + item.rest.yaw * 9) * 0.028 * item.jolt;
         item.group.position.z += Math.cos(simTime * 39 + item.rest.yaw * 5) * 0.028 * item.jolt;
+      }
+
+      /* fuel evaporation: every fuel gives off vapour above its surface —
+         cold wood just a little and low, plastic faster, oil higher,
+         gasoline far and fast, gunpowder potent but standing still. The
+         rate fluctuates over time (fuel-fluctuation / variation-time
+         sliders) and climbs with heat and charring; the fluctuation also
+         modulates the flame rate so tongues vary in height locally. */
+      if (def.evap && (item.state === 'wait' || item.state === 'burn')) {
+        if (!item.evph) {
+          item.evph = [rnd(0, 6.283), rnd(0, 6.283), rnd(0, 6.283)];
+          item.evfw = [rnd(0.7, 1.3), rnd(1.6, 2.3), rnd(2.7, 3.5)];
+          item.evapAcc = 0;
+          item.evp = 0;
+        }
+        var wv = 6.283 / (SETTINGS.evapPeriod || 2.5);
+        var evp = (Math.sin(simTime * wv * item.evfw[0] + item.evph[0]) +
+          Math.sin(simTime * wv * item.evfw[1] + item.evph[1]) +
+          Math.sin(simTime * wv * item.evfw[2] + item.evph[2])) / 3;
+        item.evp = evp;
+        var heat = 0.35 + 0.65 * clamp(intensity * 0.55 + item.char +
+          (item.state === 'burn' ? 0.45 : 0), 0, 1);
+        item.evapAcc += def.evap[0] * heat *
+          Math.max(0.05, 1 + SETTINGS.evapFluct * evp) * dt;
+        var ex = item.group ? item.group.position.x : 0;
+        var ez = item.group ? item.group.position.z : 0;
+        var ey = item.built ? item.built.radius * 0.6 : 0.05;
+        if (item.puddle) { ex = 0; ez = 0; ey = 0.06; }
+        while (item.evapAcc >= 1) {
+          item.evapAcc -= 1;
+          var pr = item.puddle ? item.puddle.radius * Math.sqrt(Math.random()) :
+            (item.built ? item.built.radius * Math.random() : 0.15);
+          var pa = rnd(0, 6.283);
+          fx.vaporPuff(ex + Math.cos(pa) * pr, ey + def.evap[1] * Math.random(),
+            ez + Math.sin(pa) * pr,
+            { rise: def.evap[3], size: 0.22 + 0.08 * def.evap[0],
+              radius: 0.12, ttl: 2.2 + def.evap[1] });
+        }
       }
 
       switch (item.state) {
@@ -628,12 +743,13 @@
                spawning in a uniform column above it. No headroom here —
                the field throttles its own emission budgets. */
             var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) *
-              SETTINGS.count;
+              SETTINGS.count * (1 + SETTINGS.evapFluct * 0.9 * (item.evp || 0));
             field.feed(item, fRate * dt);
           } else {
             /* flames along the item */
             var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) *
-              SETTINGS.count * headroom(fx.flame);
+              SETTINGS.count * headroom(fx.flame) *
+              (1 + SETTINGS.evapFluct * 0.9 * (item.evp || 0));
             item.flameAcc += fRate * dt;
             while (item.flameAcc >= 1) {
               item.flameAcc -= 1;
@@ -920,6 +1036,23 @@
     dock.appendChild(b);
   });
 
+  /* scene presets + the zippo */
+  var PRESETS = [
+    { icon: '⛽', lbl: 'Gasoline pile', tip: 'presets: gasoline pooled and evaporating, unlit', run: function () { applyPreset('gasoline'); } },
+    { icon: '🔥', lbl: 'Big bonfire', tip: 'presets: a graded wood stack, small in the middle', run: function () { applyPreset('bonfire'); } },
+    { icon: '💥', lbl: 'Gunpowder', tip: 'presets: a powder mound that detonates almost instantly', run: function () { applyPreset('powder'); } },
+    { icon: '🎇', lbl: 'Zippo', tip: 'Zippo — ignite vapour and nearby fuses (Z)', run: function () { audio.init(); zippo(); } }
+  ];
+  PRESETS.forEach(function (p) {
+    var b = document.createElement('button');
+    b.className = 'dock-btn preset';
+    b.title = p.tip;
+    b.innerHTML = '<span class="ico">' + p.icon + '</span>' +
+      '<span class="lbl">' + p.lbl + '</span>';
+    b.addEventListener('click', p.run);
+    dock.appendChild(b);
+  });
+
   var btnSound = document.getElementById('btn-sound');
   var btnReset = document.getElementById('btn-reset');
   var btnSettings = document.getElementById('btn-settings');
@@ -950,6 +1083,9 @@
        never tints the smoke */
     fx.mats.smoke.uniforms.uWarm.value = v / 100;
   });
+  bindSlider('s-evap', 'v-evap', function (v) { SETTINGS.evapFluct = v / 100; });
+  bindSlider('s-evapt', 'v-evapt', function (v) { SETTINGS.evapPeriod = v / 10; },
+    function (v) { return (v / 10) + 's'; });
   bindSlider('s-size', 'v-size', function (v) { SETTINGS.pSize = v / 100; });
   bindSlider('s-flameh', 'v-flameh', function (v) { SETTINGS.flameScale = v / 100; },
     function (v) { return (v / 100) + '\u00d7'; });
@@ -991,7 +1127,7 @@
     btnSound.title = m ? 'Sound off (M)' : 'Sound on (M)';
   }
 
-  function resetFire() {
+  function resetFire(noSeed) {
     while (items.length) removeItem(items[0]);
     while (coals.length) {
       var c = coals.pop();
@@ -1006,6 +1142,8 @@
     ashAmount = 0;
     scorchAmount = 0.5;
     intensity = 0.3;
+    presetFuse = 0;
+    if (noSeed) return;
     seedInitial(true);
     toast('Fire reset — a fresh pile is glowing.');
   }
@@ -1025,6 +1163,9 @@
     } else if (k === 'r') {
       audio.init();
       resetFire();
+    } else if (k === 'z') {
+      audio.init();
+      zippo();
     }
   });
 
@@ -1085,6 +1226,9 @@
     requestAnimationFrame(frame);
     var dt = Math.min(clock.getDelta(), 0.05);
     simTime += dt;
+
+    /* the gunpowder preset lights itself a moment after the mound lands */
+    if (presetFuse && simTime >= presetFuse) { presetFuse = 0; zippo(); }
 
     /* if the whole pile burns out, quietly relight a fresh one */
     if (items.length === 0) {
