@@ -90,6 +90,50 @@
     return _wo;
   }
 
+  /* Worley with independent wrap periods per axis: anisotropic cells
+     (vertically stretched bark fissures) that still tile over the uv square. */
+  function worleyXY(x, y, Px, Py) {
+    var xi = Math.floor(x), yi = Math.floor(y);
+    var f1 = 8, f2 = 8;
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        var cx = xi + dx, cy = yi + dy;
+        var wx = ((cx % Px) + Px) % Px, wy = ((cy % Py) + Py) % Py;
+        var ox = ihash(wx, wy), oy = ihash(wy + 131, wx + 271);
+        var ddx = cx + ox - x, ddy = cy + oy - y;
+        var d = Math.sqrt(ddx * ddx + ddy * ddy);
+        if (d < f1) { f2 = f1; f1 = d; } else if (d < f2) { f2 = d; }
+      }
+    }
+    _wo[0] = f1;
+    _wo[1] = f2 - f1;
+    return _wo;
+  }
+
+  /* Sobel a float heightfield into a tangent-space normal map texture. */
+  var barkH = null, rockH = null;
+  function heightToNormal(h, S, str) {
+    var c = makeCanvas(S), ctx = c.getContext('2d');
+    var img = ctx.createImageData(S, S), d = img.data;
+    function H(x, y) {
+      return h[(((y % S) + S) % S) * S + (((x % S) + S) % S)];
+    }
+    for (var y = 0; y < S; y++) {
+      for (var x = 0; x < S; x++) {
+        var dx = (H(x + 1, y) - H(x - 1, y)) * str;
+        var dy = (H(x, y + 1) - H(x, y - 1)) * str;
+        var len = Math.sqrt(dx * dx + dy * dy + 1);
+        var i = (y * S + x) * 4;
+        d[i] = ((-dx / len) * 0.5 + 0.5) * 255;
+        d[i + 1] = ((dy / len) * 0.5 + 0.5) * 255;
+        d[i + 2] = ((1 / len) * 0.5 + 0.5) * 255;
+        d[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return toTex(c, true);
+  }
+
   /* Soft radial blob, white with alpha falloff — used with additive blending
      and tinted per material/sprite. */
   function radialBlob(size, stops) {
@@ -103,37 +147,95 @@
 
   var TEX = {
 
-    /* Tree bark: dark vertical fibrous streaks. */
+    /* Tree bark, following the classic procedural recipe: cylindrical uv with
+       domain-warped fbm bending the grain, vertically stretched worley fissures
+       (F2-F1 edge distance) as primary ridges, plate + micro-flake noise
+       breaking them into smaller flakes, crevice-to-plate colour blend and a
+       hint of lichen. Tileable in both axes. */
     bark: function () {
       return cached('bark', function () {
-        var c = makeCanvas(256), ctx = c.getContext('2d');
-        ctx.fillStyle = '#2c1f14';
-        ctx.fillRect(0, 0, 256, 256);
-        var shades = ['#241811', '#38281a', '#1a110a', '#453122', '#312215', '#171009'];
-        for (var i = 0; i < 170; i++) {
-          ctx.fillStyle = pick(shades);
-          ctx.globalAlpha = rnd(0.25, 0.7);
-          var x = rnd(0, 256), w = rnd(1, 5), y0 = rnd(-20, 200), h = rnd(60, 280);
-          ctx.fillRect(x, y0, w, h);
+        var S = 512, c = makeCanvas(S), ctx = c.getContext('2d');
+        var img = ctx.createImageData(S, S), d = img.data;
+        barkH = new Float32Array(S * S);
+        for (var y = 0; y < S; y++) {
+          for (var x = 0; x < S; x++) {
+            var u = x / S, v = y / S;
+            /* domain warp: bend the vertical grain organically */
+            var wx = fbm2w(u * 2, v * 2, 3, 2, 2);
+            var wy = fbm2w(u * 2 + 5.2, v * 2 + 1.3, 3, 2, 2);
+            var wu = u + (wx - 0.5) * 0.22, wv = v + (wy - 0.5) * 0.07;
+            /* primary fissures: cells stretched vertically along the trunk */
+            var w = worleyXY(wu * 6, wv * 2, 6, 2);
+            var t = (w[1] - 0.02) / 0.33;
+            t = t < 0 ? 0 : (t > 1 ? 1 : t);
+            var ridges = t * t * (3 - 2 * t);
+            /* secondary horizontal cracks and flakes break up the ridges */
+            var plate = fbm2w(u * 6, v * 3, 4, 6, 3);
+            var micro = fbm2w(u * 24, v * 8, 3, 24, 8);
+            var h = ridges * (0.65 + 0.25 * plate + 0.10 * micro);
+            barkH[y * S + x] = h;
+            /* damp inner bark in the crevices, weathered plates on the ridges */
+            var ct = (h - 0.1) / 0.6;
+            ct = ct < 0 ? 0 : (ct > 1 ? 1 : ct);
+            ct = ct * ct * (3 - 2 * ct);
+            var fl = 0.85 + 0.3 * micro;
+            var r = (28 + ct * 53) * fl, g = (20 + ct * 49) * fl, b = (15 + ct * 41) * fl;
+            /* sparse lichen on the plate tops */
+            var moss = smooth01((plate + (ihash(x + 31, y + 7) - 0.5) * 0.3 - 0.62) / 0.25) * 0.35;
+            r += (46 - r) * moss; g += (72 - g) * moss; b += (26 - b) * moss;
+            var i = (y * S + x) * 4;
+            d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
+          }
         }
-        /* a few deep cracks */
-        ctx.globalAlpha = 0.8;
-        ctx.strokeStyle = '#0d0805';
-        for (var j = 0; j < 7; j++) {
-          ctx.lineWidth = rnd(1, 2.5);
-          ctx.beginPath();
-          var cx = rnd(0, 256);
-          ctx.moveTo(cx, 0);
-          for (var y = 0; y <= 256; y += 16) ctx.lineTo(cx + rnd(-4, 4), y);
-          ctx.stroke();
-        }
-        /* fine speckle */
-        ctx.globalAlpha = 1;
-        for (var k = 0; k < 900; k++) {
-          ctx.fillStyle = Math.random() < 0.5 ? 'rgba(0,0,0,0.16)' : 'rgba(120,90,60,0.10)';
-          ctx.fillRect(rnd(0, 256), rnd(0, 256), rnd(1, 2), rnd(1, 3));
-        }
+        ctx.putImageData(img, 0, 0);
         return toTex(c, true);
+      });
+    },
+
+    /* Tangent-space normal map of the bark fissures. */
+    barkNormal: function () {
+      return cached('barkNormal', function () {
+        TEX.bark();
+        return heightToNormal(barkH, 512, 2.4);
+      });
+    },
+
+    /* Boulder surface: fbm weathering mottle with worley pebble domes and
+       hairline cracks; dark so tinted stone materials stay night-dark. */
+    rock: function () {
+      return cached('rock', function () {
+        var S = 512, c = makeCanvas(S), ctx = c.getContext('2d');
+        var img = ctx.createImageData(S, S), d = img.data;
+        rockH = new Float32Array(S * S);
+        for (var y = 0; y < S; y++) {
+          for (var x = 0; x < S; x++) {
+            var u = x / S, v = y / S;
+            var m = fbm2w(u * 4, v * 4, 4, 4, 4);
+            var g2 = fbm2w(u * 12 + 3.7, v * 12 + 8.1, 3, 12, 12);
+            var w = worleyT(u * 7, v * 7, 7);
+            var peb = Math.max(0, 1 - w[0] / 0.34);
+            var crack = Math.max(0, 1 - w[1] / 0.05);
+            crack *= crack;
+            rockH[y * S + x] = m * 0.6 + peb * peb * 0.35 - crack * 0.25;
+            var t = m * 0.6 + g2 * 0.4;
+            var r = 30 + t * 26, g = 28 + t * 24, b = 24 + t * 20;
+            var pb = peb * 0.5;
+            r += pb * 14; g += pb * 13; b += pb * 11;
+            r *= 1 - 0.28 * crack; g *= 1 - 0.28 * crack; b *= 1 - 0.26 * crack;
+            var i = (y * S + x) * 4;
+            d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        return toTex(c, true);
+      });
+    },
+
+    /* Normal map of the boulder weathering. */
+    rockNormal: function () {
+      return cached('rockNormal', function () {
+        TEX.rock();
+        return heightToNormal(rockH, 512, 2.2);
       });
     },
 

@@ -72,11 +72,25 @@
   /* simulation settings (driven by the settings panel sliders) */
   var SETTINGS = {
     density: 1, pSize: 1, power: 1, smoke: 1, sparks: 1,
-    wind: 0, glow: 1, autoRotate: true, ao: true
+    wind: 0, glow: 1, autoRotate: true, ao: true, aoStrength: 1.6
   };
 
   /* fire particles */
   var fx = new window.FireFX(scene, SETTINGS);
+
+  /* AO split: everything transparent or additively blended (fire, sparks,
+     smoke, glow, stars, decals) moves to layer 1 so the SSAO composite —
+     which only sees the solid pass — can never darken the fire. */
+  scene.traverse(function (o) {
+    if (!o.material) return;
+    var list = Array.isArray(o.material) ? o.material : [o.material];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].transparent || list[i].blending !== THREE.NormalBlending) {
+        o.layers.set(1);
+        return;
+      }
+    }
+  });
 
   /* ------------------------------------------------------------ orbit cam */
 
@@ -362,6 +376,7 @@
     var fl = new THREE.Sprite(fm);
     fl.position.set(x, y, z);
     fl.scale.setScalar(s0);
+    fl.layers.set(1);   // additive flash: never occluded by the AO pass
     scene.add(fl);
     flashes.push({ sprite: fl, t: 0, dur: dur, s0: s0, s1: s1 });
   }
@@ -806,6 +821,11 @@
     orbit.autoRotate = this.checked;
   });
 
+  bindSlider('s-aos', 'v-aos', function (v) {
+    SETTINGS.aoStrength = v / 100;
+    if (ssao) ssao.setStrength(SETTINGS.aoStrength);
+  });
+
   document.getElementById('s-ao').addEventListener('change', function () {
     SETTINGS.ao = this.checked;
   });
@@ -942,7 +962,10 @@
     }
 
     if (SETTINGS.ao && ssao) ssao.render();
-    else renderer.render(scene, camera);
+    else {
+      camera.layers.mask = 3;   // direct path: solids + fx in one pass
+      renderer.render(scene, camera);
+    }
   }
 
   window.addEventListener('resize', function () {

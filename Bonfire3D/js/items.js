@@ -52,9 +52,9 @@
   function barkMaterial() {
     return new THREE.MeshStandardMaterial({
       map: TEX.bark(),
-      bumpMap: TEX.bark(),
-      bumpScale: 0.02,
-      color: 0x8f7355,
+      normalMap: TEX.barkNormal(),
+      normalScale: new THREE.Vector2(0.6, 0.6),
+      color: 0x7d6547,
       roughness: 0.92,
       metalness: 0
     });

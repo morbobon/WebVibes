@@ -109,8 +109,8 @@
 
   window.MiniSSAO = function (renderer, scene, camera) {
     var self = this;
-    var radius = 0.55;
-    var strength = 0.9;
+    var radius = 0.7;
+    var strength = 1.6;
 
     /* hemisphere kernel, randomized per load */
     var kernel = [];
@@ -165,8 +165,22 @@
       depthTest: false,
       depthWrite: false
     });
+    /* last step: copy the finished buffer to the screen untouched */
+    var presentMat = new THREE.ShaderMaterial({
+      uniforms: { tColor: { value: null } },
+      vertexShader: QUAD_VS,
+      fragmentShader: [
+        'uniform sampler2D tColor;',
+        'varying vec2 vUv;',
+        'void main() {',
+        '  gl_FragColor = vec4(texture2D(tColor, vUv).rgb, 1.0);',
+        '}'
+      ].join('\n'),
+      depthTest: false,
+      depthWrite: false
+    });
 
-    var colorRT = null, aoRT = null, blurRT = null;
+    var colorRT = null, aoRT = null, blurRT = null, compRT = null;
     var bufW = 2, bufH = 2;
 
     function disposeTargets() {
@@ -175,6 +189,7 @@
         colorRT.dispose();
         aoRT.dispose();
         blurRT.dispose();
+        compRT.dispose();
       }
     }
 
@@ -185,19 +200,11 @@
       if (w === bufW && h === bufH && colorRT) return;
       bufW = w; bufH = h;
       disposeTargets();
-      /* r128: MSAA only via WebGLMultisampleRenderTarget; its resolve blit
-         carries the depth buffer too, so the depth texture stays usable. */
-      colorRT = renderer.capabilities.isWebGL2
-        ? new THREE.WebGLMultisampleRenderTarget(w, h, {
-            minFilter: THREE.LinearFilter,
-            magFilter: THREE.LinearFilter,
-            format: THREE.RGBAFormat
-          })
-        : new THREE.WebGLRenderTarget(w, h, {
-            minFilter: THREE.LinearFilter,
-            magFilter: THREE.LinearFilter,
-            format: THREE.RGBAFormat
-          });
+      colorRT = new THREE.WebGLRenderTarget(w, h, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat
+      });
       colorRT.texture.encoding = THREE.sRGBEncoding;
       colorRT.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
       var aw = Math.max(2, w >> 1), ah = Math.max(2, h >> 1);
@@ -209,18 +216,38 @@
         minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
         format: THREE.RGBAFormat
       });
+      /* full-res composite target; it shares the resolved depth texture so
+         the fx pass depth-tests against the solid pass */
+      compRT = new THREE.WebGLRenderTarget(w, h, {
+        minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat
+      });
+      compRT.texture.encoding = THREE.sRGBEncoding;
+      compRT.depthTexture = colorRT.depthTexture;
       aoMat.uniforms.tDepth.value = colorRT.depthTexture;
       aoMat.uniforms.uTexel.value.set(1 / w, 1 / h);
       blurMat.uniforms.uTexel.value.set(1 / aw, 1 / ah);
     };
 
+    this.setStrength = function (s) {
+      strength = s;
+      aoMat.uniforms.uStrength.value = s;
+    };
+
+    /* Pass order matters: the occlusion term must reach the screen *before*
+       the additive/transparent fx (fire, smoke, sparks, glow, stars) are
+       blended on top, otherwise the AO would darken the fire itself.
+       Layer 1 holds the fx objects (main.js tags them), layer 0 the solids. */
     this.render = function () {
       if (!colorRT) return;
       var invProj = new THREE.Matrix4().copy(camera.projectionMatrix).invert();
 
+      /* 1 — solids into the MSAA colour target + depth */
+      camera.layers.mask = 1;
       renderer.setRenderTarget(colorRT);
       renderer.render(scene, camera);
 
+      /* 2 — occlusion from depth, half resolution, blurred */
       aoMat.uniforms.uProj.value.copy(camera.projectionMatrix);
       aoMat.uniforms.uInvProj.value.copy(invProj);
       aoMat.uniforms.uNear.value = camera.near;
@@ -234,11 +261,31 @@
       renderer.setRenderTarget(blurRT);
       renderer.render(quadScene, quadCam);
 
+      /* 3 — composite AO over the solids, then blend the fx on top with the
+             shared depth buffer; no clears in between. The scene background
+             colour would force a clear on every render() call, so it is
+             parked while the composite and fx passes share compRT. */
       compMat.uniforms.tColor.value = colorRT.texture;
       compMat.uniforms.tAO.value = blurRT.texture;
+      renderer.autoClear = false;
       quadMesh.material = compMat;
+      renderer.setRenderTarget(compRT);
+      renderer.render(quadScene, quadCam);
+
+      var bg = scene.background;
+      scene.background = null;
+      camera.layers.mask = 2;
+      renderer.setRenderTarget(compRT);
+      renderer.render(scene, camera);
+      scene.background = bg;
+      renderer.autoClear = true;
+
+      /* 4 — present */
+      presentMat.uniforms.tColor.value = compRT.texture;
+      quadMesh.material = presentMat;
       renderer.setRenderTarget(null);
       renderer.render(quadScene, quadCam);
+      camera.layers.mask = 1;
     };
   };
 })();

@@ -151,11 +151,14 @@ cool to ash. The world around the fire is procedural too: uneven terrain from
 multi-octave fBm value noise with Worley/cellular pebble patterns in the ground
 texture and normal map, a dark night-sky dome with clustered twinkling stars, a
 112-tree forest wall of recursive bare silhouettes, high-resolution noise-shaped
-boulders ringing the pit and scattered leaf litter, twigs and shrubs. Screen-space
-ambient occlusion grounds every stone in its contact shadow, and the fogged,
-near-black backdrop hides the edge of the ground mesh. A settings panel tunes
-particle density and size, fire power, smoke, sparks, wind, glow and SSAO live;
-audio is fully synthesized and the fire relights itself if you let it burn out.
+boulders ringing the pit and scattered leaf litter, twigs and shrubs. Trunks,
+branches, logs and boulders carry procedural detail maps — domain-warped fBm and
+vertically stretched Worley fissures for bark, weathered pebble-and-crack relief
+for rock — and screen-space ambient occlusion grounds every stone in its contact
+shadow without ever darkening the fire, while the fogged near-black backdrop
+hides the edge of the ground mesh. A settings panel tunes particle density and
+size, fire power, smoke, sparks, wind, glow, SSAO strength and the AO toggle
+live; audio is fully synthesized and the fire relights itself if it burns out.
 
 **Reproduction prompt**
 
@@ -203,23 +206,32 @@ ring of stones around the pit; the fire is the only strong light source.
   same fBm and Worley/cellular noise (pebble cells, faint cracked-earth
   borders); a gradient night-sky dome (dark teal horizon to near-black zenith,
   dithered) with ~1800 clustered twinkling stars; 112 recursive bare trees
-  (tapered tube branches merged into a single mesh) in three depth bands
-  forming a tall forest wall, fallen logs, a 24-stone ring of high-resolution
-  noise-shaped boulders plus an inner scatter and instanced pebbles, and
-  instanced leaf litter, twigs, grass mounds and shrubs seated on the terrain;
-  exponential fog into a near-black backdrop so the ground edge never shows.
+  (tapered tube branches merged into a single mesh, with world-scaled bark uv)
+  in three depth bands forming a tall forest wall, fallen logs, a 34-stone
+  closed ring of half-buried high-resolution noise-shaped boulders plus an
+  inner scatter and instanced pebbles, and instanced leaf litter, twigs, grass
+  mounds and shrubs seated on the terrain; exponential fog into a near-black
+  backdrop so the ground edge never shows.
+- Surface detail: procedural canvas detail maps on every model — bark colour +
+  normal map built from domain-warped fBm and vertically stretched Worley
+  fissures (F2-F1 edge distance) with plate/flake noise and lichen, one shared
+  texture set across trunks, branches, fallen logs and wood props; a weathered
+  pebble-and-crack albedo + normal map for boulders and pebbles; the fBm/Worley
+  soil colour + normal map on the ground.
 - Post-processing: a self-contained screen-space ambient occlusion chain
   (depth-only view-space reconstruction from a depth texture, randomized
-  hemisphere kernel at half resolution, 3x3 blur, multiplied over an MSAA
-  colour target tagged sRGB so tone mapping and encoding match the direct
-  canvas path); toggleable from the settings panel.
+  hemisphere kernel at half resolution, 3x3 blur, strength slider). The solid
+  pass renders into an sRGB-tagged colour target, the occlusion is composited
+  over it, and the additive/transparent fx (fire, sparks, smoke, glow, stars)
+  blend on top in a second layer-split pass against the same depth buffer, so
+  the AO term can never darken the fire.
 - Audio: fully synthesized Web Audio (filtered-noise roar tracking intensity,
   random crackle/pop bursts, bangs, whooshes, pours, landing thuds) with a mute
   toggle, initialized on the first user gesture.
 - Settings panel (gear button): live sliders for particle density (25-300%),
   particle size (50-200%), fire power (50-200%), smoke amount, spark amount,
-  wind (-100..100, leans flames/sparks/smoke) and glow/bloom, plus
-  auto-rotate-camera and ambient-occlusion (SSAO) toggles.
+  wind (-100..100, leans flames/sparks/smoke) and glow/bloom, an AO strength
+  slider (0-300%) plus auto-rotate-camera and ambient-occlusion (SSAO) toggles.
 - UI: dark overlay with a title, live fire stats (heat bar, flame height, fuel
   load, coal count, fps), a fuel dock with SVG/emoji icons and key hints, toast
   messages, and sound + settings + reset buttons; if the fire dies out

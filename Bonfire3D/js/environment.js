@@ -217,26 +217,36 @@
   }
 
   function buildRocks(scene) {
-    var shades = [0x191713, 0x151411, 0x1c1916, 0x12110e, 0x171512];
+    /* dark weathered albedo + relief from the shared rock textures; the
+       per-stone tint only varies brightness around that base */
+    var tints = [0xffffff, 0xd9d4cb, 0xc9c4bb, 0xe6e1d8, 0xd2cdc4];
+    var rockMap = TEX.rock();
+    var rockNrm = TEX.rockNormal();
+    rockMap.repeat.set(2, 2);
+    rockNrm.repeat.set(2, 2);
     var variants = [boulderGeo(3.7), boulderGeo(11.2), boulderGeo(27.9), boulderGeo(41.3)];
 
     function pickMat() {
       return new THREE.MeshStandardMaterial({
-        color: shades[(Math.random() * shades.length) | 0], roughness: 0.95
+        color: tints[(Math.random() * tints.length) | 0],
+        map: rockMap, normalMap: rockNrm,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 0.95
       });
     }
 
-    /* the ring: many more stones, varied sizes, some flat slabs */
-    var ringN = 24;
+    /* the ring: a closed curve of big stones, half-buried so they sit in the
+       soil instead of perching on it */
+    var ringN = 34;
     for (var i = 0; i < ringN; i++) {
-      var a = (i / ringN) * Math.PI * 2 + rnd(-0.1, 0.1);
-      var d = rnd(1.9, 2.6);
-      var s = rnd(0.14, 0.38);
+      var a = (i / ringN) * Math.PI * 2 + rnd(-0.07, 0.07);
+      var d = rnd(1.85, 2.5);
+      var s = rnd(0.2, 0.5);
       var flat = Math.random() < 0.3;
       var stone = new THREE.Mesh(
         variants[(Math.random() * variants.length) | 0], pickMat());
-      stone.position.set(Math.cos(a) * d, s * 0.3, Math.sin(a) * d);
-      stone.scale.set(s * rnd(0.9, 1.35), s * (flat ? 0.45 : 0.68), s * rnd(0.9, 1.35));
+      stone.position.set(Math.cos(a) * d, -s * rnd(0.1, 0.2), Math.sin(a) * d);
+      stone.scale.set(s * rnd(0.9, 1.3), s * (flat ? 0.42 : 0.62), s * rnd(0.9, 1.3));
       stone.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
       scene.add(stone);
     }
@@ -245,7 +255,7 @@
       var ia = rnd(0, Math.PI * 2), id = rnd(0.9, 1.75), is = rnd(0.05, 0.13);
       var inner = new THREE.Mesh(
         variants[(Math.random() * variants.length) | 0], pickMat());
-      inner.position.set(Math.cos(ia) * id, is * 0.3, Math.sin(ia) * id);
+      inner.position.set(Math.cos(ia) * id, -is * 0.15, Math.sin(ia) * id);
       inner.scale.set(is * rnd(0.8, 1.3), is * 0.6, is * rnd(0.8, 1.3));
       inner.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
       scene.add(inner);
@@ -253,7 +263,8 @@
     /* pebbles scattered over the terrain (instanced) */
     var pn = 90;
     var peb = new THREE.InstancedMesh(variants[0], new THREE.MeshStandardMaterial({
-      color: 0x26231d, roughness: 0.95
+      color: 0xbdb8ae, map: rockMap, normalMap: rockNrm,
+      normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.95
     }), pn);
     var m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
     var pv = new THREE.Vector3(), sv = new THREE.Vector3();
@@ -274,28 +285,38 @@
   /* ------------------------------------------------------------- trees */
 
   function buildTrees(scene) {
-    var P = [], N = [], I = [];
+    var P = [], N = [], I = [], U = [];
+    /* bark uv scale: whole texture repeats 3x around the circumference and
+       half a tile per metre of length, so the grain keeps a world-consistent
+       size on trunks, branches and fallen logs alike */
+    var U_AROUND = 3, V_PER_M = 0.5;
 
-    /* one tapered tube segment between two points */
-    function tube(p0, p1, r0, r1, rad) {
+    /* one tapered tube segment between two points; vBase is the arc length
+       already accumulated along this branch chain, for continuous bark uv */
+    function tube(p0, p1, r0, r1, rad, vBase) {
       var d = new THREE.Vector3().subVectors(p1, p0);
       if (d.lengthSq() < 1e-8) return;
+      var segLen = d.length();
       d.normalize();
       var up = Math.abs(d.y) > 0.94 ?
         new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
       var sx = new THREE.Vector3().crossVectors(d, up).normalize();
       var sy = new THREE.Vector3().crossVectors(d, sx).normalize();
       var base = P.length / 3;
+      var v0 = vBase * V_PER_M, v1 = (vBase + segLen) * V_PER_M;
       for (var k = 0; k < rad; k++) {
         var a = (k / rad) * Math.PI * 2;
         var cx = Math.cos(a), cy = Math.sin(a);
         var nx = sx.x * cx + sy.x * cy;
         var ny = sx.y * cx + sy.y * cy;
         var nz = sx.z * cx + sy.z * cy;
+        var uu = (k / rad) * U_AROUND;
         P.push(p0.x + nx * r0, p0.y + ny * r0, p0.z + nz * r0);
         N.push(nx, ny, nz);
+        U.push(uu, v0);
         P.push(p1.x + nx * r1, p1.y + ny * r1, p1.z + nz * r1);
         N.push(nx, ny, nz);
+        U.push(uu, v1);
       }
       for (var k2 = 0; k2 < rad; k2++) {
         var a0 = base + k2 * 2;
@@ -305,17 +326,19 @@
     }
 
     /* recursive bare tree: trunk, branches, sub-branches, twigs */
-    function grow(pos, dir, len, rad, depth) {
+    function grow(pos, dir, len, rad, depth, vBase) {
       var segs = depth === 0 ? 4 : 3;
       var p = pos.clone(), d = dir.clone();
+      var v = vBase || 0;
       var attach = [];
       for (var s = 0; s < segs; s++) {
         var l = len / segs;
         var r0 = rad * (1 - (s / segs) * 0.4);
         var r1 = rad * (1 - ((s + 1) / segs) * 0.4);
         var p1 = p.clone().addScaledVector(d, l);
-        tube(p, p1, r0, r1, depth === 0 ? 5 : 4);
-        attach.push([p1.clone(), d.clone()]);
+        tube(p, p1, r0, r1, depth === 0 ? 5 : 4, v);
+        v += l;
+        attach.push([p1.clone(), d.clone(), v]);
         d.x += rnd(-0.14, 0.14);
         d.z += rnd(-0.14, 0.14);
         d.y += rnd(-0.04, 0.09);
@@ -335,7 +358,7 @@
           .add(new THREE.Vector3(0, rnd(0.12, 0.5), 0))
           .normalize();
         grow(ap, bd, len * rnd(0.4, 0.65) * (depth === 0 ? 1 : 0.8),
-          rad * 0.55, depth + 1);
+          rad * 0.55, depth + 1, attach[idx][2]);
       }
     }
 
@@ -369,15 +392,25 @@
       p2.y = groundH(p2.x, p2.z) + r2 * 0.7;
       var mid = p0.clone().lerp(p2, 0.5);
       mid.y += rnd(-0.04, 0.1);
-      tube(p0, mid, r2, r2 * 0.85, 5);
-      tube(mid, p2, r2 * 0.85, r2 * 0.7, 5);
+      var l1 = p0.distanceTo(mid), l2 = mid.distanceTo(p2);
+      tube(p0, mid, r2, r2 * 0.85, 5, 0);
+      tube(mid, p2, r2 * 0.85, r2 * 0.7, 5, l1);
     }
 
     var geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
     geo.setIndex(I);
-    var mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0x0a0d12 }));
+    /* Standard, not Lambert: r128's Lambert ignores normalMap, and the bark
+       relief needs it */
+    var mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color: 0x191512,
+      map: TEX.bark(),
+      normalMap: TEX.barkNormal(),
+      normalScale: new THREE.Vector2(0.7, 0.7),
+      roughness: 0.95
+    }));
     scene.add(mesh);
   }
 
