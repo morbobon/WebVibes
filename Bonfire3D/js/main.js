@@ -97,6 +97,7 @@
     count: 10, opacity: 0.7,   /* particle-count multiplier, sprite opacity */
     pSize: 1, power: 1, smoke: 1, sparks: 1,
     smokeSize: 1, smokeOpacity: 0.8,  /* smoke size/opacity, independent of flame */
+    pLife: 1, smokeLife: 1,           /* particle lifespan multipliers */
     evapFluct: 0.5, evapPeriod: 2.5,  /* fuel-fluctuation amplitude + period */
     wind: 0, glow: 1, autoRotate: true, ao: true, aoStrength: 1.6,
     flameScale: 1,   /* 0.25..10 — stretches the flame column */
@@ -516,7 +517,13 @@
       } else {
         var s = 1 - 0.5 * char;
         item.group.scale.setScalar(s);
-        item.group.position.y = (item.rest.pos ? item.rest.pos.y : item.built.restY) * s;
+        /* keep the seat while shrinking: scaling about the group origin
+           lifts the lowest point by centre·(1−s) unless the centre drop
+           scales with it — that used to leave charred logs hovering */
+        if (!item.fall) {
+          var drop = (item.rest.pos ? item.rest.pos.y : item.built.restY) + 0.012;
+          item.group.position.y = drop * s - 0.012;
+        }
       }
     }
   }
@@ -608,6 +615,22 @@
   /* ---------------------------------------------------------- per-frame */
 
   var _v = new THREE.Vector3();
+  var _q = new THREE.Quaternion();
+  var _box = new THREE.Box3();
+
+  /* how many solid neighbours still stand close enough to lean on */
+  function supportNear(item) {
+    var n = 0, p = item.group.position;
+    for (var j = 0; j < items.length; j++) {
+      var o = items[j];
+      if (o === item || !o.group) continue;
+      if (o.state !== 'wait' && o.state !== 'burn') continue;
+      if (o.def.liquid) continue;
+      var dx = o.group.position.x - p.x, dz = o.group.position.z - p.z;
+      if (dx * dx + dz * dz < 2.1) n++;
+    }
+    return n;
+  }
 
   function updateItems(dt) {
     for (var i = items.length - 1; i >= 0; i--) {
@@ -876,6 +899,44 @@
           break;
         }
       }
+
+      /* lose support and topple: a teepee piece stands only while its
+         neighbours stand. When they burn away — or it chars through — it
+         tumbles down onto the coal bed instead of hovering mid-lean */
+      if (item.group && item.rest.teepee && !item.fall &&
+          (item.state === 'wait' || item.state === 'burn')) {
+        if (item.char > 0.62 || supportNear(item) === 0) {
+          var ax = rnd(0, 6.283);
+          item.fall = {
+            axis: new THREE.Vector3(Math.cos(ax), 0, Math.sin(ax)),
+            w: 0.3, vy: 0
+          };
+        }
+      }
+      if (item.fall) {
+        var F = item.fall;
+        F.w = Math.min(F.w + dt * 1.1, 2.4);
+        _q.setFromAxisAngle(F.axis, F.w * dt);
+        item.group.quaternion.premultiply(_q);
+        F.vy -= 3.2 * dt;
+        item.group.position.y += F.vy * dt;
+        item.group.updateMatrixWorld(true);
+        _box.setFromObject(item.group);
+        if (_box.min.y < -0.012) {
+          item.group.position.y += -0.012 - _box.min.y;
+          F.vy = F.vy < -0.4 ? -F.vy * 0.25 : 0;
+          /* only settle once it actually lies flat — a log caught standing
+             on end keeps tumbling until its axis is near horizontal */
+          if (Math.abs(_v.set(1, 0, 0).applyQuaternion(item.group.quaternion).y) < 0.45) {
+            /* bake the pose so char-shrink and the coal hand-off continue
+               from where it landed */
+            item.rest.pos.copy(item.group.position);
+            item.rest.quat.copy(item.group.quaternion);
+            item.rest.teepee = false;
+            item.fall = null;
+          }
+        }
+      }
     }
   }
 
@@ -1032,6 +1093,10 @@
       0.05 * Math.min(1, coals.length / 6)) * (0.85 + 0.15 * flick);
     bleed.material.color.copy(_tint);
 
+    /* in-smoke lighting: the fire's power drives the warm light and
+       forward-scatter glow the smoke shader applies to each puff */
+    fx.mats.smoke.uniforms.uFirePow.value = 0.5 + intensity * 0.9;
+
     /* exposure: tone mapping for solids, a shared uniform for the raw fx */
     var ex = SETTINGS.exposure || 1;
     renderer.toneMappingExposure = 1.05 * ex;
@@ -1118,6 +1183,10 @@
     function (v) { return (v / 10) + 's'; });
   bindSlider('s-smokesize', 'v-smokesize', function (v) { SETTINGS.smokeSize = v / 100; });
   bindSlider('s-smokeop', 'v-smokeop', function (v) { SETTINGS.smokeOpacity = v / 100; });
+  bindSlider('s-plife', 'v-plife', function (v) { SETTINGS.pLife = v / 100; },
+    function (v) { return (v / 100).toFixed(1) + '×'; });
+  bindSlider('s-smlife', 'v-smlife', function (v) { SETTINGS.smokeLife = v / 100; },
+    function (v) { return (v / 100).toFixed(1) + '×'; });
   bindSlider('s-size', 'v-size', function (v) { SETTINGS.pSize = v / 100; });
   bindSlider('s-flameh', 'v-flameh', function (v) { SETTINGS.flameScale = v / 100; },
     function (v) { return (v / 100) + '\u00d7'; });

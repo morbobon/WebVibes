@@ -179,6 +179,7 @@
 
   var SMOKE_VS = [
     'uniform float uScale;',
+    'uniform vec3 uFirePos;',
     'attribute float aSize;',
     'attribute float aLife;',
     'attribute float aSeed;',
@@ -187,12 +188,20 @@
     'varying float vSeed;',
     'varying float vDark;',
     'varying vec3 vWorld;',
+    /* view-space position, the fire as seen in view space and the view-space
+       up vector: the fragment shader lights every puff as a little volume */
+    'varying vec3 vViewPos;',
+    'varying vec3 vFireView;',
+    'varying vec3 vUpView;',
     'void main() {',
     '  vLife = aLife;',
     '  vSeed = aSeed;',
     '  vDark = aDark;',
     '  vWorld = (modelMatrix * vec4(position, 1.0)).xyz;',
     '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+    '  vViewPos = mv.xyz;',
+    '  vFireView = (viewMatrix * vec4(uFirePos, 1.0)).xyz;',
+    '  vUpView = (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz;',
     '  float grow = 0.3 + (1.0 - aLife) * 1.5;',
     '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
     '  gl_PointSize = clamp(s, 1.0, 320.0);',
@@ -206,20 +215,36 @@
     'uniform float uAtten;',
     'uniform float uWarm;',
     'uniform float uExposure;',
+    'uniform float uFirePow;',
     'varying float vLife;',
     'varying float vSeed;',
     'varying float vDark;',
     'varying vec3 vWorld;',
+    'varying vec3 vViewPos;',
+    'varying vec3 vFireView;',
+    'varying vec3 vUpView;',
     'void main() {',
     '  if (vLife <= 0.0) discard;',
     '  vec4 t = texture2D(uMap, gl_PointCoord);',
-    /* grey-to-white smoke; uWarm adds a slight flame tint, weighted by how
-       close the puff is to the burning column (proximity, not the temp
-       slider — smoke has its own tone control) */
+    /* pseudo-normal from the sprite coords: each puff is shaded like a small
+       sphere instead of a flat grey blob, so the column reads volumetric */
+    '  vec2 pc = gl_PointCoord * 2.0 - 1.0;',
+    '  vec3 n = vec3(pc.x, -pc.y, sqrt(max(0.0, 1.0 - dot(pc, pc))));',
     '  vec3 base = mix(vec3(0.30, 0.30, 0.32), vec3(0.60, 0.61, 0.65), smoothstep(0.25, 0.95, vLife));',
     '  vec3 gray = mix(base, vec3(0.10, 0.095, 0.09), vDark);',
-    '  float prox = exp(-length(vWorld.xz) * 1.15) * smoothstep(2.4, 0.3, vWorld.y);',
-    '  vec3 c = gray + vec3(0.55, 0.26, 0.09) * prox * uWarm;',
+    /* two lights: warm fire from below (weighted by proximity to the
+       burning column) and cool sky/moonlight from above */
+    '  float prox = exp(-length(vWorld.xz) * 1.15) * smoothstep(2.6, 0.3, vWorld.y);',
+    '  float reach = exp(-length(vWorld.xz) * 0.85) * smoothstep(4.6, 0.6, vWorld.y);',
+    '  vec3 L = normalize(vFireView - vViewPos);',
+    '  float lam = max(dot(n, L), 0.0);',
+    '  float sky = 0.55 + 0.45 * max(dot(n, vUpView), 0.0);',
+    /* Mie forward scattering: the plume glows from within when the fire
+       sits behind it from the camera's point of view */
+    '  float mie = pow(max(dot(normalize(vViewPos - vFireView), -normalize(vViewPos)), 0.0), 5.0);',
+    '  vec3 c = gray * sky;',
+    '  c += vec3(1.0, 0.40, 0.13) * lam * prox * uWarm * uFirePow * 1.5;',
+    '  c += vec3(1.0, 0.45, 0.16) * mie * reach * uWarm * uFirePow * 1.2;',
     '  float a = t.a * uOpacity * smoothstep(1.0, 0.90, vLife) * smoothstep(0.0, 0.38, vLife) * uAtten;',
     '  gl_FragColor = vec4(c * uExposure, a);',
     '}'
@@ -406,7 +431,9 @@
         uOpacity: { value: 0.5 },
         uAtten: { value: 1 },
         uWarm: { value: 0.35 },
-        uExposure: { value: 1 }
+        uExposure: { value: 1 },
+        uFirePos: { value: new THREE.Vector3(0, 0.45, 0) },
+        uFirePow: { value: 1 }
       },
       vertexShader: SMOKE_VS,
       fragmentShader: SMOKE_FS,
@@ -505,7 +532,7 @@
         (settings.pSize || 1) * (0.7 + 0.3 * fs);
       var speed = (o.speed || 2.0) * fs * (0.7 + Math.random() * 0.7);
       var spread = o.spread === undefined ? 0.35 : o.spread;
-      var ttl = (o.ttl || 0.9) * (0.7 + Math.random() * 0.7);
+      var ttl = (o.ttl || 0.9) * (0.7 + Math.random() * 0.7) * (settings.pLife || 1);
       var a = Math.random() * 6.283;
       var r = Math.random() * (o.radius || 0.25) * (0.7 + 0.3 * fs);
       this.flame.spawn(
@@ -530,7 +557,7 @@
           Math.cos(a) * speed * tilt * Math.random(),
           speed * el * (0.55 + Math.random() * 0.7),
           Math.sin(a) * speed * tilt * Math.random(),
-          (o.ttl || 1.6) * (0.5 + Math.random()),
+          (o.ttl || 1.6) * (0.5 + Math.random()) * (settings.pLife || 1),
           (o.size || 0.05) * (0.6 + Math.random() * 0.9) * (settings.pSize || 1),
           Math.random(), 0
         );
@@ -545,9 +572,10 @@
         x + Math.cos(a) * r, y + Math.random() * 0.2, z + Math.sin(a) * r,
         (Math.random() - 0.5) * 0.3, (o.speed || 0.9) * (0.7 + Math.random() * 0.6),
         (Math.random() - 0.5) * 0.3,
-        /* smoke lingers: every puff lives ~3x longer than the raw ttl so
-           the plume builds a tall, slowly dissipating column */
-        (o.ttl || 4.0) * 3.0 * (0.7 + Math.random() * 0.7),
+        /* smoke lingers: every puff lives ~3x longer than the raw ttl (and
+           scales with its own lifespan slider) so the plume builds a tall,
+           slowly dissipating column */
+        (o.ttl || 4.0) * 3.0 * (0.7 + Math.random() * 0.7) * (settings.smokeLife || 1),
         /* smoke size is independent of the flame size slider */
         (o.size || 0.7) * (0.7 + Math.random() * 0.7) * (settings.smokeSize || 1),
         Math.random(), o.dark || 0
@@ -561,7 +589,7 @@
         x, y, z,
         Math.cos(a) * (o.speed || 0.5) * Math.random(), (o.up || 0.7) * Math.random(),
         Math.sin(a) * (o.speed || 0.5) * Math.random(),
-        (o.ttl || 2.2) * (0.6 + Math.random() * 0.9),
+        (o.ttl || 2.2) * (0.6 + Math.random() * 0.9) * (settings.pLife || 1),
         (o.size || 0.05) * (0.6 + Math.random() * 0.9) * (settings.pSize || 1),
         Math.random(), 0
       );
@@ -582,7 +610,7 @@
         x + Math.cos(a) * r, y, z + Math.sin(a) * r,
         (Math.random() - 0.5) * 0.12, (o.rise || 0.5) * (0.7 + Math.random() * 0.6),
         (Math.random() - 0.5) * 0.12,
-        (o.ttl || 2.6) * (0.7 + Math.random() * 0.8),
+        (o.ttl || 2.6) * (0.7 + Math.random() * 0.8) * (settings.pLife || 1),
         (o.size || 0.3) * (0.7 + Math.random() * 0.8) * (settings.pSize || 1),
         Math.random(), 0);
     };

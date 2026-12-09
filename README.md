@@ -161,7 +161,8 @@ for rock — and screen-space ambient occlusion grounds every stone in its conta
 shadow without ever darkening the fire, while the fogged near-black backdrop
 hides the edge of the ground mesh. A settings panel tunes flame
 count/size/opacity and, independently, smoke amount/size/opacity/tone, plus
-fuel-fluctuation amplitude and period, fire power, sparks, wind, glow, SSAO
+particle and smoke lifespan, fuel-fluctuation amplitude and period, fire
+power, sparks, wind, glow, SSAO
 strength and the AO toggle live;
 every fuel also evaporates — fluctuating vapour rises off it and ignites in
 mid-air where a flame reaches it — and scene presets stage a gasoline pile,
@@ -187,8 +188,11 @@ ring of stones around the pit; the fire is the only strong light source.
   stretching into blobs at 10x flame scale, strong buoyancy so flames always
   rise (sideways drift only from wind), gentle swirl turbulence,
   convergence toward the fire axis), sparks with voronoi-cell grain, mild
-  gravity and wind drift, smoke puffs (fire-lit when young, grey or black when
-  old, growing and dissipating), ash flakes and liquid drips with gravity, plus
+  gravity and wind drift, smoke puffs shaded as little volumes — a
+  pseudo-normal from the sprite coords lit by a warm fire light from below
+  and a cool sky light from above, plus Mie forward-scattering so the plume
+  glows from within when the fire sits behind it, grey-to-white by age —
+  ash flakes and liquid drips with gravity, plus
   layered additive glow sprites faking bloom around the core. Pools are sized
   for the particle-count slider's full 1-1000x range (120k flames, 40k
   sparks, 36k smoke) with high-water update loops so sparse pools stay
@@ -212,8 +216,10 @@ ring of stones around the pit; the fire is the only strong light source.
   sparks from the burning front.
 - Stack and lighting: wood rests leaning in a teepee stack toward a shared
   apex, each piece seated by its true world-space bounding box so the
-  lowest vertex sinks a hair below the ground at any tilt — no floating
-  logs; a red
+  lowest vertex sinks a hair below the ground at any tilt, and stays seated
+  while it shrinks — no floating logs; each piece also topples, tumbling
+  onto the coal bed with a damped spin once its neighbours burn away or it
+  chars through, so nothing hovers unsupported; a red
   ember light glows under the stack through the gaps, and an additive
   radial decal pools warm light bleed on the surrounding ground.
 - Fuels (dock buttons + keys 1-0 and E): kindling, split log, oak beam, plastic
@@ -294,9 +300,10 @@ ring of stones around the pit; the fire is the only strong light source.
   default 70% — per-sprite alpha thinning so stacked additive colour never
   clips to white) and flame size (50-200%); smoke has fully independent
   controls — smoke amount (0-200%, the smoke particle-count multiplier),
-  smoke size (50-200%) and smoke opacity (20-100%) — plus a smoke tone
-  (0-100%, default 35%: grey-to-white smoke with a flame tint weighted by
-  proximity to the burning column); fuel fluctuation (0-100%) and variation
+  smoke size (50-200%), smoke opacity (20-100%) and smoke tone (0-100%,
+  default 35% — drives the in-smoke fire lighting); particle life (0.25-3x,
+  the ttl multiplier of every emitter) and smoke life (0.25-4x, on top of
+  the smoke's 3x linger); fuel fluctuation (0-100%) and variation
   time (0.5-10s — the per-item evaporation wobble); flame height (0.25-10x — stretches the
   column, widens its base and lifts the smoke origin), burn time (exponential
   0.02x near-instant to 1000x effectively endless, default ~2x), fire power
