@@ -40,6 +40,9 @@
        cell, so wood sparks some and the front honours each fuel's type */
     this.sparkW = new Float32Array(N);
     this.sparkW.fill(1);
+    /* per-cell "has seen fuel": smoke may only be born where fuel actually
+       was, never in the hot air column above the fire bed */
+    this.fed = new Float32Array(N);
     this.acc = 0;
     this.burnTotal = 0;
   };
@@ -63,6 +66,7 @@
       if (this.fuel[idx] < 1.6) this.fuel[idx] += per;
       if (this.temp[idx] < 0.5) this.temp[idx] = 0.5;
       this.sparkW[idx] = w;
+      this.fed[idx] = 1;
     }
   };
 
@@ -84,6 +88,7 @@
     this.temp2.fill(0);
     this.burn.fill(0);
     this.sparkW.fill(1);
+    this.fed.fill(0);
     this.burnTotal = 0;
   };
 
@@ -180,10 +185,11 @@
               OX + (x + 0.5) * SX, OY + (y + 0.5) * SY, OZ + (z + 0.5) * SZ,
               { count: 1, speed: 2.6, ttl: 1.2, radius: 0.06, up: 1.05, size: 0.032 });
           }
-          if (mBudget > 0 && fuel[idx] < 0.06 && temp[idx] > 0.45) {
+          if (mBudget > 0 && this.fed[idx] && fuel[idx] < 0.06 && temp[idx] > 0.45) {
             /* fractional spawn like the flames, so the smoke-amount slider
                scales the rate linearly instead of saturating at one per
-               cell per frame */
+               cell per frame; the fed[] gate keeps puffs born at fuel,
+               never in the risen hot-air column above it */
             e = (temp[idx] / S) * mBudget;
             if (e > 1) { e = Math.floor(e) + (Math.random() < e % 1 ? 1 : 0); }
             else if (Math.random() >= e) { e = 0; }

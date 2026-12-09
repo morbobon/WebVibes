@@ -153,7 +153,8 @@ through an ember-crack emissive map, then shrink and collapse into coals that
 cool to ash. The world around the fire is procedural too: uneven terrain from
 multi-octave fBm value noise with Worley/cellular pebble patterns in the ground
 texture and normal map, a dark night-sky dome with clustered twinkling stars, a
-112-tree forest wall of recursive bare silhouettes, high-resolution noise-shaped
+112-tree forest wall of recursive bare silhouettes (first row 15% farther
+from the fire, half of them 30% larger), high-resolution noise-shaped
 boulders ringing the pit and scattered leaf litter, twigs and shrubs. Trunks,
 branches, logs and boulders carry procedural detail maps — domain-warped fBm and
 vertically stretched Worley fissures for bark, weathered pebble-and-crack relief
@@ -203,7 +204,11 @@ ring of stones around the pit; the fire is the only strong light source.
   opacity slider, intensity and (on a sqrt curve) the count itself, so
   stacked additive colour never clips into a white ball no matter how many
   particles are spawned. Every particle pops in tiny and transparent,
-  swelling to full size over the first slice of its life; smoke puffs live
+  swelling to full size over the first slice of its life; every emitter is
+  anchored to its fuel — smoke is born on the burning surface of the log
+  (tracked through tumbles) or on the puddle, coal-bed flames sit on the
+  coals themselves and the lattice only smokes cells that actually held
+  fuel, never the hot air above it. Smoke puffs live
   ~3x longer than the raw ttl so the plume builds a tall, slowly
   dissipating column, and a dedicated smoke-tone slider blends the smoke
   from neutral grey to the warm brown the flames cast on it.

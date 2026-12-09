@@ -776,7 +776,7 @@
             item.flameAcc += 7 * SETTINGS.count * headroom(fx.flame) * dt;
             while (item.flameAcc >= 1) {
               item.flameAcc -= 1;
-              fx.flamePuff(gx + rnd(-0.1, 0.1), 0.05, gz + rnd(-0.1, 0.1),
+              fx.flamePuff(gx + rnd(-0.1, 0.1), gy + 0.04, gz + rnd(-0.1, 0.1),
                 { size: 0.05, speed: 1.3, ttl: 0.28, radius: 0.1, spread: 0.4 });
             }
             item.flashAcc += dt;
@@ -833,13 +833,29 @@
                 { count: 1, speed: 2.6 + 1.6 * intensity, ttl: rnd(0.9, 1.9), radius: def.liquid ? 0.5 : 0.25, up: 1.05, size: 0.035 });
             }
 
-            /* smoke */
+            /* smoke — puffs are born at the fuel itself: on the burning
+               surface of the log (tracked through tumbles via localToWorld)
+               or on the puddle, never in a column of mid-air above it */
             var mRate = (3 + 16 * intensity) * def.smokeMul * 0.42 * (0.4 + 0.6 * burn01) *
               SETTINGS.count * headroom(fx.smoke);
             item.smokeAcc += mRate * dt;
             while (item.smokeAcc >= 1) {
               item.smokeAcc -= 1;
-              fx.smokePuff(gx + rnd(-0.2, 0.2), gy + flameHeight() * rnd(0.8, 1.1), gz + rnd(-0.2, 0.2), {
+              var mx, my, mz;
+              if (def.liquid) {
+                var ma = rnd(0, Math.PI * 2);
+                var mr = Math.sqrt(Math.random()) * item.puddle.radius * burn01;
+                mx = Math.cos(ma) * mr;
+                my = 0.05 + Math.random() * 0.08;
+                mz = Math.sin(ma) * mr;
+              } else {
+                mx = rnd(-item.built.length / 2, item.built.length / 2);
+                my = item.built.radius * rnd(0.7, 1.1);
+                mz = rnd(-item.built.radius, item.built.radius);
+                item.group.localToWorld(_v.set(mx, my, mz));
+                mx = _v.x; my = _v.y; mz = _v.z;
+              }
+              fx.smokePuff(mx, my, mz, {
                 dark: def.smokeMul > 1.5 ? 0.85 : 0.12,
                 size: 0.28 + 0.18 * intensity,
                 speed: 0.7 + 0.4 * intensity,
@@ -1020,8 +1036,14 @@
     bedAcc += (12 + 52 * intensity) * bedScale * dt;
     while (bedAcc >= 1) {
       bedAcc -= 1;
+      /* bed flames sit on the coals themselves when there are any, so every
+         particle starts at fuel; the origin ring is only the fallback */
+      var bc = coals.length ? coals[(Math.random() * coals.length) | 0] : null;
       var a = rnd(0, Math.PI * 2), d = 0.2 + Math.sqrt(Math.random()) * 0.55;
-      fx.flamePuff(Math.cos(a) * d, rnd(0.08, 0.28), Math.sin(a) * d, {
+      fx.flamePuff(
+        bc ? bc.mesh.position.x + rnd(-0.1, 0.1) : Math.cos(a) * d,
+        bc ? bc.mesh.position.y + rnd(0.02, 0.14) : rnd(0.08, 0.28),
+        bc ? bc.mesh.position.z + rnd(-0.1, 0.1) : Math.sin(a) * d, {
         size: 0.14 + 0.17 * intensity,
         speed: 1.4 + 1.2 * intensity,
         radius: 0.3,

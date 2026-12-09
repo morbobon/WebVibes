@@ -362,9 +362,11 @@
       }
     }
 
-    /* a forest wall: 112 trees in three depth bands, tall and heavy */
+    /* a forest wall: 112 trees in three depth bands, tall and heavy — the
+       first row stands 15% farther from the fire than the original 10-16 m,
+       and half of all trees run 30% taller and thicker */
     var bands = [
-      [40, 10, 16, 0.0],
+      [40, 11.5, 18.4, 0.0],
       [40, 14, 22, 0.7],
       [32, 18, 28, 1.9]
     ];
@@ -377,7 +379,8 @@
         var x = Math.cos(a) * dist, z = Math.sin(a) * dist;
         var y = groundH(x, z) - 0.2;
         var lean = new THREE.Vector3(rnd(-0.13, 0.13), 1, rnd(-0.13, 0.13)).normalize();
-        grow(new THREE.Vector3(x, y, z), lean, rnd(9, 18), rnd(0.18, 0.34), 0);
+        var ts = Math.random() < 0.5 ? 1.3 : 1;
+        grow(new THREE.Vector3(x, y, z), lean, rnd(9, 18) * ts, rnd(0.18, 0.34) * ts, 0);
       }
     }
 
