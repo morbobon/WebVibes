@@ -149,11 +149,13 @@ BlendSwap's CC0 asset ["procedural flame and sparks"](https://blendswap.com/blen
 by skuax). Solids char, glow as embers, shrink and collapse into coals that
 cool to ash. The world around the fire is procedural too: uneven terrain from
 multi-octave fBm value noise with Worley/cellular pebble patterns in the ground
-texture and normal map, a teal night-sky dome with clustered twinkling stars,
-recursive bare-tree silhouettes, a richer stone ring and scattered leaf litter,
-twigs and shrubs. A settings panel tunes particle density and size, fire power,
-smoke, sparks, wind and glow live; audio is fully synthesized and the fire
-relights itself if you let it burn out.
+texture and normal map, a dark night-sky dome with clustered twinkling stars, a
+112-tree forest wall of recursive bare silhouettes, high-resolution noise-shaped
+boulders ringing the pit and scattered leaf litter, twigs and shrubs. Screen-space
+ambient occlusion grounds every stone in its contact shadow, and the fogged,
+near-black backdrop hides the edge of the ground mesh. A settings panel tunes
+particle density and size, fire power, smoke, sparks, wind, glow and SSAO live;
+audio is fully synthesized and the fire relights itself if you let it burn out.
 
 **Reproduction prompt**
 
@@ -195,23 +197,29 @@ ring of stones around the pit; the fire is the only strong light source.
   powder (pulling their fuses forward).
 - Ground feedback: a growing scorch decal and ash pile under the fire, a coal
   bed of pulsing emissive coals; heat shimmer omitted.
-- Environment: a 56 m subdivided ground plane displaced by layered fBm value
+- Environment: a 76 m subdivided ground plane displaced by layered fBm value
   noise (large uneven structures plus fine bumps, kept flat around the pit),
   with a tileable soil color texture and matching normal map built from the
   same fBm and Worley/cellular noise (pebble cells, faint cracked-earth
-  borders); a gradient night-sky dome (teal horizon to deep zenith, dithered)
-  with ~1800 clustered twinkling stars; 12 recursive bare trees (tapered tube
-  branches merged into a single mesh) forming a silhouetted tree line, fallen
-  logs, a 17-stone ring plus instanced pebbles, and instanced leaf litter,
-  twigs, grass mounds and shrubs seated on the terrain; exponential fog
-  blending the ground edge into the sky.
+  borders); a gradient night-sky dome (dark teal horizon to near-black zenith,
+  dithered) with ~1800 clustered twinkling stars; 112 recursive bare trees
+  (tapered tube branches merged into a single mesh) in three depth bands
+  forming a tall forest wall, fallen logs, a 24-stone ring of high-resolution
+  noise-shaped boulders plus an inner scatter and instanced pebbles, and
+  instanced leaf litter, twigs, grass mounds and shrubs seated on the terrain;
+  exponential fog into a near-black backdrop so the ground edge never shows.
+- Post-processing: a self-contained screen-space ambient occlusion chain
+  (depth-only view-space reconstruction from a depth texture, randomized
+  hemisphere kernel at half resolution, 3x3 blur, multiplied over an MSAA
+  colour target tagged sRGB so tone mapping and encoding match the direct
+  canvas path); toggleable from the settings panel.
 - Audio: fully synthesized Web Audio (filtered-noise roar tracking intensity,
   random crackle/pop bursts, bangs, whooshes, pours, landing thuds) with a mute
   toggle, initialized on the first user gesture.
 - Settings panel (gear button): live sliders for particle density (25-300%),
   particle size (50-200%), fire power (50-200%), smoke amount, spark amount,
-  wind (-100..100, leans flames/sparks/smoke) and glow/bloom, plus an
-  auto-rotate-camera toggle.
+  wind (-100..100, leans flames/sparks/smoke) and glow/bloom, plus
+  auto-rotate-camera and ambient-occlusion (SSAO) toggles.
 - UI: dark overlay with a title, live fire stats (heat bar, flame height, fuel
   load, coal count, fps), a fuel dock with SVG/emoji icons and key hints, toast
   messages, and sound + settings + reset buttons; if the fire dies out

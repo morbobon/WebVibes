@@ -71,9 +71,9 @@
         'varying vec3 vDir;',
         'void main() {',
         '  float h = clamp(vDir.y, -0.05, 1.0);',
-        '  vec3 zen = vec3(0.008, 0.013, 0.032);',
-        '  vec3 mid = vec3(0.040, 0.085, 0.125);',
-        '  vec3 hor = vec3(0.075, 0.150, 0.205);',
+        '  vec3 zen = vec3(0.006, 0.010, 0.024);',
+        '  vec3 mid = vec3(0.020, 0.042, 0.062);',
+        '  vec3 hor = vec3(0.035, 0.070, 0.095);',
         '  vec3 c = mix(hor, mid, smoothstep(0.0, 0.16, h));',
         '  c = mix(c, zen, smoothstep(0.14, 0.62, h));',
         /* dither to kill gradient banding */
@@ -161,7 +161,7 @@
   /* ------------------------------------------------------------- ground */
 
   function buildGround(scene) {
-    var geo = new THREE.PlaneGeometry(56, 56, 150, 150);
+    var geo = new THREE.PlaneGeometry(76, 76, 160, 160);
     geo.rotateX(-Math.PI / 2);
     var pos = geo.attributes.position;
     for (var i = 0; i < pos.count; i++) {
@@ -170,9 +170,9 @@
     }
     geo.computeVertexNormals();
     var map = TEX.ground();
-    map.repeat.set(9, 9);
+    map.repeat.set(12, 12);
     var nrm = TEX.groundNormal();
-    nrm.repeat.set(9, 9);
+    nrm.repeat.set(12, 12);
     var mat = new THREE.MeshStandardMaterial({
       map: map,
       normalMap: nrm,
@@ -199,46 +199,73 @@
     return g;
   }
 
+  /* smooth organic boulder: a subdivided sphere pushed around by noise,
+     high enough resolution to read as rock up close */
+  function boulderGeo(seed) {
+    var g = new THREE.SphereGeometry(1, 16, 12);
+    var p = g.attributes.position;
+    for (var i = 0; i < p.count; i++) {
+      var x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      var n = n2(x * 1.6 + seed, z * 1.6 + seed * 2.3) * 0.55 +
+        n2(x * 3.7 + seed * 5.1, y * 3.7 + z * 2.9) * 0.25 +
+        n2(x * 8.3 + seed * 9.7, y * 8.3 + z * 6.1) * 0.12;
+      var r = 1 + (n - 0.46) * 0.62;
+      p.setXYZ(i, x * r, y * r, z * r);
+    }
+    g.computeVertexNormals();
+    return g;
+  }
+
   function buildRocks(scene) {
     var shades = [0x191713, 0x151411, 0x1c1916, 0x12110e, 0x171512];
-    var variants = [
-      jitterGeo(new THREE.DodecahedronGeometry(1, 0), 0.10),
-      jitterGeo(new THREE.DodecahedronGeometry(1, 0), 0.14),
-      jitterGeo(new THREE.IcosahedronGeometry(1, 1), 0.10)
-    ];
-    /* the ring: more stones, varied sizes, some flat slabs, half-buried */
-    var ringN = 17;
+    var variants = [boulderGeo(3.7), boulderGeo(11.2), boulderGeo(27.9), boulderGeo(41.3)];
+
+    function pickMat() {
+      return new THREE.MeshStandardMaterial({
+        color: shades[(Math.random() * shades.length) | 0], roughness: 0.95
+      });
+    }
+
+    /* the ring: many more stones, varied sizes, some flat slabs */
+    var ringN = 24;
     for (var i = 0; i < ringN; i++) {
-      var a = (i / ringN) * Math.PI * 2 + rnd(-0.11, 0.11);
-      var d = rnd(1.95, 2.5);
-      var s = rnd(0.12, 0.30);
+      var a = (i / ringN) * Math.PI * 2 + rnd(-0.1, 0.1);
+      var d = rnd(1.9, 2.6);
+      var s = rnd(0.14, 0.38);
       var flat = Math.random() < 0.3;
       var stone = new THREE.Mesh(
-        variants[(Math.random() * variants.length) | 0],
-        new THREE.MeshStandardMaterial({
-          color: shades[(Math.random() * shades.length) | 0], roughness: 0.95
-        }));
+        variants[(Math.random() * variants.length) | 0], pickMat());
       stone.position.set(Math.cos(a) * d, s * 0.3, Math.sin(a) * d);
-      stone.scale.set(s * rnd(0.9, 1.35), s * (flat ? 0.45 : 0.62), s * rnd(0.9, 1.35));
+      stone.scale.set(s * rnd(0.9, 1.35), s * (flat ? 0.45 : 0.68), s * rnd(0.9, 1.35));
       stone.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
       scene.add(stone);
     }
-    /* scattered pebbles on the terrain (instanced) */
-    var pn = 46;
+    /* a loose inner scatter of small stones around the pit */
+    for (var k = 0; k < 12; k++) {
+      var ia = rnd(0, Math.PI * 2), id = rnd(0.9, 1.75), is = rnd(0.05, 0.13);
+      var inner = new THREE.Mesh(
+        variants[(Math.random() * variants.length) | 0], pickMat());
+      inner.position.set(Math.cos(ia) * id, is * 0.3, Math.sin(ia) * id);
+      inner.scale.set(is * rnd(0.8, 1.3), is * 0.6, is * rnd(0.8, 1.3));
+      inner.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
+      scene.add(inner);
+    }
+    /* pebbles scattered over the terrain (instanced) */
+    var pn = 90;
     var peb = new THREE.InstancedMesh(variants[0], new THREE.MeshStandardMaterial({
-      color: 0x302c26, roughness: 0.95
+      color: 0x26231d, roughness: 0.95
     }), pn);
     var m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
     var pv = new THREE.Vector3(), sv = new THREE.Vector3();
-    for (var k = 0; k < pn; k++) {
-      var pa = rnd(0, Math.PI * 2), pd = rnd(2.8, 9.5), ps = rnd(0.03, 0.11);
+    for (var pi = 0; pi < pn; pi++) {
+      var pa = rnd(0, Math.PI * 2), pd = rnd(2.7, 10), ps = rnd(0.03, 0.12);
       pv.set(Math.cos(pa) * pd, 0, Math.sin(pa) * pd);
       pv.y = groundH(pv.x, pv.z) + ps * 0.25;
       e.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
       q.setFromEuler(e);
       sv.set(ps * rnd(0.8, 1.3), ps * 0.6, ps * rnd(0.8, 1.3));
       m.compose(pv, q, sv);
-      peb.setMatrixAt(k, m);
+      peb.setMatrixAt(pi, m);
     }
     peb.instanceMatrix.needsUpdate = true;
     scene.add(peb);
@@ -312,14 +339,23 @@
       }
     }
 
-    var treeN = 12;
-    for (var i = 0; i < treeN; i++) {
-      var a = (i / treeN) * Math.PI * 2 + rnd(-0.24, 0.24);
-      var dist = rnd(11, 19);
-      var x = Math.cos(a) * dist, z = Math.sin(a) * dist;
-      var y = groundH(x, z) - 0.15;
-      var lean = new THREE.Vector3(rnd(-0.13, 0.13), 1, rnd(-0.13, 0.13)).normalize();
-      grow(new THREE.Vector3(x, y, z), lean, rnd(6.5, 13), rnd(0.16, 0.26), 0);
+    /* a forest wall: 112 trees in three depth bands, tall and heavy */
+    var bands = [
+      [40, 10, 16, 0.0],
+      [40, 14, 22, 0.7],
+      [32, 18, 28, 1.9]
+    ];
+    for (var bi = 0; bi < bands.length; bi++) {
+      var count = bands[bi][0], d0 = bands[bi][1], d1 = bands[bi][2];
+      var off = bands[bi][3];
+      for (var i = 0; i < count; i++) {
+        var a = (i / count) * Math.PI * 2 + off + rnd(-0.28, 0.28);
+        var dist = rnd(d0, d1);
+        var x = Math.cos(a) * dist, z = Math.sin(a) * dist;
+        var y = groundH(x, z) - 0.2;
+        var lean = new THREE.Vector3(rnd(-0.13, 0.13), 1, rnd(-0.13, 0.13)).normalize();
+        grow(new THREE.Vector3(x, y, z), lean, rnd(9, 18), rnd(0.18, 0.34), 0);
+      }
     }
 
     /* a few fallen logs lying on the terrain */
@@ -376,7 +412,7 @@
     }
 
     /* low grass / weed mounds near the tree line — catch the firelight edge */
-    var grassGeo = jitterGeo(new THREE.IcosahedronGeometry(1, 1), 0.3);
+    var grassGeo = boulderGeo(63.1);
     scatter(grassGeo, new THREE.MeshLambertMaterial({ color: 0xffffff }), 70,
       function (i, pv, sv, e) {
         ringPos(4.0, 12)(i, pv);
@@ -415,7 +451,7 @@
       });
 
     /* dark shrub mounds along the tree line */
-    var shrubGeo = jitterGeo(new THREE.IcosahedronGeometry(1, 0), 0.3);
+    var shrubGeo = boulderGeo(88.4);
     scatter(shrubGeo, new THREE.MeshLambertMaterial({ color: 0xffffff }), 30,
       function (i, pv, sv, e) {
         ringPos(8.5, 20)(i, pv);

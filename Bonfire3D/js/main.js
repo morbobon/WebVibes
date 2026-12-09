@@ -21,10 +21,14 @@
   renderer.toneMappingExposure = 1.05;
 
   var scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x05080f);
-  scene.fog = new THREE.FogExp2(0x0b1622, 0.042);
+  scene.background = new THREE.Color(0x04070c);
+  scene.fog = new THREE.FogExp2(0x081018, 0.05);
 
   var camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 160);
+
+  /* SSAO post-chain (toggleable from the settings panel) */
+  var ssao = window.MiniSSAO ? new window.MiniSSAO(renderer, scene, camera) : null;
+  if (ssao) ssao.setSize(window.innerWidth, window.innerHeight);
 
   /* --------------------------------------------------------------- world */
 
@@ -68,7 +72,7 @@
   /* simulation settings (driven by the settings panel sliders) */
   var SETTINGS = {
     density: 1, pSize: 1, power: 1, smoke: 1, sparks: 1,
-    wind: 0, glow: 1, autoRotate: true
+    wind: 0, glow: 1, autoRotate: true, ao: true
   };
 
   /* fire particles */
@@ -802,6 +806,10 @@
     orbit.autoRotate = this.checked;
   });
 
+  document.getElementById('s-ao').addEventListener('change', function () {
+    SETTINGS.ao = this.checked;
+  });
+
   function toggleSound() {
     audio.init();
     var m = !audio.isMuted();
@@ -933,13 +941,15 @@
       fpsAcc = 0; fpsCount = 0;
     }
 
-    renderer.render(scene, camera);
+    if (SETTINGS.ao && ssao) ssao.render();
+    else renderer.render(scene, camera);
   }
 
   window.addEventListener('resize', function () {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    if (ssao) ssao.setSize(window.innerWidth, window.innerHeight);
     fx.setPointScale(renderer.domElement.height, camera.fov);
   });
 
