@@ -466,6 +466,22 @@
       });
     },
 
+    /* Ring-shaped warm bleed: light pools on the stone ring itself and dies
+       just past it — no halo beyond the stones, and nothing washed over the
+       coal bed / ash spot inside */
+    ringGlow: function () {
+      return cached('ringGlow', function () {
+        return toTex(radialBlob(128, [
+          [0, 'rgba(255,255,255,0)'],
+          [0.2, 'rgba(255,255,255,0.04)'],
+          [0.42, 'rgba(255,255,255,0.4)'],
+          [0.58, 'rgba(255,255,255,0.62)'],
+          [0.75, 'rgba(255,255,255,0)'],
+          [1, 'rgba(255,255,255,0)']
+        ]));
+      });
+    },
+
     /* Soft neutral blob — tinted per use (ash, contact shadow). */
     soft: function () {
       return cached('soft', function () {

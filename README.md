@@ -232,12 +232,13 @@ ring of stones around the pit; the fire is the only strong light source.
   (elevation from its own length, capped below vertical so short pieces
   never become struts, base ring where that length reaches), kindling
   lies as a flat tinder pile, charring pieces slip down against their
-  neighbours before toppling, and fallen pieces support nothing. A dense
-  bed of rounded char-coal chunks — dark crust crossed by glowing
-  fissures — sits in a continuous ember glow under the stack while wood
-  burns, climbing with heat, then flattening, greying and fading as the
-  fire dies — a red ember light lifts with it, and an additive
-  radial decal pools warm light bleed on the surrounding ground.
+  neighbours before toppling, and fallen pieces support nothing. Beneath
+  the stack sits a fixed-size bed of rounded char-coal chunks — dark
+  crust crossed by glowing fissures in a continuous ember glow — covered
+  at preset time by a layer of twigs; its glow climbs with heat, then
+  flattens, greys and fades as the fire dies, while a red ember light
+  lifts with it and an additive ring decal pools warm light bleed on the
+  surrounding ground.
 - Fuels (fuel panel + keys 1-0): kindling, split log, oak beam, gasoline, oil,
   firecrackers, gunpowder, paper, charcoal and spirit.
   Each has an ignition delay (gasoline and gunpowder ~instant, oil 2-3 s,
@@ -285,11 +286,11 @@ ring of stones around the pit; the fire is the only strong light source.
   forward while keeping their natural stagger. The bottom UI is two compact
   collapsible panels (fuel / presets); the top-right fire stats start
   minimised to a heat chip and expand on click.
-- Ground feedback: a pale ash bloom capped inside the stone ring that
-  grows with the fire's live size and history, the glowing char-coal bed
-  under the stack, and warm light bleed pooled on the surrounding ground;
-  an earlier expanding scorch decal was removed — as a transparent disc it
-  stretched past the stones and read as junk; heat shimmer omitted.
+- Ground feedback: a static darkened ash spot under the fire — a
+  fixed-size charcoal-grey dust patch with pale speckle, inside the stone
+  ring — the glowing char-coal bed under the stack, and warm light bleed
+  pooled on the surrounding ground; growing decals were removed after they
+  stretched past the stones; heat shimmer omitted.
 - Environment: a 76 m subdivided ground plane displaced by layered fBm value
   noise (large uneven structures plus fine bumps, kept flat around the pit),
   with a tileable soil color texture and matching normal map built from the

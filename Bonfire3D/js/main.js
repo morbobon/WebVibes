@@ -37,9 +37,9 @@
 
   /* warm light bleed pooled on the ground around the pit */
   var bleed = new THREE.Mesh(
-    new THREE.PlaneGeometry(7.5, 7.5),
+    new THREE.PlaneGeometry(7, 7),
     new THREE.MeshBasicMaterial({
-      map: TEX.glow(), color: 0xff6a26, transparent: true,
+      map: TEX.ringGlow(), color: 0xff6a26, transparent: true,
       blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0
     }));
   bleed.rotation.x = -Math.PI / 2;
@@ -48,19 +48,32 @@
   bleed.layers.set(1);
   scene.add(bleed);
 
-  /* ash bloom under the fire (grows with fire history, kept inside the
-     stone ring). No scorch decal: an expanding transparent disc stretched
-     past the stones and read as junk on the ground */
-  var ashPile = new THREE.Mesh(
-    new THREE.CircleGeometry(1, 28),
-    new THREE.MeshStandardMaterial({
-      map: TEX.ash(), color: 0x9a948c, transparent: true, opacity: 0.10,
-      roughness: 1, depthWrite: false
-    }));
+  /* Static darkened ash spot under the fire: a fixed-size patch of dark
+     charcoal-grey dust with pale ash speckle, inside the stone ring.
+     Deliberately static — growing decals stretched past the stones and
+     read as junk on the ground */
+  /* Static darkened ash spot under the fire: two stacked basic-material
+     decals (the standard-material variant silently never draws over the
+     ground) — a dark charred base with pale ash fleck over it, fixed size
+     inside the stone ring */
+  var ashGeo = new THREE.CircleGeometry(1.35, 28);
+  var ashPile = new THREE.Mesh(ashGeo, new THREE.MeshBasicMaterial({
+    map: TEX.ash(), color: 0x241f19, transparent: true, opacity: 0.8,
+    depthWrite: false
+  }));
   ashPile.rotation.x = -Math.PI / 2;
-  ashPile.position.y = 0.02;
-  ashPile.renderOrder = 2;
+  ashPile.position.y = 0.05;
+  ashPile.renderOrder = 4;
   scene.add(ashPile);
+
+  var ashFleck = new THREE.Mesh(ashGeo, new THREE.MeshBasicMaterial({
+    map: TEX.ash(), color: 0x9a9288, transparent: true, opacity: 0.3,
+    depthWrite: false
+  }));
+  ashFleck.rotation.x = -Math.PI / 2;
+  ashFleck.position.y = 0.055;
+  ashFleck.renderOrder = 4;
+  scene.add(ashFleck);
 
   /* char-coal bed under the fire: a dense crust of rounded char chunks —
      dark crust crossed by glowing fissures — sitting in a continuous ember
@@ -83,7 +96,7 @@
     bedGlowPlane.layers.set(1);
     bed.add(bedGlowPlane);
     var geo = new THREE.IcosahedronGeometry(1, 1);
-    for (var i = 0; i < 110; i++) {
+    for (var i = 0; i < 60; i++) {
       var m = new THREE.MeshStandardMaterial({
         color: 0x241206, roughness: 0.9, flatShading: true,
         emissive: 0xff5a00, emissiveMap: TEX.emberVeins(),
@@ -92,7 +105,7 @@
       });
       var chunk = new THREE.Mesh(geo, m);
       var a = rnd(0, 6.283), d = Math.sqrt(Math.random()) * 0.9;
-      var s = rnd(0.045, 0.105);
+      var s = rnd(0.04, 0.09);
       /* half-sunk and packed close so they read as a crust, not tokens */
       chunk.position.set(Math.cos(a) * d, s * rnd(0.2, 0.45), Math.sin(a) * d);
       chunk.scale.set(s * rnd(0.9, 1.5), s * rnd(0.5, 0.8), s * rnd(0.9, 1.5));
@@ -238,7 +251,6 @@
   var flashes = [];    // explosion flash sprites
   var simTime = 0;
   var intensity = 0.3;
-  var ashAmount = 0;
   var bedAcc = 0;
   var coalSparkAcc = 0;
   var emberAcc = 0;
@@ -508,10 +520,10 @@
   /* scene presets: gasoline pool evaporating unlit, bonfires in four sizes
      and a gunpowder mound that detonates the instant it lands */
   var BONFIRES = {
-    S:  { kindling: 1, log: 3, beam: 0, coal: 2, msg: 'Small bonfire stacked.' },
-    M:  { kindling: 2, log: 3, beam: 1, coal: 3, msg: 'Medium bonfire stacked.' },
-    L:  { kindling: 3, log: 4, beam: 3, coal: 4, msg: 'Large bonfire stacked — Light fires it kindling-first.' },
-    XL: { kindling: 4, log: 6, beam: 5, coal: 6, msg: 'Extra-large bonfire stacked — a proper campfire.' }
+    S:  { kindling: 1, log: 3, beam: 0, coal: 2, twigs: 4, msg: 'Small bonfire stacked.' },
+    M:  { kindling: 2, log: 3, beam: 1, coal: 3, twigs: 5, msg: 'Medium bonfire stacked.' },
+    L:  { kindling: 3, log: 4, beam: 3, coal: 4, twigs: 6, msg: 'Large bonfire stacked — Light fires it kindling-first.' },
+    XL: { kindling: 4, log: 6, beam: 5, coal: 6, twigs: 8, msg: 'Extra-large bonfire stacked — a proper campfire.' }
   };
   function applyPreset(name, tier) {
     resetFire(true);
@@ -525,6 +537,21 @@
       for (i = 0; i < b.log; i++) addItem('log', { instant: true, unlit: true, silent: true });
       for (i = 0; i < b.beam; i++) addItem('beam', { instant: true, unlit: true, silent: true });
       for (i = 0; i < b.coal; i++) makeCoal(rnd(-0.4, 0.4), rnd(-0.4, 0.4), rnd(20, 40));
+      /* a twig layer lying over the coal bed: at first the bonfire reads
+         as kindling on coals, not a bare glowing disc */
+      for (i = 0; i < (b.twigs || 6); i++) {
+        var tw = addItem('kindling', { instant: true, unlit: true, silent: true });
+        if (tw && tw.group) {
+          var ta = rnd(0, 6.283), td = Math.sqrt(Math.random()) * 0.38;
+          tw.rest.x = Math.cos(ta) * td;
+          tw.rest.z = Math.sin(ta) * td;
+          tw.rest.yaw = ta;
+          finishPose(tw);
+          /* rest on the crust: chunk tops sit around 0.03–0.09 */
+          tw.rest.pos.y += 0.035 + rnd(0, 0.02);
+          tw.group.position.copy(tw.rest.pos);
+        }
+      }
       toast(b.msg);
     } else if (name === 'powder') {
       /* no unlit flag, no fuse delay: powder's ignite window is ~0, so
@@ -616,7 +643,6 @@
       { count: 34, speed: 4.6, ttl: 1.0, tilt: 1, up: 0.9, radius: 0.2, size: 0.035 });
     fx.smokePuff(p.x, p.y + 0.25, p.z, { dark: 0.5, size: 0.4, speed: 1.1, ttl: 1.8 });
     surges.push({ v: 0.8, decay: 1.4 });
-    ashAmount += 0.05;
     /* chain-detonate nearby powder, jolt everything close */
     for (var j = 0; j < items.length; j++) {
       var o = items[j];
@@ -654,7 +680,6 @@
         if (dx * dx + dz * dz < 3.2) o.jolt = 1;
       }
     }
-    ashAmount += 0.05;
     removeItem(item);
   }
 
@@ -940,9 +965,6 @@
                 fx.ashFlake(gx + rnd(-0.15, 0.15), gy + 0.1, gz + rnd(-0.15, 0.15),
                   { size: 0.03, speed: 0.7, up: 0.9, ttl: rnd(1.6, 3) });
               }
-              ashAmount += def.mass * (def.noCoal ? 0.6 : 0.3);
-            } else {
-              ashAmount += 0.1;
             }
             item.state = 'dying';
             item.dieT = 0;
@@ -1050,7 +1072,6 @@
         c.mesh.geometry.dispose();
         c.mesh.material.dispose();
         coals.splice(i, 1);
-        ashAmount += 0.12;
       }
     }
     /* ember bed glow: sparks rising from coals */
@@ -1199,11 +1220,6 @@
 
     fx.setGlow(intensity, simTime);
 
-    /* ash bloom tracks the fire's live size as well as its history, but
-       stays capped inside the stone ring */
-    var as = 0.5 + Math.min(1.3, ashAmount * 0.16 + intensity * 0.25);
-    ashPile.scale.set(as, as, 1);
-    ashPile.material.opacity = 0.14 + Math.min(0.3, ashAmount * 0.035 + intensity * 0.09);
   }
 
   /* the coal bed tracks the wood fire: glow climbs with heat while wood
@@ -1226,13 +1242,14 @@
     }
     bed.visible = bedGlow > 0.004;
     if (!bed.visible) return;
-    var size = 0.8 + 0.5 * clamp(intensity / 1.5, 0, 1);
-    /* flattens as it dies: the crust sinks into the ash */
+    /* fixed footprint: the bed never grows with the fire, it only wakes
+       and dies; the y-axis still sinks as it fades */
+    var size = 0.55;
     bed.scale.set(size, 0.35 + 0.65 * bedGlow, size);
     /* continuous ember glow under the crust: the hot seams between chunks */
-    var gs = 1.6 + 0.9 * clamp(intensity / 1.5, 0, 1);
+    var gs = 1.1;
     bedGlowPlane.scale.set(gs, gs, 1);
-    bedGlowPlane.material.opacity = bedGlow * 0.8 *
+    bedGlowPlane.material.opacity = bedGlow * 0.6 *
       (0.88 + 0.12 * Math.sin(simTime * 5.3));
     for (i = 0; i < bedChunks.length; i++) {
       var c = bedChunks[i];
@@ -1411,7 +1428,6 @@
     flashes.length = 0;
     fx.clear();
     field.clear();
-    ashAmount = 0;
     intensity = 0.3;
     bedGlow = 0;
     bed.visible = false;
@@ -1464,7 +1480,6 @@
     addItem('log', { instant: true, silent: true });
     addItem('oil', { instant: true, silent: true });
     for (var i = 0; i < 8; i++) makeCoal(rnd(-0.7, 0.7), rnd(-0.7, 0.7), rnd(15, 40));
-    ashAmount = 1.4;
     intensity = 1.35;
   }
 
