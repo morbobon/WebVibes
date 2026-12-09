@@ -28,7 +28,7 @@
     '  float born = smoothstep(0.0, 0.16, 1.0 - aLife);',
     '  float grow = (1.0 + (1.0 - aLife) * 0.5) * mix(0.3, 1.0, born);',
     '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
-    '  gl_PointSize = clamp(s, 1.0, 420.0);',
+    '  gl_PointSize = clamp(s, 1.0, 2100.0);',
     '  vPix = gl_PointSize;',
     '  gl_Position = projectionMatrix * mv;',
     '}'
@@ -204,7 +204,7 @@
     '  vUpView = (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz;',
     '  float grow = 0.3 + (1.0 - aLife) * 1.5;',
     '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
-    '  gl_PointSize = clamp(s, 1.0, 320.0);',
+    '  gl_PointSize = clamp(s, 1.0, 1600.0);',
     '  gl_Position = projectionMatrix * mv;',
     '}'
   ].join('\n');
@@ -566,6 +566,9 @@
 
     this.smokePuff = function (x, y, z, o) {
       o = o || {};
+      /* smoke amount is an absolute particle count: once the pool holds
+         that many alive puffs, further spawning waits for one to die */
+      if (settings.smokeCount !== undefined && this.smoke.count >= settings.smokeCount) return;
       var a = Math.random() * 6.283;
       var r = Math.random() * (o.radius || 0.3);
       this.smoke.spawn(
@@ -704,7 +707,10 @@
         m.life[i] -= dt / m.ttl[i];
         if (m.life[i] <= 0) { m.alive[i] = 0; m.life[i] = 0; m.count--; continue; }
         i3 = i * 3;
-        m.vel[i3 + 1] += 0.25 * dt;
+        /* the longer a puff lives, the harder it climbs: buoyancy ramps
+           with age so long-lived smoke carries the plume high instead of
+           stalling near the fire (terminal rise ~3x faster at end of life) */
+        m.vel[i3 + 1] += (0.25 + 0.55 * Math.min(1 - m.life[i], 1)) * dt;
         m.vel[i3] += (Math.sin(time * 1.1 + m.seed[i] * 14) * 0.35 + wind) * dt;
         m.vel[i3 + 2] += Math.cos(time * 0.8 + m.seed[i] * 17) * 0.3 * dt;
         m.vel[i3] *= 1 - 0.8 * dt;

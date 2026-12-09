@@ -160,7 +160,8 @@ vertically stretched Worley fissures for bark, weathered pebble-and-crack relief
 for rock — and screen-space ambient occlusion grounds every stone in its contact
 shadow without ever darkening the fire, while the fogged near-black backdrop
 hides the edge of the ground mesh. A settings panel tunes flame
-count/size/opacity and, independently, smoke amount/size/opacity/tone, plus
+count/size/opacity and, independently, a capped smoke-particle count,
+smoke size/opacity/tone, plus
 particle and smoke lifespan, fuel-fluctuation amplitude and period, fire
 power, sparks, wind, glow, SSAO
 strength and the AO toggle live;
@@ -298,12 +299,14 @@ ring of stones around the pit; the fire is the only strong light source.
 - Settings panel (gear button): live sliders for flame count (1-1000x,
   default 10x — the spawn-rate multiplier), flame opacity (20-100%,
   default 70% — per-sprite alpha thinning so stacked additive colour never
-  clips to white) and flame size (50-200%); smoke has fully independent
-  controls — smoke amount (0-200%, the smoke particle-count multiplier),
-  smoke size (50-200%), smoke opacity (20-100%) and smoke tone (0-100%,
-  default 35% — drives the in-smoke fire lighting); particle life (0.25-3x,
-  the ttl multiplier of every emitter) and smoke life (0.25-4x, on top of
-  the smoke's 3x linger); fuel fluctuation (0-100%) and variation
+  clips to white) and flame size (50-1000%); smoke has fully independent
+  controls — smoke particles (0-24 000, an absolute cap on alive puffs:
+  spawns wait for old ones to die), smoke size (50-1000%), smoke opacity
+  (20-100%) and smoke tone (0-100%, default 35% — drives the in-smoke fire
+  lighting); particle life (0.25-3x, the ttl multiplier of every emitter)
+  and smoke life (0.25-4x, on top of the smoke's 3x linger — long-lived
+  puffs also climb harder, carrying the plume higher); fuel fluctuation
+  (0-1000%) and variation
   time (0.5-10s — the per-item evaporation wobble); flame height (0.25-10x — stretches the
   column, widens its base and lifts the smoke origin), burn time (exponential
   0.02x near-instant to 1000x effectively endless, default ~2x), fire power

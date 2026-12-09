@@ -95,7 +95,7 @@
   /* simulation settings (driven by the settings panel sliders) */
   var SETTINGS = {
     count: 10, opacity: 0.7,   /* particle-count multiplier, sprite opacity */
-    pSize: 1, power: 1, smoke: 1, sparks: 1,
+    pSize: 1, power: 1, smokeCount: 2400, sparks: 1,
     smokeSize: 1, smokeOpacity: 0.8,  /* smoke size/opacity, independent of flame */
     pLife: 1, smokeLife: 1,           /* particle lifespan multipliers */
     evapFluct: 0.5, evapPeriod: 2.5,  /* fuel-fluctuation amplitude + period */
@@ -792,13 +792,13 @@
                spawning in a uniform column above it. No headroom here —
                the field throttles its own emission budgets. */
             var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) *
-              SETTINGS.count * (1 + SETTINGS.evapFluct * 0.9 * (item.evp || 0));
+              SETTINGS.count * Math.max(0.1, 1 + SETTINGS.evapFluct * 0.9 * (item.evp || 0));
             field.feed(item, fRate * dt);
           } else {
             /* flames along the item */
             var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) *
               SETTINGS.count * headroom(fx.flame) *
-              (1 + SETTINGS.evapFluct * 0.9 * (item.evp || 0));
+              Math.max(0.1, 1 + SETTINGS.evapFluct * 0.9 * (item.evp || 0));
             item.flameAcc += fRate * dt;
             while (item.flameAcc >= 1) {
               item.flameAcc -= 1;
@@ -835,7 +835,7 @@
 
             /* smoke */
             var mRate = (3 + 16 * intensity) * def.smokeMul * 0.42 * (0.4 + 0.6 * burn01) *
-              SETTINGS.count * SETTINGS.smoke * headroom(fx.smoke);
+              SETTINGS.count * headroom(fx.smoke);
             item.smokeAcc += mRate * dt;
             while (item.smokeAcc >= 1) {
               item.smokeAcc -= 1;
@@ -1200,7 +1200,8 @@
   bindSlider('s-power', 'v-power', function (v) { SETTINGS.power = v / 100; });
   bindSlider('s-temp', 'v-temp', function (v) { SETTINGS.temp = v / 100; });
   bindSlider('s-expo', 'v-expo', function (v) { SETTINGS.exposure = v / 100; });
-  bindSlider('s-smoke', 'v-smoke', function (v) { SETTINGS.smoke = v / 100; });
+  bindSlider('s-smoke', 'v-smoke', function (v) { SETTINGS.smokeCount = v; },
+    function (v) { return v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(v); });
   bindSlider('s-sparks', 'v-sparks', function (v) { SETTINGS.sparks = v / 100; });
   bindSlider('s-wind', 'v-wind', function (v) { SETTINGS.wind = v / 100; },
     function (v) { return (v > 0 ? '+' : '') + v; });

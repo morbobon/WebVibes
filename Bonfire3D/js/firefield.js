@@ -150,8 +150,9 @@
        particles die of old age instead of being recycled mid-flight */
     var cScale = (settings.count === undefined ? 10 : settings.count) / 10;
     var fBudget = B * K_FLAME * cScale * dt * room(fx.flame);
-    var mBudget = S * K_SMOKE * cScale * dt *
-      (settings.smoke === undefined ? 1 : settings.smoke) * room(fx.smoke);
+    /* the absolute smoke-particle cap lives in smokePuff(); the budget
+       below only distributes spawns across the burning front */
+    var mBudget = S * K_SMOKE * cScale * dt * room(fx.smoke);
     var sparkP = Math.min(0.85, 1.8 * cScale *
       (settings.sparks === undefined ? 1 : settings.sparks)) * room(fx.spark);
     var y, z, x, idx, wx, wy, wz, e, k;
