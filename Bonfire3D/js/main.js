@@ -1,0 +1,892 @@
+/* Bonfire3D — main: scene, night world, orbit camera, the burn simulation
+   (tossing, ignition delays, charring, shrinking, coals, ash), fire intensity
+   aggregation, flickering light, UI and the frame loop. */
+(function () {
+  'use strict';
+
+  var DEFS = window.ITEMS.DEFS;
+  var ORDER = window.ITEMS.ORDER;
+
+  function rnd(a, b) { return a + Math.random() * (b - a); }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+  /* ------------------------------------------------------------- renderer */
+
+  var canvas = document.getElementById('scene');
+  var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x020307);
+  scene.fog = new THREE.FogExp2(0x020307, 0.055);
+
+  var camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 160);
+
+  /* --------------------------------------------------------------- world */
+
+  var groundTex = TEX.ground();
+  groundTex.repeat.set(7, 7);
+  var ground = new THREE.Mesh(
+    new THREE.CircleGeometry(17, 48),
+    new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1, metalness: 0 }));
+  ground.rotation.x = -Math.PI / 2;
+  scene.add(ground);
+
+  /* stone ring + scattered pebbles */
+  var stoneMat = new THREE.MeshStandardMaterial({ color: 0x37342c, roughness: 0.95 });
+  var stoneGeo = new THREE.DodecahedronGeometry(1, 0);
+  for (var si = 0; si < 11; si++) {
+    var a = (si / 11) * Math.PI * 2 + rnd(-0.12, 0.12);
+    var d = rnd(2.05, 2.45);
+    var s = rnd(0.13, 0.24);
+    var stone = new THREE.Mesh(stoneGeo, stoneMat);
+    stone.position.set(Math.cos(a) * d, s * 0.35, Math.sin(a) * d);
+    stone.scale.set(s * rnd(0.9, 1.3), s * 0.62, s * rnd(0.9, 1.3));
+    stone.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
+    scene.add(stone);
+  }
+  for (var pi = 0; pi < 9; pi++) {
+    var pa = rnd(0, Math.PI * 2), pd = rnd(3.1, 6.5), ps = rnd(0.04, 0.1);
+    var pebble = new THREE.Mesh(stoneGeo, stoneMat);
+    pebble.position.set(Math.cos(pa) * pd, ps * 0.3, Math.sin(pa) * pd);
+    pebble.scale.set(ps, ps * 0.6, ps);
+    pebble.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
+    scene.add(pebble);
+  }
+
+  /* faint stars */
+  (function () {
+    var n = 240, pos = new Float32Array(n * 3);
+    for (var i = 0; i < n; i++) {
+      var a = rnd(0, Math.PI * 2), el = rnd(0.12, 1.35), r = rnd(55, 75);
+      pos[i * 3] = Math.cos(a) * Math.cos(el) * r;
+      pos[i * 3 + 1] = Math.sin(el) * r;
+      pos[i * 3 + 2] = Math.sin(a) * Math.cos(el) * r;
+    }
+    var g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    var stars = new THREE.Points(g, new THREE.PointsMaterial({
+      map: TEX.star(), size: 1.7, sizeAttenuation: false, transparent: true,
+      opacity: 0.5, color: 0x99a8cc, depthWrite: false, fog: false
+    }));
+    scene.add(stars);
+  })();
+
+  /* scorch decal + ash pile (grow with fire history) */
+  var scorch = new THREE.Mesh(
+    new THREE.CircleGeometry(1, 32),
+    new THREE.MeshBasicMaterial({
+      map: TEX.soft(), color: 0x000000, transparent: true, opacity: 0.55, depthWrite: false
+    }));
+  scorch.rotation.x = -Math.PI / 2;
+  scorch.position.y = 0.012;
+  scorch.renderOrder = 1;
+  scene.add(scorch);
+
+  var ashPile = new THREE.Mesh(
+    new THREE.CircleGeometry(1, 28),
+    new THREE.MeshStandardMaterial({
+      map: TEX.soft(), color: 0x6b665e, transparent: true, opacity: 0.3,
+      roughness: 1, depthWrite: false
+    }));
+  ashPile.rotation.x = -Math.PI / 2;
+  ashPile.position.y = 0.02;
+  ashPile.renderOrder = 2;
+  scene.add(ashPile);
+
+  /* lights */
+  scene.add(new THREE.HemisphereLight(0x151a26, 0x000000, 0.18));
+  var rim = new THREE.DirectionalLight(0x2a3a55, 0.15);
+  rim.position.set(-5, 7, -4);
+  scene.add(rim);
+  var fireLight = new THREE.PointLight(0xff8a3c, 1.4, 8, 1.6);
+  fireLight.position.set(0, 0.9, 0);
+  scene.add(fireLight);
+  var fireWide = new THREE.PointLight(0xff5a1e, 0.7, 9, 1.8);
+  fireWide.position.set(0, 0.35, 0);
+  scene.add(fireWide);
+
+  /* fire particles */
+  var fx = new window.FireFX(scene);
+
+  /* ------------------------------------------------------------ orbit cam */
+
+  var orbit = {
+    target: new THREE.Vector3(0, 1.25, 0),
+    az: 0.65, pol: 1.22, rad: 8.0,
+    tAz: 0.65, tPol: 1.22, tRad: 8.0,
+    minRad: 3.4, maxRad: 16,
+    minPol: 0.32, maxPol: 1.52,
+    autoRotate: true,
+    pointers: {},
+    pinchDist: 0
+  };
+
+  function applyOrbit(dt) {
+    if (orbit.autoRotate) orbit.tAz += 0.055 * dt;
+    var k = 1 - Math.exp(-dt * 9);
+    orbit.az += (orbit.tAz - orbit.az) * k;
+    orbit.pol += (orbit.tPol - orbit.pol) * k;
+    orbit.rad += (orbit.tRad - orbit.rad) * k;
+    camera.position.set(
+      orbit.target.x + orbit.rad * Math.sin(orbit.pol) * Math.cos(orbit.az),
+      orbit.target.y + orbit.rad * Math.cos(orbit.pol),
+      orbit.target.z + orbit.rad * Math.sin(orbit.pol) * Math.sin(orbit.az));
+    camera.lookAt(orbit.target);
+  }
+
+  canvas.addEventListener('pointerdown', function (e) {
+    orbit.pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+    canvas.classList.add('dragging');
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
+    orbit.autoRotate = false;
+    audio.init();
+    var ids = Object.keys(orbit.pointers);
+    if (ids.length === 2) {
+      var p1 = orbit.pointers[ids[0]], p2 = orbit.pointers[ids[1]];
+      orbit.pinchDist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+    }
+  });
+  canvas.addEventListener('pointermove', function (e) {
+    var p = orbit.pointers[e.pointerId];
+    if (!p) return;
+    var ids = Object.keys(orbit.pointers);
+    if (ids.length === 1) {
+      orbit.tAz -= (e.clientX - p.x) * 0.0052;
+      orbit.tPol = clamp(orbit.tPol - (e.clientY - p.y) * 0.0042, orbit.minPol, orbit.maxPol);
+    }
+    p.x = e.clientX; p.y = e.clientY;
+    if (ids.length === 2) {
+      var p1 = orbit.pointers[ids[0]], p2 = orbit.pointers[ids[1]];
+      var d = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+      if (orbit.pinchDist > 0) {
+        orbit.tRad = clamp(orbit.tRad * (orbit.pinchDist / Math.max(1, d)), orbit.minRad, orbit.maxRad);
+      }
+      orbit.pinchDist = d;
+    }
+  });
+  function endPointer(e) {
+    delete orbit.pointers[e.pointerId];
+    if (Object.keys(orbit.pointers).length === 0) canvas.classList.remove('dragging');
+    orbit.pinchDist = 0;
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    orbit.autoRotate = false;
+    orbit.tRad = clamp(orbit.tRad * Math.exp(e.deltaY * 0.0011), orbit.minRad, orbit.maxRad);
+  }, { passive: false });
+
+  /* ---------------------------------------------------------- sim state */
+
+  var audio = new window.FireAudio();
+  var items = [];      // every added thing (solid, liquid, firecracker)
+  var coals = [];      // glowing coal meshes
+  var surges = [];     // transient intensity boosts {v, decay}
+  var flashes = [];    // explosion flash sprites
+  var simTime = 0;
+  var intensity = 0.3;
+  var ashAmount = 0;
+  var scorchAmount = 0.5;
+  var bedAcc = 0;
+  var coalSparkAcc = 0;
+  var emberAcc = 0;
+  var deadTimer = 0;
+
+  var CHAR_COLOR = new THREE.Color(0x140d08);
+  var COOL_COLOR = new THREE.Color(0x35322d);
+
+  function flameHeight() { return 0.7 + intensity * 1.05; }
+
+  /* ------------------------------------------------------------- items */
+
+  function toast(msg) {
+    var el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { el.classList.remove('show'); }, 2600);
+  }
+
+  function restPose() {
+    var a = rnd(0, Math.PI * 2), d = rnd(0.08, 0.72);
+    return { x: Math.cos(a) * d, z: Math.sin(a) * d, yaw: rnd(0, Math.PI * 2), tilt: rnd(-0.14, 0.14) };
+  }
+
+  function addItem(type, opts) {
+    opts = opts || {};
+    if (items.length >= 42) {
+      toast('The pile is stacked — let it burn!');
+      return null;
+    }
+    var def = DEFS[type];
+    var item = {
+      type: type, def: def,
+      state: 'toss',
+      fuel: def.fuel, fuel0: def.fuel,
+      char: 0,
+      flameAcc: 0, sparkAcc: 0, smokeAcc: 0, flakeAcc: 0,
+      jolt: 0, dieT: 0,
+      fuseT: 0,
+      built: null, group: null, puddle: null, can: null,
+      rest: restPose(),
+      toss: null
+    };
+
+    if (def.liquid) {
+      item.puddle = window.ITEMS.makePuddle(type);
+      item.puddle.mesh.scale.setScalar(0.12);
+      scene.add(item.puddle.mesh);
+      item.state = opts.instant ? 'wait' : 'pour';
+      item.pourT = 0;
+      if (opts.instant) {
+        item.puddle.mesh.scale.setScalar(1);
+      } else {
+        item.can = window.ITEMS.buildCan();
+        item.can.position.set(0.82, 1.55, 0.28);
+        scene.add(item.can);
+        audio.pour(0.85);
+      }
+    } else {
+      item.built = window.ITEMS.build(type);
+      item.group = item.built.group;
+      scene.add(item.group);
+      if (opts.instant) {
+        item.group.position.set(item.rest.x, item.built.restY, item.rest.z);
+        item.group.rotation.y = item.rest.yaw;
+        item.state = 'wait';
+        if (opts.burning) {
+          item.state = 'burn';
+          item.char = opts.char || 0;
+          item.fuel = def.fuel * (1 - item.char);
+          applyChar(item);
+        }
+      } else {
+        var az = orbit.az;
+        item.toss = {
+          t: 0, dur: 0.55,
+          from: new THREE.Vector3(Math.cos(az) * 3.6, 2.7, Math.sin(az) * 3.6),
+          to: new THREE.Vector3(item.rest.x, item.built.restY, item.rest.z),
+          arc: rnd(1.1, 1.7),
+          spin: new THREE.Vector3(rnd(-6, 6), rnd(-6, 6), rnd(-6, 6))
+        };
+        item.group.position.copy(item.toss.from);
+      }
+    }
+
+    item.igniteAt = simTime + rnd(def.ignite ? def.ignite[0] : 0, def.ignite ? def.ignite[1] : 0);
+    if (def.fuse) {
+      item.fuseT = rnd(def.fuse[0], def.fuse[1]);
+      item.fuseLeft = item.fuseT;
+    }
+
+    items.push(item);
+
+    if (!opts.silent) {
+      if (type === 'gasoline') toast('Gasoline poured — it will whoosh in a heartbeat!');
+      else if (type === 'oil') toast('Oil slick added — it smoulders, then burns dirty.');
+      else if (type === 'firecracker') toast('Firecracker fuse lit…');
+      else if (def.ignite) toast(def.label + ' on the pile — catches fire in ~' +
+        Math.round((def.ignite[0] + def.ignite[1]) / 2) + 's');
+    }
+    return item;
+  }
+
+  function removeItem(item) {
+    if (item.group) scene.remove(item.group);
+    if (item.puddle) scene.remove(item.puddle.mesh);
+    if (item.can) scene.remove(item.can);
+    var i = items.indexOf(item);
+    if (i >= 0) items.splice(i, 1);
+  }
+
+  function ignite(item) {
+    var def = item.def;
+    if (def.liquid) {
+      surges.push({ v: def.surge, decay: def.surgeDecay });
+      if (item.type === 'gasoline') {
+        audio.whoosh();
+        fx.sparkBurst(0, 0.4, 0, { count: 26, speed: 4.5, ttl: 1.1, radius: 0.7, up: 1.1 });
+        for (var i = 0; i < 10; i++) {
+          fx.flamePuff(rnd(-0.6, 0.6), 0.15, rnd(-0.6, 0.6),
+            { size: 0.5, speed: 3.4, radius: 0.5, ttl: 0.7 });
+        }
+        toast('WHOOOSH! The gasoline erupts!');
+      } else {
+        audio.crackleBurst(10);
+        audio.whoosh();
+        toast('The oil catches — black smoke rolling.');
+      }
+    } else {
+      audio.crackleBurst(8);
+      fx.sparkBurst(item.group.position.x, item.built.restY + 0.1, item.group.position.z,
+        { count: 7, speed: 2.2, ttl: 0.9 });
+    }
+    item.state = 'burn';
+  }
+
+  /* char + glow + shrink for one item */
+  function applyChar(item) {
+    var def = item.def;
+    var char = item.char;
+    if (item.built) {
+      var mats = item.built.mats;
+      var pulse = 0.55 + 0.45 * Math.sin(simTime * 6.3 + item.rest.yaw * 7);
+      var glow = Math.pow(clamp(char * 1.4, 0, 1), 1.3) *
+        (1 - clamp((char - 0.72) / 0.28, 0, 1)) * pulse;
+      for (var i = 0; i < mats.length; i++) {
+        var m = mats[i];
+        if (m.userData.baseColor) {
+          m.color.lerpColors(m.userData.baseColor, CHAR_COLOR, clamp(char * 1.2, 0, 1));
+        }
+        if (m.emissive) {
+          m.emissive.setRGB(glow * 1.0, glow * 0.30, glow * 0.05);
+        }
+      }
+      if (def.melt) {
+        /* plastic sags and shrivels */
+        var sy = Math.max(0.14, 1 - 0.8 * char);
+        item.group.scale.set(1 + 0.3 * char, sy, 1 + 0.3 * char);
+        item.group.position.y = item.built.restY * (0.35 + 0.65 * sy);
+        item.group.rotation.z = item.rest.tilt + Math.sin(simTime * 12 + item.rest.yaw * 9) * 0.06 * char;
+      } else {
+        var s = 1 - 0.5 * char;
+        item.group.scale.setScalar(s);
+        item.group.position.y = item.built.restY * s;
+      }
+    }
+  }
+
+  function makeCoal(x, z, life) {
+    if (coals.length > 36) {
+      var old = coals.shift();
+      scene.remove(old.mesh);
+    }
+    var r = rnd(0.035, 0.07);
+    var mesh = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(r, 1),
+      new THREE.MeshStandardMaterial({
+        color: 0x1c130c, roughness: 0.85,
+        emissive: 0xff3300, emissiveIntensity: 1.0
+      }));
+    mesh.position.set(x + rnd(-0.05, 0.05), r * 0.4, z + rnd(-0.05, 0.05));
+    mesh.scale.y = 0.65;
+    mesh.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
+    scene.add(mesh);
+    coals.push({ mesh: mesh, life: life || rnd(22, 42), max: 0, seed: rnd(0, 10) });
+    coals[coals.length - 1].max = coals[coals.length - 1].life;
+  }
+
+  function bang(item) {
+    var p = item.group.position;
+    audio.bang();
+    /* flash sprite */
+    var fm = new THREE.SpriteMaterial({
+      map: TEX.glow(), blending: THREE.AdditiveBlending,
+      depthWrite: false, transparent: true, opacity: 0.95
+    });
+    var fl = new THREE.Sprite(fm);
+    fl.position.set(p.x, p.y + 0.25, p.z);
+    fl.scale.setScalar(0.6);
+    scene.add(fl);
+    flashes.push({ sprite: fl, t: 0, dur: 0.28 });
+    /* spark storm + smoke + surge */
+    fx.sparkBurst(p.x, p.y + 0.15, p.z, { count: 46, speed: 5.5, ttl: 1.25, tilt: 1, up: 0.85, radius: 0.15 });
+    for (var i = 0; i < 5; i++) {
+      fx.smokePuff(p.x + rnd(-0.2, 0.2), p.y + 0.3, p.z + rnd(-0.2, 0.2),
+        { dark: 0.4, size: 0.5, speed: 1.2, ttl: 2.2 });
+    }
+    surges.push({ v: 0.55, decay: 1.2 });
+    /* jolt neighbours */
+    for (var j = 0; j < items.length; j++) {
+      var o = items[j];
+      if (o !== item && o.group) {
+        var dx = o.group.position.x - p.x, dz = o.group.position.z - p.z;
+        if (dx * dx + dz * dz < 3.2) o.jolt = 1;
+      }
+    }
+    ashAmount += 0.05;
+    removeItem(item);
+  }
+
+  /* ---------------------------------------------------------- per-frame */
+
+  var _v = new THREE.Vector3();
+
+  function updateItems(dt) {
+    for (var i = items.length - 1; i >= 0; i--) {
+      var item = items[i];
+      var def = item.def;
+
+      /* jolt shake from nearby blasts */
+      if (item.jolt > 0.01 && item.group) {
+        item.jolt *= Math.exp(-dt * 3.2);
+        item.group.position.x += Math.sin(simTime * 43 + item.rest.yaw * 9) * 0.028 * item.jolt;
+        item.group.position.z += Math.cos(simTime * 39 + item.rest.yaw * 5) * 0.028 * item.jolt;
+      }
+
+      switch (item.state) {
+
+        case 'toss': {
+          var T = item.toss;
+          T.t += dt;
+          var s = clamp(T.t / T.dur, 0, 1);
+          var ease = s * s * (3 - 2 * s);
+          item.group.position.lerpVectors(T.from, T.to, ease);
+          item.group.position.y += T.arc * 4 * s * (1 - s);
+          item.group.rotation.x += T.spin.x * dt;
+          item.group.rotation.y += T.spin.y * dt;
+          item.group.rotation.z += T.spin.z * dt;
+          if (s >= 1) {
+            item.group.position.copy(T.to);
+            item.group.rotation.set(item.rest.tilt, item.rest.yaw, 0);
+            item.state = 'wait';
+            audio.thud();
+            fx.smokePuff(item.rest.x, 0.08, item.rest.z, { dark: 0.2, size: 0.28, speed: 0.5, ttl: 1.1, radius: 0.2 });
+            for (var d = 0; d < 3; d++) fx.ashFlake(item.rest.x, 0.06, item.rest.z, { size: 0.035, speed: 0.6, ttl: 1.2 });
+          }
+          break;
+        }
+
+        case 'pour': {
+          item.pourT += dt;
+          var ps = clamp(item.pourT / 0.85, 0, 1);
+          item.can.rotation.z = -1.15 * (ps * ps * (3 - 2 * ps));
+          item.puddle.mesh.scale.setScalar(0.12 + 0.88 * ps);
+          /* drips from the spout */
+          if (Math.random() < dt * 30) {
+            _v.set(0.14, 0.24, 0);
+            item.can.localToWorld(_v);
+            fx.liquidDrip(_v.x, _v.y, _v.z, rnd(-0.2, 0.2) - _v.x * 0.8, -1.2, rnd(-0.2, 0.2) - _v.z * 0.8);
+          }
+          if (ps >= 1) {
+            scene.remove(item.can);
+            item.can = null;
+            item.state = 'wait';
+          }
+          break;
+        }
+
+        case 'wait': {
+          if (def.fuse && !def.liquid) {
+            /* firecracker: fuse hisses, then bang */
+            item.fuseLeft -= dt;
+            if (item.group && item.built.fuseTip) {
+              _v.copy(item.built.fuseTip);
+              item.group.localToWorld(_v);
+              if (Math.random() < dt * 46) {
+                fx.sparkBurst(_v.x, _v.y, _v.z, { count: 1, speed: 1.1, ttl: 0.5, size: 0.035, tilt: 0.9, up: 0.9 });
+              }
+              if (Math.random() < dt * 6) {
+                fx.smokePuff(_v.x, _v.y, _v.z, { dark: 0.3, size: 0.16, speed: 0.5, ttl: 1.0, radius: 0.03 });
+              }
+            }
+            if (item.fuseLeft <= 0) bang(item);
+            break;
+          }
+          if (simTime >= item.igniteAt) ignite(item);
+          break;
+        }
+
+        case 'burn': {
+          var burnRate = def.fuel / def.burnTime;
+          item.fuel -= burnRate * dt;
+          item.char = clamp(1 - item.fuel / def.fuel, 0, 1);
+          var burn01 = clamp(item.fuel / def.fuel, 0, 1);
+          applyChar(item);
+
+          var gx = item.group ? item.group.position.x : 0;
+          var gz = item.group ? item.group.position.z : 0;
+          var gy = item.group ? item.group.position.y : 0.1;
+
+          if (def.liquid) {
+            /* flames rise from the puddle surface */
+            item.puddle.mesh.scale.setScalar(0.35 + 0.65 * burn01);
+            item.puddle.mesh.material.opacity = 0.92 * clamp(burn01 * 2, 0, 1);
+            gx = 0; gz = 0; gy = 0.06;
+          }
+
+          /* flames along the item */
+          var fRate = (6 + 26 * intensity) * def.flameMul * (0.35 + 0.65 * burn01);
+          item.flameAcc += fRate * dt;
+          while (item.flameAcc >= 1) {
+            item.flameAcc -= 1;
+            var lx, ly, lz;
+            if (def.liquid) {
+              var la = rnd(0, Math.PI * 2), lr = Math.sqrt(Math.random()) * item.puddle.radius * burn01;
+              lx = Math.cos(la) * lr; lz = Math.sin(la) * lr; ly = 0.05;
+            } else {
+              lx = rnd(-item.built.length / 2, item.built.length / 2);
+              ly = item.built.radius * rnd(0.4, 1.0);
+              lz = rnd(-item.built.radius, item.built.radius);
+              item.group.localToWorld(_v.set(lx, ly, lz));
+              lx = _v.x; ly = _v.y; lz = _v.z;
+            }
+            fx.flamePuff(lx, ly, lz, {
+              size: (0.10 + 0.13 * def.flameMul) * (0.5 + 0.5 * burn01) + 0.05,
+              speed: 1.2 + 1.1 * intensity,
+              radius: def.liquid ? 0.25 : item.built.radius * 1.2,
+              ttl: 0.45 + 0.22 * burn01 + 0.18 * intensity,
+              spread: 0.3
+            });
+          }
+
+          /* sparks */
+          var sRate = (2 + 9 * intensity) * def.sparkMul * (0.3 + 0.7 * burn01);
+          item.sparkAcc += sRate * dt;
+          while (item.sparkAcc >= 1) {
+            item.sparkAcc -= 1;
+            fx.sparkBurst(gx, gy + (def.liquid ? 0.1 : 0.15), gz,
+              { count: 1, speed: 2.6 + 1.6 * intensity, ttl: rnd(0.9, 1.9), radius: def.liquid ? 0.5 : 0.25, up: 1.05, size: 0.055 });
+          }
+
+          /* smoke */
+          var mRate = (1.2 + 7 * intensity) * def.smokeMul * 0.42 * (0.4 + 0.6 * burn01);
+          item.smokeAcc += mRate * dt;
+          while (item.smokeAcc >= 1) {
+            item.smokeAcc -= 1;
+            fx.smokePuff(gx + rnd(-0.2, 0.2), gy + flameHeight() * rnd(0.8, 1.1), gz + rnd(-0.2, 0.2), {
+              dark: def.smokeMul > 1.5 ? 0.85 : 0.12,
+              size: 0.4 + 0.25 * intensity,
+              speed: 0.7 + 0.4 * intensity,
+              ttl: 2.6 + rnd(0, 1.2),
+              radius: 0.3
+            });
+          }
+
+          /* ash flakes late in the burn */
+          if (item.char > 0.55 && !def.liquid) {
+            item.flakeAcc += dt * 2.4 * item.char;
+            while (item.flakeAcc >= 1) {
+              item.flakeAcc -= 1;
+              fx.ashFlake(gx + rnd(-0.2, 0.2), gy + rnd(0.05, 0.3), gz + rnd(-0.2, 0.2),
+                { size: 0.04, speed: 0.4, up: 0.5, ttl: rnd(1.4, 2.6) });
+            }
+          }
+
+          if (item.fuel <= 0) {
+            /* solid turns to coal + ash */
+            if (!def.liquid) {
+              makeCoal(gx, gz);
+              fx.sparkBurst(gx, gy + 0.1, gz, { count: 6, speed: 1.0, ttl: 2.4, up: 0.55, size: 0.04 });
+              for (var af = 0; af < 9; af++) {
+                fx.ashFlake(gx + rnd(-0.15, 0.15), gy + 0.1, gz + rnd(-0.15, 0.15),
+                  { size: 0.045, speed: 0.7, up: 0.9, ttl: rnd(1.6, 3) });
+              }
+              ashAmount += def.mass * 0.3;
+            } else {
+              ashAmount += 0.1;
+            }
+            item.state = 'dying';
+            item.dieT = 0;
+          }
+          break;
+        }
+
+        case 'dying': {
+          item.dieT += dt;
+          var k = clamp(item.dieT / 1.8, 0, 1);
+          if (item.group) {
+            item.group.scale.setScalar(Math.max(0.05, (1 - 0.5 * item.char) * (1 - k)));
+            item.group.position.y = item.built.restY * (1 - k);
+          }
+          if (item.puddle) {
+            item.puddle.mesh.material.opacity = 0.92 * (1 - k);
+            item.puddle.mesh.scale.multiplyScalar(1 - dt * 0.4);
+          }
+          if (k >= 1) removeItem(item);
+          break;
+        }
+      }
+    }
+  }
+
+  function updateCoals(dt) {
+    for (var i = coals.length - 1; i >= 0; i--) {
+      var c = coals[i];
+      c.life -= dt;
+      var heat = clamp(c.life / c.max, 0, 1);
+      var pulse = 0.6 + 0.4 * Math.sin(simTime * 2.6 + c.seed * 9);
+      c.mesh.material.emissiveIntensity = heat * pulse * 1.0;
+      if (heat < 0.4) {
+        /* cooling towards gray ash */
+        var t = clamp((0.4 - heat) / 0.4, 0, 1);
+        c.mesh.material.color.lerpColors(CHAR_COLOR, COOL_COLOR, t);
+        c.mesh.material.emissive.setRGB(heat * 0.9, heat * 0.25, heat * 0.04);
+      }
+      if (c.life <= 0) {
+        scene.remove(c.mesh);
+        c.mesh.geometry.dispose();
+        c.mesh.material.dispose();
+        coals.splice(i, 1);
+        ashAmount += 0.12;
+      }
+    }
+    /* ember bed glow: sparks rising from coals */
+    if (coals.length) {
+      emberAcc += Math.min(coals.length, 22) * (0.4 + intensity * 0.5) * dt;
+      while (emberAcc >= 1) {
+        emberAcc -= 1;
+        var c2 = coals[(Math.random() * coals.length) | 0];
+        fx.sparkBurst(c2.mesh.position.x, c2.mesh.position.y + 0.05, c2.mesh.position.z,
+          { count: 1, speed: 1.6 + intensity, ttl: rnd(1, 2.2), up: 1.1, size: 0.04 });
+      }
+    }
+  }
+
+  function updateSurges(dt) {
+    for (var i = surges.length - 1; i >= 0; i--) {
+      surges[i].v -= surges[i].v * dt / surges[i].decay;
+      if (surges[i].v < 0.01) surges.splice(i, 1);
+    }
+  }
+
+  function updateFlashes(dt) {
+    for (var i = flashes.length - 1; i >= 0; i--) {
+      var f = flashes[i];
+      f.t += dt;
+      var s = clamp(f.t / f.dur, 0, 1);
+      f.sprite.scale.setScalar(0.6 + s * 2.6);
+      f.sprite.material.opacity = 0.95 * (1 - s);
+      if (s >= 1) {
+        scene.remove(f.sprite);
+        f.sprite.material.dispose();
+        flashes.splice(i, 1);
+      }
+    }
+  }
+
+  /* fire intensity aggregation + ambient emission from the coal bed */
+  function updateFire(dt) {
+    var target = 0.26;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.state === 'burn') {
+        var burn01 = clamp(it.fuel / it.def.fuel, 0, 1);
+        target += it.def.flameMul * 0.30 * (0.4 + 0.6 * burn01);
+      }
+    }
+    for (var j = 0; j < surges.length; j++) target += surges[j].v;
+    target = clamp(target, 0, 3);
+
+    var rate = target > intensity ? 1.7 : 0.55; /* fast attack, slow decay */
+    intensity += (target - intensity) * (1 - Math.exp(-dt * rate));
+
+    /* coal-bed flames */
+    var bedScale = 0.25 + Math.min(1, coals.length / 8) * 0.75;
+    bedAcc += (12 + 52 * intensity) * bedScale * dt;
+    while (bedAcc >= 1) {
+      bedAcc -= 1;
+      var a = rnd(0, Math.PI * 2), d = 0.2 + Math.sqrt(Math.random()) * 0.55;
+      fx.flamePuff(Math.cos(a) * d, rnd(0.08, 0.28), Math.sin(a) * d, {
+        size: 0.14 + 0.17 * intensity,
+        speed: 1.4 + 1.2 * intensity,
+        radius: 0.3,
+        ttl: 0.5 + 0.22 * intensity + rnd(0, 0.3),
+        spread: 0.26
+      });
+    }
+    /* coal-bed spark pops */
+    if (coals.length) {
+      coalSparkAcc += (2 + 8 * intensity) * dt;
+      while (coalSparkAcc >= 1) {
+        coalSparkAcc -= 1;
+        var c = coals[(Math.random() * coals.length) | 0];
+        fx.sparkBurst(c.mesh.position.x, c.mesh.position.y + 0.06, c.mesh.position.z,
+          { count: 1, speed: 2.4 + 2 * intensity, ttl: rnd(1, 2.4), up: 1.15, size: 0.045 });
+      }
+    }
+
+    /* lights */
+    var n = 0.5 + 0.5 * (0.6 * Math.sin(simTime * 9.7 + 1.3 * Math.sin(simTime * 3.3)) +
+      0.4 * Math.sin(simTime * 13.1 + 0.7 * Math.sin(simTime * 5.1)));
+    var flick = 0.75 + 0.25 * n;
+    var fh = flameHeight();
+    fireLight.intensity = (0.55 + 1.5 * intensity) * flick;
+    fireLight.position.y = 0.55 + fh * 0.3;
+    fireWide.intensity = (0.15 + 0.4 * intensity) * (0.85 + 0.15 * flick);
+    fx.setGlow(intensity, simTime);
+
+    /* scorch + ash growth */
+    if (intensity > 0.3) scorchAmount = Math.min(4.5, scorchAmount + dt * intensity * 0.016);
+    var sc = 0.9 + Math.min(3.3, scorchAmount * 0.55);
+    scorch.scale.set(sc, sc, 1);
+    var as = 0.5 + Math.min(2.1, ashAmount * 0.22);
+    ashPile.scale.set(as, as, 1);
+    ashPile.material.opacity = 0.22 + Math.min(0.38, ashAmount * 0.045);
+  }
+
+  /* ------------------------------------------------------------------ UI */
+
+  var dock = document.getElementById('dock');
+  ORDER.forEach(function (type) {
+    var def = DEFS[type];
+    var b = document.createElement('button');
+    b.className = 'dock-btn';
+    b.title = def.label + ' — ' + def.tip;
+    b.innerHTML = '<span class="ico">' + def.icon + '</span>' +
+      '<span class="lbl">' + def.label + '</span>' +
+      '<span class="key">' + def.key + '</span>';
+    b.addEventListener('click', function () {
+      audio.init();
+      addItem(type);
+    });
+    dock.appendChild(b);
+  });
+
+  var btnSound = document.getElementById('btn-sound');
+  var btnReset = document.getElementById('btn-reset');
+
+  function toggleSound() {
+    audio.init();
+    var m = !audio.isMuted();
+    audio.setMuted(m);
+    btnSound.innerHTML = m ? '&#128263;' : '&#128266;';
+    btnSound.title = m ? 'Sound off (M)' : 'Sound on (M)';
+  }
+
+  function resetFire() {
+    while (items.length) removeItem(items[0]);
+    while (coals.length) {
+      var c = coals.pop();
+      scene.remove(c.mesh);
+      c.mesh.geometry.dispose();
+      c.mesh.material.dispose();
+    }
+    surges.length = 0;
+    flashes.length = 0;
+    fx.clear();
+    ashAmount = 0;
+    scorchAmount = 0.5;
+    intensity = 0.3;
+    seedInitial(true);
+    toast('Fire reset — a fresh pile is glowing.');
+  }
+
+  btnSound.addEventListener('click', toggleSound);
+  btnReset.addEventListener('click', function () { audio.init(); resetFire(); });
+
+  window.addEventListener('keydown', function (e) {
+    if (e.repeat) return;
+    var k = e.key.toLowerCase();
+    var idx = ORDER.findIndex(function (t) { return DEFS[t].key === k; });
+    if (idx >= 0) {
+      audio.init();
+      addItem(ORDER[idx]);
+    } else if (k === 'm') {
+      toggleSound();
+    } else if (k === 'r') {
+      audio.init();
+      resetFire();
+    }
+  });
+
+  /* ------------------------------------------------------------- seeding */
+
+  function seedInitial(quiet) {
+    addItem('kindling', { instant: true, burning: true, char: 0.5, silent: true });
+    addItem('kindling', { instant: true, burning: true, char: 0.35, silent: true });
+    addItem('kindling', { instant: true, burning: true, char: 0.2, silent: true });
+    addItem('log', { instant: true, burning: true, char: 0.4, silent: true });
+    addItem('log', { instant: true, burning: true, char: 0.55, silent: true });
+    addItem('log', { instant: true, silent: true });
+    addItem('log', { instant: true, silent: true });
+    for (var i = 0; i < 4; i++) makeCoal(rnd(-0.5, 0.5), rnd(-0.5, 0.5), rnd(18, 40));
+    if (!quiet) toast('A small fire is going. Add fuel to build it up!');
+  }
+
+  function seedDemo() {
+    addItem('beam', { instant: true, burning: true, char: 0.5, silent: true });
+    addItem('beam', { instant: true, burning: true, char: 0.22, silent: true });
+    addItem('log', { instant: true, burning: true, char: 0.55, silent: true });
+    addItem('kindling', { instant: true, burning: true, char: 0.5, silent: true });
+    addItem('kindling', { instant: true, burning: true, char: 0.35, silent: true });
+    addItem('log', { instant: true, silent: true });
+    addItem('oil', { instant: true, silent: true });
+    for (var i = 0; i < 8; i++) makeCoal(rnd(-0.7, 0.7), rnd(-0.7, 0.7), rnd(15, 40));
+    ashAmount = 1.4;
+    scorchAmount = 1.9;
+    intensity = 1.35;
+  }
+
+  /* --------------------------------------------------------------- loop */
+
+  var clock = new THREE.Clock();
+  var uiAcc = 0, fpsAcc = 0, fpsCount = 0;
+  var elHeat = document.getElementById('stat-heat');
+  var elHeatFill = document.getElementById('heat-fill');
+  var elFlame = document.getElementById('stat-flame');
+  var elFuel = document.getElementById('stat-fuel');
+  var elCoals = document.getElementById('stat-coals');
+  var elFps = document.getElementById('fps');
+
+  function updateStats() {
+    var pct = Math.round(clamp(intensity / 3, 0, 1) * 100);
+    elHeatFill.style.width = Math.max(4, pct) + '%';
+    elHeat.textContent = pct + '%';
+    elFlame.textContent = flameHeight().toFixed(1) + ' m';
+    var fuel = 0;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.state === 'burn' || it.state === 'wait') fuel += it.def.fuel * (it.state === 'wait' ? 1 : clamp(it.fuel / it.def.fuel, 0, 1));
+    }
+    elFuel.textContent = fuel.toFixed(1) + ' kg';
+    elCoals.textContent = String(coals.length);
+  }
+
+  function frame() {
+    requestAnimationFrame(frame);
+    var dt = Math.min(clock.getDelta(), 0.05);
+    simTime += dt;
+
+    /* if the whole pile burns out, quietly relight a fresh one */
+    if (items.length === 0) {
+      deadTimer += dt;
+      if (deadTimer > 5) {
+        deadTimer = 0;
+        seedInitial(true);
+        toast('The fire died out — a fresh pile is glowing.');
+      }
+    } else {
+      deadTimer = 0;
+    }
+
+    updateItems(dt);
+    updateCoals(dt);
+    updateSurges(dt);
+    updateFlashes(dt);
+    updateFire(dt);
+    fx.update(dt, simTime);
+    audio.update(intensity, dt);
+    applyOrbit(dt);
+
+    uiAcc += dt; fpsAcc += dt; fpsCount++;
+    if (uiAcc > 0.25) { uiAcc = 0; updateStats(); }
+    if (fpsAcc > 0.5) {
+      elFps.textContent = Math.round(fpsCount / fpsAcc) + ' fps';
+      fpsAcc = 0; fpsCount = 0;
+    }
+
+    renderer.render(scene, camera);
+  }
+
+  window.addEventListener('resize', function () {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    fx.setPointScale(renderer.domElement.height, camera.fov);
+  });
+
+  /* boot */
+  var params = new URLSearchParams(window.location.search);
+  fx.setPointScale(renderer.domElement.height, camera.fov);
+  if (params.has('demo')) seedDemo();
+  else seedInitial(false);
+  applyOrbit(0.016);
+  frame();
+})();

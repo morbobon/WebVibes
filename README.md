@@ -133,3 +133,64 @@ requestAnimationFrame loop on a dark slate page with a clean toolbar.
 **Screenshots**
 
 ![FallingSand — a sand cone and water pool on a stone floor beside a glowing lava flow, under the expanded toolbar with scene presets, gravity and speed controls](FallingSand/screenshot.png)
+
+### Bonfire3D — Realtime Fire
+
+A web-based, realistic realtime 3D bonfire simulation — plain HTML, CSS and
+JavaScript (Three.js r128), no build step, no external assets: every texture,
+mesh and sound is generated procedurally at runtime. Orbit the fire at night and
+throw on fuel: kindling, split logs, oak beams, plastic, gasoline, oil and
+firecrackers. Each material catches on its own schedule — gasoline whoishes
+instantly, wood takes seconds to minutes — and the flames, sparks, smoke, heat
+and light scale with the amount burning. Solids char, glow as embers, shrink and
+collapse into coals that cool to ash, while firecrackers fuse, spark and bang.
+Fully synthesized fire audio, a live fire HUD, and a fire that relights itself if
+you let it burn out.
+
+**Reproduction prompt**
+
+```text
+Build "Bonfire3D": a web-based, realistic realtime 3D bonfire fire simulation as a
+small static site (index.html + plain JS modules, Three.js r128 from CDN, no build
+step, no external assets — every texture and mesh is generated procedurally at
+runtime). Night scene: near-black sky with faint stars, a dark soil disc and a
+ring of stones around the pit; the fire is the only strong light source.
+
+- Camera: orbit controls around the bonfire (drag to rotate, scroll/pinch to zoom,
+  gentle auto-rotate until the first interaction), with clamped polar and zoom
+  ranges and damping.
+- Fire: pooled GPU point-sprite particle systems with custom shaders — additive
+  flames (life-based white→yellow→orange→red color ramp, buoyancy, swirl
+  turbulence, convergence toward the fire axis), flickering sparks with mild
+  gravity and wind drift, smoke puffs (fire-lit when young, grey or black when
+  old, growing and dissipating), ash flakes and liquid drips with gravity, plus
+  layered additive glow sprites faking bloom around the core.
+- Fuels (dock buttons + keys 1-7): kindling, split log, oak beam, plastic bottle,
+  gasoline, oil and firecrackers. Each has an ignition delay (gasoline ~instant,
+  oil 2-3 s, plastic 3-6 s, wood 6-18 s by size) and a burn time; items are tossed
+  onto the pile in an arc, then char (color to black with a pulsing ember
+  emissive), shrink, shed ash flakes and collapse into glowing coals that cool to
+  grey ash.
+- Proportional fire: the total burn power of all burning items plus transient
+  surges (gasoline whoosh, firecracker bang) drives a smoothed intensity that
+  scales flame height, rate and size, spark and smoke output, the flickering
+  point lights and the glow.
+- Special behaviours: gasoline pours from a jerrycan and erupts in an instant
+  whoosh; oil forms a puddle that smoulders before burning with thick black
+  smoke; plastic melts and shrivels while smoking; firecrackers hiss a sparking
+  fuse, then explode with a flash, a spark storm, smoke and a jolt to nearby
+  items.
+- Ground feedback: a growing scorch decal and ash pile under the fire, a coal
+  bed of pulsing emissive coals; heat shimmer omitted.
+- Audio: fully synthesized Web Audio (filtered-noise roar tracking intensity,
+  random crackle/pop bursts, bangs, whooshes, pours, landing thuds) with a mute
+  toggle, initialized on the first user gesture.
+- UI: dark overlay with a title, live fire stats (heat bar, flame height, fuel
+  load, coal count, fps), a fuel dock with SVG/emoji icons and key hints, toast
+  messages, and sound + reset buttons; if the fire dies out completely, a fresh
+  pile relights itself.
+```
+
+**Screenshots**
+
+![Bonfire3D — a roaring nighttime bonfire: golden flame column with rising sparks and a smoke plume over a stone-ringed pit](Bonfire3D/screenshot.png)

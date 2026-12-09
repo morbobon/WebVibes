@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bonfire3D — realtime fire</title>
+<meta name="description" content="A web-based, realistic realtime 3D bonfire simulation. Orbit the fire, throw on wood, plastic, gasoline, oil and firecrackers — watch the flames, sparks, smoke and coals respond.">
+<style>
+  :root {
+    --bg: #05060a;
+    --panel: rgba(15, 18, 28, 0.82);
+    --line: rgba(255, 255, 255, 0.09);
+    --text: #e8e4dc;
+    --muted: #9aa0ad;
+    --ember: #fb923c;
+    --ember-deep: #ea580c;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    overflow: hidden;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #scene {
+    position: fixed;
+    inset: 0;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+  }
+  #scene.dragging { cursor: grabbing; }
+
+  .ui { position: fixed; z-index: 5; }
+
+  /* top-left title */
+  #brand {
+    top: 18px;
+    left: 22px;
+    pointer-events: none;
+  }
+  #brand h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    background: linear-gradient(92deg, #fbbf24, #f97316 60%, #dc2626);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  #brand p {
+    margin: 4px 0 0;
+    font-size: 12.5px;
+    color: var(--muted);
+    letter-spacing: 0.03em;
+  }
+
+  /* top-right stats */
+  #stats {
+    top: 18px;
+    right: 22px;
+    width: 210px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 14px;
+    backdrop-filter: blur(6px);
+    font-size: 12.5px;
+  }
+  #stats .row {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 6px;
+    color: var(--muted);
+  }
+  #stats .row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  #stats .head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  #heatbar {
+    margin-top: 8px;
+    height: 7px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.07);
+    overflow: hidden;
+  }
+  #heat-fill {
+    height: 100%;
+    width: 12%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, #fbbf24, #f97316 55%, #dc2626);
+    transition: width 0.25s ease;
+  }
+  #fps { color: #565d6b; font-size: 10.5px; }
+
+  /* corner buttons */
+  #corner {
+    top: 18px;
+    right: 246px;
+    display: flex;
+    gap: 8px;
+  }
+  .icon-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 17px;
+    cursor: pointer;
+    backdrop-filter: blur(6px);
+    transition: border-color 0.15s ease, transform 0.1s ease;
+  }
+  .icon-btn:hover { border-color: rgba(251, 146, 60, 0.55); }
+  .icon-btn:active { transform: scale(0.94); }
+
+  /* bottom dock */
+  #dock {
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: min(96vw, 860px);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 10px;
+    backdrop-filter: blur(6px);
+  }
+  .dock-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    min-width: 86px;
+    padding: 8px 10px 7px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: rgba(255, 255, 255, 0.045);
+    color: var(--text);
+    cursor: pointer;
+    font-family: inherit;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+  }
+  .dock-btn:hover {
+    background: rgba(251, 146, 60, 0.12);
+    border-color: rgba(251, 146, 60, 0.45);
+  }
+  .dock-btn:active { transform: scale(0.95); }
+  .dock-btn .ico { font-size: 21px; line-height: 1; }
+  .dock-btn .lbl { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; }
+  .dock-btn .key {
+    font-size: 9.5px;
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 0 5px;
+    line-height: 1.5;
+  }
+
+  /* toast */
+  #toast {
+    left: 50%;
+    bottom: 108px;
+    transform: translateX(-50%) translateY(8px);
+    background: rgba(20, 16, 12, 0.9);
+    border: 1px solid rgba(251, 146, 60, 0.35);
+    color: #fde8d2;
+    font-size: 13px;
+    padding: 8px 16px;
+    border-radius: 999px;
+    opacity: 0;
+    transition: opacity 0.25s ease, transform 0.25s ease;
+    pointer-events: none;
+    white-space: nowrap;
+    max-width: 92vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  #hint {
+    left: 50%;
+    bottom: 4px;
+    transform: translateX(-50%);
+    font-size: 10.5px;
+    color: #5b616e;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 720px) {
+    #stats { display: none; }
+    #corner { right: 22px; top: 66px; }
+    #brand h1 { font-size: 18px; }
+    .dock-btn { min-width: 72px; }
+    .dock-btn .key { display: none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div class="ui" id="brand">
+  <h1>Bonfire3D</h1>
+  <p>realtime fire &middot; drag to orbit &middot; scroll to zoom</p>
+</div>
+
+<div class="ui" id="stats">
+  <div class="head"><span>Fire</span><span id="fps"></span></div>
+  <div id="heatbar"><div id="heat-fill"></div></div>
+  <div class="row"><span>Heat</span><b id="stat-heat">12%</b></div>
+  <div class="row"><span>Flame height</span><b id="stat-flame">1.0 m</b></div>
+  <div class="row"><span>Fuel on fire</span><b id="stat-fuel">0.0 kg</b></div>
+  <div class="row"><span>Coals</span><b id="stat-coals">0</b></div>
+</div>
+
+<div class="ui" id="corner">
+  <button class="icon-btn" id="btn-sound" title="Sound on/off (M)">&#128266;</button>
+  <button class="icon-btn" id="btn-reset" title="Reset the fire (R)">&#8634;</button>
+</div>
+
+<div class="ui" id="dock"></div>
+<div class="ui" id="toast"></div>
+<div class="ui" id="hint">keys 1&ndash;7 add fuel &middot; M mute &middot; R reset</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="js/textures.js"></script>
+<script src="js/items.js"></script>
+<script src="js/fire.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

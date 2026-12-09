@@ -1,0 +1,501 @@
+/* Bonfire3D — FireFX: GPU-point particle systems for flames, sparks, smoke,
+   embers and debris. Each system is a pooled THREE.Points cloud with a custom
+   ShaderMaterial; the CPU integrates simple physics (buoyancy, turbulence,
+   gravity, drag) and writes positions/life into buffer attributes each frame.
+   Additive blending on black night sky gives the fire its glow for free. */
+(function () {
+  'use strict';
+
+  /* ---------------------------------------------------------------- shaders */
+
+  var FLAME_VS = [
+    'uniform float uScale;',
+    'attribute float aSize;',
+    'attribute float aLife;',
+    'attribute float aSeed;',
+    'varying float vLife;',
+    'varying float vSeed;',
+    'void main() {',
+    '  vLife = aLife;',
+    '  vSeed = aSeed;',
+    '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+    '  float grow = 1.0 + (1.0 - aLife) * 0.5;',
+    '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
+    '  gl_PointSize = clamp(s, 1.0, 240.0);',
+    '  gl_Position = projectionMatrix * mv;',
+    '}'
+  ].join('\n');
+
+  var FLAME_FS = [
+    'uniform sampler2D uMap;',
+    'varying float vLife;',
+    'varying float vSeed;',
+    'void main() {',
+    '  if (vLife <= 0.0) discard;',
+    '  vec4 t = texture2D(uMap, gl_PointCoord);',
+    '  float l = vLife;',
+    '  vec3 cDark = vec3(0.38, 0.07, 0.02);',
+    '  vec3 cLow  = vec3(0.94, 0.33, 0.06);',
+    '  vec3 cMid  = vec3(1.00, 0.72, 0.20);',
+    '  vec3 cHot  = vec3(1.00, 0.97, 0.80);',
+    '  vec3 c = mix(cDark, cLow,  smoothstep(0.00, 0.30, l));',
+    '  c = mix(c, cMid, smoothstep(0.35, 0.70, l));',
+    '  c = mix(c, cHot, smoothstep(0.78, 0.99, l));',
+    '  float a = t.a * smoothstep(0.0, 0.12, l) * (0.20 + 0.55 * l);',
+    '  gl_FragColor = vec4(c * (0.68 + 0.40 * vSeed), a);',
+    '}'
+  ].join('\n');
+
+  var SPARK_VS = [
+    'uniform float uScale;',
+    'uniform float uTime;',
+    'attribute float aSize;',
+    'attribute float aLife;',
+    'attribute float aSeed;',
+    'varying float vLife;',
+    'varying float vSeed;',
+    'void main() {',
+    '  vLife = aLife;',
+    '  vSeed = aSeed;',
+    '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+    '  float s = aSize * uScale / max(0.12, -mv.z);',
+    '  gl_PointSize = clamp(s, 1.0, 60.0);',
+    '  gl_Position = projectionMatrix * mv;',
+    '}'
+  ].join('\n');
+
+  var SPARK_FS = [
+    'uniform sampler2D uMap;',
+    'uniform float uTime;',
+    'varying float vLife;',
+    'varying float vSeed;',
+    'void main() {',
+    '  if (vLife <= 0.0) discard;',
+    '  vec4 t = texture2D(uMap, gl_PointCoord);',
+    '  float fl = 0.55 + 0.45 * sin(uTime * (22.0 + vSeed * 34.0) + vSeed * 91.0);',
+    '  vec3 c = mix(vec3(1.0, 0.52, 0.10), vec3(1.0, 0.92, 0.58), vSeed * 0.75);',
+    '  float a = t.a * max(0.0, fl) * smoothstep(0.0, 0.07, vLife) * (0.25 + 0.75 * vLife);',
+    '  gl_FragColor = vec4(c * 1.7, a);',
+    '}'
+  ].join('\n');
+
+  var SMOKE_VS = [
+    'uniform float uScale;',
+    'attribute float aSize;',
+    'attribute float aLife;',
+    'attribute float aSeed;',
+    'attribute float aDark;',
+    'varying float vLife;',
+    'varying float vSeed;',
+    'varying float vDark;',
+    'void main() {',
+    '  vLife = aLife;',
+    '  vSeed = aSeed;',
+    '  vDark = aDark;',
+    '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+    '  float grow = 0.5 + (1.0 - aLife) * 1.3;',
+    '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
+    '  gl_PointSize = clamp(s, 1.0, 320.0);',
+    '  gl_Position = projectionMatrix * mv;',
+    '}'
+  ].join('\n');
+
+  var SMOKE_FS = [
+    'uniform sampler2D uMap;',
+    'uniform float uOpacity;',
+    'varying float vLife;',
+    'varying float vSeed;',
+    'varying float vDark;',
+    'void main() {',
+    '  if (vLife <= 0.0) discard;',
+    '  vec4 t = texture2D(uMap, gl_PointCoord);',
+    '  vec3 lit  = vec3(0.30, 0.19, 0.12) * (0.6 + 0.5 * vSeed);',
+    '  vec3 gray = mix(vec3(0.17, 0.16, 0.16), vec3(0.055, 0.05, 0.05), vDark);',
+    '  float litMix = smoothstep(0.05, 0.45, vLife) * (1.0 - vDark * 0.75) * 0.8;',
+    '  vec3 c = mix(gray, lit, litMix);',
+    '  float a = t.a * uOpacity * smoothstep(1.0, 0.84, vLife) * smoothstep(0.0, 0.38, vLife);',
+    '  gl_FragColor = vec4(c, a);',
+    '}'
+  ].join('\n');
+
+  var DEBRIS_VS = [
+    'uniform float uScale;',
+    'attribute float aSize;',
+    'attribute float aLife;',
+    'attribute float aSeed;',
+    'varying float vLife;',
+    'varying float vSeed;',
+    'void main() {',
+    '  vLife = aLife;',
+    '  vSeed = aSeed;',
+    '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+    '  float s = aSize * uScale / max(0.12, -mv.z);',
+    '  gl_PointSize = clamp(s, 1.0, 40.0);',
+    '  gl_Position = projectionMatrix * mv;',
+    '}'
+  ].join('\n');
+
+  var DEBRIS_FS = [
+    'uniform sampler2D uMap;',
+    'uniform vec3 uColor;',
+    'uniform float uOpacity;',
+    'varying float vLife;',
+    'varying float vSeed;',
+    'void main() {',
+    '  if (vLife <= 0.0) discard;',
+    '  vec4 t = texture2D(uMap, gl_PointCoord);',
+    '  vec3 c = uColor * (0.65 + 0.7 * vSeed);',
+    '  float a = t.a * uOpacity * smoothstep(0.0, 0.05, vLife) * smoothstep(0.0, 0.22, vLife);',
+    '  gl_FragColor = vec4(c, a);',
+    '}'
+  ].join('\n');
+
+  /* ------------------------------------------------------------------ pool */
+
+  function Pool(max, material, extraAttr) {
+    this.max = max;
+    this.cursor = 0;
+    this.dirty = false;
+
+    this.pos = new Float32Array(max * 3);
+    this.vel = new Float32Array(max * 3);
+    this.life = new Float32Array(max);   // 1 -> 0
+    this.ttl = new Float32Array(max);    // seconds
+    this.size = new Float32Array(max);
+    this.seed = new Float32Array(max);
+    this.extra = new Float32Array(max);  // heat (flame) / dark (smoke)
+    this.alive = new Uint8Array(max);
+
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    geo.setAttribute('aLife', new THREE.BufferAttribute(this.life, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(this.seed, 1));
+    if (extraAttr) geo.setAttribute(extraAttr, new THREE.BufferAttribute(this.extra, 1));
+    this.geo = geo;
+    this.extraName = extraAttr || null;
+
+    this.points = new THREE.Points(geo, material);
+    this.points.frustumCulled = false;
+  }
+
+  Pool.prototype.spawn = function (x, y, z, vx, vy, vz, ttl, size, seed, extra) {
+    var i = this.cursor;
+    this.cursor = (this.cursor + 1) % this.max;
+    var i3 = i * 3;
+    this.pos[i3] = x; this.pos[i3 + 1] = y; this.pos[i3 + 2] = z;
+    this.vel[i3] = vx; this.vel[i3 + 1] = vy; this.vel[i3 + 2] = vz;
+    this.life[i] = 1;
+    this.ttl[i] = ttl;
+    this.size[i] = size;
+    this.seed[i] = seed;
+    this.extra[i] = extra || 0;
+    this.alive[i] = 1;
+    this.dirty = true;
+  };
+
+  Pool.prototype.flush = function () {
+    this.geo.attributes.position.needsUpdate = true;
+    this.geo.attributes.aLife.needsUpdate = true;
+    if (this.dirty) {
+      this.geo.attributes.aSize.needsUpdate = true;
+      this.geo.attributes.aSeed.needsUpdate = true;
+      if (this.extraName) this.geo.attributes[this.extraName].needsUpdate = true;
+      this.dirty = false;
+    }
+  };
+
+  Pool.prototype.clear = function () {
+    this.alive.fill(0);
+    this.life.fill(0);
+    this.flush();
+  };
+
+  /* --------------------------------------------------------------- FireFX */
+
+  window.FireFX = function (scene) {
+    var self = this;
+
+    function additive(map, vs, fs, uniforms) {
+      return new THREE.ShaderMaterial({
+        uniforms: uniforms,
+        vertexShader: vs,
+        fragmentShader: fs,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        transparent: true
+      });
+    }
+
+    var flameMat = additive(TEX.flame(0), FLAME_VS, FLAME_FS, {
+      uMap: { value: TEX.flame(0) },
+      uScale: { value: 400 }
+    });
+    var sparkMat = additive(TEX.spark(), SPARK_VS, SPARK_FS, {
+      uMap: { value: TEX.spark() },
+      uScale: { value: 400 },
+      uTime: { value: 0 }
+    });
+    var smokeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: TEX.smoke() },
+        uScale: { value: 400 },
+        uOpacity: { value: 0.62 }
+      },
+      vertexShader: SMOKE_VS,
+      fragmentShader: SMOKE_FS,
+      depthWrite: false,
+      transparent: true
+    });
+    var debrisMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: TEX.flake() },
+        uScale: { value: 400 },
+        uColor: { value: new THREE.Color(0x77716a) },
+        uOpacity: { value: 0.9 }
+      },
+      vertexShader: DEBRIS_VS,
+      fragmentShader: DEBRIS_FS,
+      depthWrite: false,
+      transparent: true
+    });
+    var dripMat = debrisMat.clone();
+    dripMat.uniforms.uColor.value = new THREE.Color(0x191006);
+    dripMat.uniforms.uOpacity.value = 0.95;
+
+    this.flame = new Pool(1400, flameMat, null);
+    this.spark = new Pool(700, sparkMat, null);
+    this.smoke = new Pool(520, smokeMat, 'aDark');
+    this.debris = new Pool(260, debrisMat, null);
+    this.drip = new Pool(160, dripMat, null);
+
+    this.flame.points.renderOrder = 11;
+    this.spark.points.renderOrder = 12;
+    this.smoke.points.renderOrder = 10;
+    this.debris.points.renderOrder = 9;
+    this.drip.points.renderOrder = 9;
+
+    scene.add(this.flame.points, this.spark.points, this.smoke.points,
+      this.debris.points, this.drip.points);
+
+    /* fire haze: layered additive glow sprites faking bloom around the core */
+    this.glows = [];
+    var glowDefs = [
+      { scale: 1.0, opacity: 0.5, y: 0.7 },
+      { scale: 1.9, opacity: 0.22, y: 1.3 },
+      { scale: 3.4, opacity: 0.10, y: 2.2 }
+    ];
+    for (var gi = 0; gi < glowDefs.length; gi++) {
+      var gm = new THREE.SpriteMaterial({
+        map: TEX.glow(),
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        transparent: true,
+        opacity: glowDefs[gi].opacity
+      });
+      var sp = new THREE.Sprite(gm);
+      sp.renderOrder = 13;
+      sp.userData.def = glowDefs[gi];
+      scene.add(sp);
+      this.glows.push(sp);
+    }
+
+    this.setPointScale = function (heightPx, fovDeg) {
+      var s = heightPx / (2 * Math.tan(fovDeg * Math.PI / 360));
+      flameMat.uniforms.uScale.value = s;
+      sparkMat.uniforms.uScale.value = s;
+      smokeMat.uniforms.uScale.value = s;
+      debrisMat.uniforms.uScale.value = s;
+      dripMat.uniforms.uScale.value = s;
+    };
+
+    /* ------------------------------------------------------------ emitters */
+
+    this.flamePuff = function (x, y, z, o) {
+      o = o || {};
+      var size = (o.size || 0.4) * (0.75 + Math.random() * 0.6);
+      var speed = (o.speed || 2.0) * (0.7 + Math.random() * 0.7);
+      var spread = o.spread === undefined ? 0.35 : o.spread;
+      var ttl = (o.ttl || 0.9) * (0.7 + Math.random() * 0.7);
+      var a = Math.random() * 6.283;
+      var r = Math.random() * (o.radius || 0.25);
+      this.flame.spawn(
+        x + Math.cos(a) * r, y + Math.random() * (o.yJitter || 0.12), z + Math.sin(a) * r,
+        Math.cos(a) * spread * Math.random(), speed, Math.sin(a) * spread * Math.random(),
+        ttl, size, Math.random(), 0
+      );
+    };
+
+    this.sparkBurst = function (x, y, z, o) {
+      o = o || {};
+      var n = o.count || 1;
+      for (var i = 0; i < n; i++) {
+        var a = Math.random() * 6.283;
+        var el = (o.up === undefined ? 1 : o.up);
+        var speed = (o.speed || 3.5) * (0.4 + Math.random() * 0.9);
+        var tilt = o.tilt === undefined ? 0.55 : o.tilt;
+        this.spark.spawn(
+          x + (Math.random() - 0.5) * (o.radius || 0.2),
+          y + Math.random() * 0.15,
+          z + (Math.random() - 0.5) * (o.radius || 0.2),
+          Math.cos(a) * speed * tilt * Math.random(),
+          speed * el * (0.55 + Math.random() * 0.7),
+          Math.sin(a) * speed * tilt * Math.random(),
+          (o.ttl || 1.6) * (0.5 + Math.random()),
+          (o.size || 0.05) * (0.6 + Math.random() * 0.9),
+          Math.random(), 0
+        );
+      }
+    };
+
+    this.smokePuff = function (x, y, z, o) {
+      o = o || {};
+      var a = Math.random() * 6.283;
+      var r = Math.random() * (o.radius || 0.3);
+      this.smoke.spawn(
+        x + Math.cos(a) * r, y + Math.random() * 0.2, z + Math.sin(a) * r,
+        (Math.random() - 0.5) * 0.3, (o.speed || 0.9) * (0.7 + Math.random() * 0.6),
+        (Math.random() - 0.5) * 0.3,
+        (o.ttl || 4.0) * (0.7 + Math.random() * 0.7),
+        (o.size || 0.7) * (0.7 + Math.random() * 0.7),
+        Math.random(), o.dark || 0
+      );
+    };
+
+    this.ashFlake = function (x, y, z, o) {
+      o = o || {};
+      var a = Math.random() * 6.283;
+      this.debris.spawn(
+        x, y, z,
+        Math.cos(a) * (o.speed || 0.5) * Math.random(), (o.up || 0.7) * Math.random(),
+        Math.sin(a) * (o.speed || 0.5) * Math.random(),
+        (o.ttl || 2.2) * (0.6 + Math.random() * 0.9),
+        (o.size || 0.05) * (0.6 + Math.random() * 0.9),
+        Math.random(), 0
+      );
+    };
+
+    this.liquidDrip = function (x, y, z, vx, vy, vz) {
+      this.drip.spawn(x, y, z, vx, vy, vz,
+        0.55 + Math.random() * 0.3, 0.035 + Math.random() * 0.03, Math.random(), 0);
+    };
+
+    /* glow sprites follow fire size; called from main each frame */
+    this.setGlow = function (intensity, time) {
+      for (var i = 0; i < this.glows.length; i++) {
+        var sp = this.glows[i];
+        var def = sp.userData.def;
+        var flick = 0.85 + 0.15 * Math.sin(time * (7 + i * 3.3) + i * 2.1)
+          * Math.sin(time * (3.1 + i) + 1.3);
+        var s = def.scale * (0.55 + intensity * 0.75) * flick;
+        sp.scale.set(s, s * (0.85 + intensity * 0.25), 1);
+        sp.position.y = def.y * (0.5 + intensity * 0.55);
+        sp.material.opacity = def.opacity * (0.22 + 0.50 * Math.min(1, intensity)) * flick;
+      }
+    };
+
+    this.clear = function () {
+      this.flame.clear();
+      this.spark.clear();
+      this.smoke.clear();
+      this.debris.clear();
+      this.drip.clear();
+    };
+
+    /* -------------------------------------------------------------- update */
+
+    this.update = function (dt, time) {
+      sparkMat.uniforms.uTime.value = time;
+
+      /* flames: buoyancy + swirl + converge toward the fire axis */
+      var f = this.flame, i, i3, x, y, z, s;
+      for (i = 0; i < f.max; i++) {
+        if (!f.alive[i]) continue;
+        f.life[i] -= dt / f.ttl[i];
+        if (f.life[i] <= 0) { f.alive[i] = 0; f.life[i] = 0; continue; }
+        i3 = i * 3; x = f.pos[i3]; y = f.pos[i3 + 1]; z = f.pos[i3 + 2];
+        s = f.seed[i] * 6.283;
+        f.vel[i3] += Math.sin(time * 2.3 + s + y * 1.9) * 2.6 * dt;
+        f.vel[i3 + 2] += Math.cos(time * 1.9 + s * 1.31 + y * 1.4) * 2.6 * dt;
+        var pull = y < 1.2 ? 0.95 : 0.25;
+        f.vel[i3] -= x * pull * dt;
+        f.vel[i3 + 2] -= z * pull * dt;
+        f.vel[i3 + 1] += 0.9 * dt;
+        var drag = 1 - 1.3 * dt;
+        f.vel[i3] *= drag; f.vel[i3 + 1] *= drag; f.vel[i3 + 2] *= drag;
+        f.pos[i3] += f.vel[i3] * dt;
+        f.pos[i3 + 1] += f.vel[i3 + 1] * dt;
+        f.pos[i3 + 2] += f.vel[i3 + 2] * dt;
+      }
+      f.flush();
+
+      /* sparks: hot but heavy — mild gravity, gentle wind, flicker in shader */
+      var k = this.spark;
+      for (i = 0; i < k.max; i++) {
+        if (!k.alive[i]) continue;
+        k.life[i] -= dt / k.ttl[i];
+        if (k.life[i] <= 0) { k.alive[i] = 0; k.life[i] = 0; continue; }
+        i3 = i * 3;
+        k.vel[i3 + 1] -= 1.5 * dt;
+        k.vel[i3] += Math.sin(time * 0.9 + k.seed[i] * 20) * 0.5 * dt + 0.22 * dt;
+        k.vel[i3 + 1] *= 1 - 0.25 * dt;
+        k.pos[i3] += k.vel[i3] * dt;
+        k.pos[i3 + 1] += k.vel[i3 + 1] * dt;
+        k.pos[i3 + 2] += k.vel[i3 + 2] * dt;
+      }
+      k.flush();
+
+      /* smoke: buoyant, swirls, drifts with a slow wind */
+      var m = this.smoke;
+      var wind = 0.30 + 0.18 * Math.sin(time * 0.21);
+      for (i = 0; i < m.max; i++) {
+        if (!m.alive[i]) continue;
+        m.life[i] -= dt / m.ttl[i];
+        if (m.life[i] <= 0) { m.alive[i] = 0; m.life[i] = 0; continue; }
+        i3 = i * 3;
+        m.vel[i3 + 1] += 0.25 * dt;
+        m.vel[i3] += (Math.sin(time * 1.1 + m.seed[i] * 14) * 0.35 + wind) * dt;
+        m.vel[i3 + 2] += Math.cos(time * 0.8 + m.seed[i] * 17) * 0.3 * dt;
+        m.vel[i3] *= 1 - 0.8 * dt;
+        m.vel[i3 + 1] *= 1 - 0.8 * dt;
+        m.vel[i3 + 2] *= 1 - 0.8 * dt;
+        m.pos[i3] += m.vel[i3] * dt;
+        m.pos[i3 + 1] += m.vel[i3 + 1] * dt;
+        m.pos[i3 + 2] += m.vel[i3 + 2] * dt;
+      }
+      m.flush();
+
+      /* debris (ash flakes): gravity, settle and fade */
+      var d = this.debris;
+      for (i = 0; i < d.max; i++) {
+        if (!d.alive[i]) continue;
+        d.life[i] -= dt / d.ttl[i];
+        if (d.life[i] <= 0) { d.alive[i] = 0; d.life[i] = 0; continue; }
+        i3 = i * 3;
+        d.vel[i3 + 1] -= 2.6 * dt;
+        d.vel[i3] *= 1 - 1.4 * dt;
+        d.vel[i3 + 2] *= 1 - 1.4 * dt;
+        d.pos[i3] += d.vel[i3] * dt;
+        d.pos[i3 + 1] += d.vel[i3 + 1] * dt;
+        d.pos[i3 + 2] += d.vel[i3 + 2] * dt;
+        if (d.pos[i3 + 1] < 0.02) { d.pos[i3 + 1] = 0.02; d.vel[i3 + 1] = 0; }
+      }
+      d.flush();
+
+      /* liquid drips: fall fast, die on the ground */
+      var p = this.drip;
+      for (i = 0; i < p.max; i++) {
+        if (!p.alive[i]) continue;
+        p.life[i] -= dt / p.ttl[i];
+        if (p.life[i] <= 0) { p.alive[i] = 0; p.life[i] = 0; continue; }
+        i3 = i * 3;
+        p.vel[i3 + 1] -= 6.5 * dt;
+        p.pos[i3] += p.vel[i3] * dt;
+        p.pos[i3 + 1] += p.vel[i3 + 1] * dt;
+        p.pos[i3 + 2] += p.vel[i3 + 2] * dt;
+        if (p.pos[i3 + 1] < 0.03) { p.alive[i] = 0; p.life[i] = 0; }
+      }
+      p.flush();
+    };
+  };
+})();
