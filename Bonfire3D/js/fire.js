@@ -535,15 +535,21 @@
 
       /* flames: buoyancy + swirl + converge toward the fire axis */
       var f = this.flame, i, i3, x, y, z, s;
-      var fw = (settings.wind || 0) * 0.8;
+      /* idle gusts: two beating sines so the column sways and licks even
+         with the wind slider at zero */
+      var gust = Math.sin(time * 0.37 + 1.3) * Math.sin(time * 0.13) * 0.45 +
+        Math.sin(time * 1.7 + 0.5) * Math.sin(time * 0.61) * 0.18;
+      var fw = (settings.wind || 0) * 0.8 + gust * 0.4;
       for (i = 0; i < f.max; i++) {
         if (!f.alive[i]) continue;
         f.life[i] -= dt / f.ttl[i];
         if (f.life[i] <= 0) { f.alive[i] = 0; f.life[i] = 0; f.count--; continue; }
         i3 = i * 3; x = f.pos[i3]; y = f.pos[i3 + 1]; z = f.pos[i3 + 2];
         s = f.seed[i] * 6.283;
-        f.vel[i3] += Math.sin(time * 2.3 + s + y * 1.9) * 2.6 * dt + fw * dt;
-        f.vel[i3 + 2] += Math.cos(time * 1.9 + s * 1.31 + y * 1.4) * 2.6 * dt;
+        f.vel[i3] += (Math.sin(time * 2.3 + s + y * 1.9) * 2.6 +
+          Math.sin(time * 5.9 + s * 2.7 + y * 3.1) * 1.2) * dt + fw * dt;
+        f.vel[i3 + 2] += (Math.cos(time * 1.9 + s * 1.31 + y * 1.4) * 2.6 +
+          Math.cos(time * 4.7 + s * 3.3 + y * 2.3) * 1.2) * dt;
         /* gentle convergence near the base so tongues rise along the stack
            silhouette instead of being sucked into one column */
         var pull = y < 0.8 ? 0.30 : (y < 1.6 ? 0.55 : 0.25);

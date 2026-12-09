@@ -186,6 +186,17 @@ ring of stones around the pit; the fire is the only strong light source.
   throttled by pool occupancy so heavy loads plateau gracefully instead of
   recycling particles mid-flight, and per-sprite alpha thins with density and
   intensity so stacked additive colour never clips into a white ball.
+- Fire simulation: a 20x20x20 cellular-automaton lattice (fuel / temperature /
+  burn-flux per cell) steps at 30 Hz over the pit: burning wood feeds fuel into
+  the cells its axis crosses, heat diffuses sideways and advects upwards, fuel
+  ignites past a threshold and is consumed, and flames, sparks and smoke are
+  emitted from the burning front weighted by per-cell flux — so the fire hugs
+  the teepee stack with an irregular, chaotic silhouette instead of a uniform
+  column. Idle gusts and a second turbulence octave sway and lick the column.
+- Stack and lighting: wood rests leaning in a teepee stack toward a shared
+  apex; the fire point light casts PCF-soft shadows (logs shadow the ground and
+  each other), a red ember light glows under the stack through the gaps, and an
+  additive radial decal pools warm light bleed on the surrounding ground.
 - Fuels (dock buttons + keys 1-0 and E): kindling, split log, oak beam, plastic
   bottle, gasoline, oil, firecrackers, gunpowder, paper, charcoal and spirit.
   Each has an ignition delay (gasoline ~instant, gunpowder ~1 s, oil 2-3 s,

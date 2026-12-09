@@ -303,19 +303,19 @@
   var DEFS = {
     kindling: {
       label: 'Kindling', icon: SVG_TWIGS, key: '1',
-      ignite: [2.5, 5], burnTime: 9, fuel: 1.0, mass: 0.35, teepee: true,
+      ignite: [2.5, 5], burnTime: 9, fuel: 1.0, mass: 0.35, teepee: true, ca: true,
       flameMul: 0.65, smokeMul: 0.55, sparkMul: 0.7,
       tip: 'twigs — catches quickly, burns fast'
     },
     log: {
       label: 'Split log', icon: SVG_LOG, key: '2',
-      ignite: [6, 10], burnTime: 26, fuel: 3.2, mass: 1.6, teepee: true,
+      ignite: [6, 10], burnTime: 26, fuel: 3.2, mass: 1.6, teepee: true, ca: true,
       flameMul: 1.0, smokeMul: 0.8, sparkMul: 0.9,
       tip: 'splits kindling after a while'
     },
     beam: {
       label: 'Oak beam', icon: SVG_BEAM, key: '3',
-      ignite: [11, 18], burnTime: 55, fuel: 9.0, mass: 6.0, teepee: true,
+      ignite: [11, 18], burnTime: 55, fuel: 9.0, mass: 6.0, teepee: true, ca: true,
       flameMul: 1.7, smokeMul: 1.0, sparkMul: 1.2,
       tip: 'slow to catch, a roaring blaze once lit'
     },
@@ -352,13 +352,13 @@
     },
     paper: {
       label: 'Paper', icon: SVG_PAPER, key: '9',
-      ignite: [1, 2.5], burnTime: 7, fuel: 0.5, mass: 0.15,
+      ignite: [1, 2.5], burnTime: 7, fuel: 0.5, mass: 0.15, ca: true,
       flameMul: 1.15, smokeMul: 0.5, sparkMul: 0.5,
       noCoal: true, tip: 'flares bright and burns away to nothing'
     },
     charcoal: {
       label: 'Charcoal', icon: SVG_CHARCOAL, key: '0',
-      ignite: [4, 8], burnTime: 45, fuel: 3.0, mass: 1.2,
+      ignite: [4, 8], burnTime: 45, fuel: 3.0, mass: 1.2, ca: true,
       flameMul: 0.35, smokeMul: 0.25, sparkMul: 1.7,
       emberGlow: 2.2, coalLife: [40, 70],
       tip: 'hard to light, glows for ages with little flame'

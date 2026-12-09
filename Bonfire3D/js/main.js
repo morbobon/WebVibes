@@ -66,7 +66,7 @@
   var ashPile = new THREE.Mesh(
     new THREE.CircleGeometry(1, 28),
     new THREE.MeshStandardMaterial({
-      map: TEX.soft(), color: 0x403c37, transparent: true, opacity: 0.24,
+      map: TEX.soft(), color: 0x33302c, transparent: true, opacity: 0.10,
       roughness: 1, depthWrite: false
     }));
   ashPile.rotation.x = -Math.PI / 2;
@@ -87,7 +87,8 @@
   fireLight.shadow.mapSize.set(1024, 1024);
   fireLight.shadow.camera.near = 0.25;
   fireLight.shadow.camera.far = 16;
-  fireLight.shadow.bias = -0.004;
+  fireLight.shadow.bias = -0.002;
+  fireLight.shadow.normalBias = 0.03;
   scene.add(fireLight);
   var fireWide = new THREE.PointLight(0xff5a1e, 0.55, 8, 1.8);
   fireWide.position.set(0, 0.35, 0);
@@ -115,6 +116,7 @@
 
   /* fire particles */
   var fx = new window.FireFX(scene, SETTINGS);
+  var field = new window.FireField(fx);
 
   /* AO split: everything transparent or additively blended (fire, sparks,
      smoke, glow, stars, decals) moves to layer 1 so the SSAO composite —
@@ -402,7 +404,9 @@
     var char = item.char;
     if (item.built) {
       var mats = item.built.mats;
-      var pulse = 0.55 + 0.45 * Math.sin(simTime * 6.3 + item.rest.yaw * 7);
+      /* slow double-sine smoulder breath — a 6 Hz strobe read as flashing */
+      var pulse = 0.62 + 0.38 * Math.sin(simTime * 2.6 + item.rest.yaw * 7) *
+        Math.sin(simTime * 0.83 + 1.7);
       var glow = Math.pow(clamp(char * 1.4, 0, 1), 1.3) *
         (1 - clamp((char - 0.72) / 0.28, 0, 1)) * pulse * (def.emberGlow || 1);
       for (var i = 0; i < mats.length; i++) {
@@ -626,6 +630,14 @@
               addFlash(gx, 0.14, gz, 0.22, 0.6, 0.14);
               audio.crackleBurst(2);
             }
+          } else if (def.ca) {
+            /* cellular fire field: fuel is fed into the lattice along the
+               item's axis and the flames/sparks/smoke emerge from the
+               automaton's burning front, hugging the fuel instead of
+               spawning in a uniform column above it */
+            var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) *
+              SETTINGS.density * headroom(fx.flame);
+            field.feed(item, fRate * dt);
           } else {
             /* flames along the item */
             var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) *
@@ -868,7 +880,7 @@
     fireWide.color.copy(_tint);
 
     /* ember bed glow under the stack + warm bleed pooled on the ground */
-    emberLight.intensity = (0.35 + 1.30 * intensity) * flick *
+    emberLight.intensity = (0.25 + 0.95 * intensity) * flick *
       (coals.length ? 1 : 0.55);
     var bs = 0.8 + 0.25 * (SETTINGS.flameScale || 1);
     bleed.scale.set(bs, bs, 1);
@@ -986,6 +998,7 @@
     surges.length = 0;
     flashes.length = 0;
     fx.clear();
+    field.clear();
     ashAmount = 0;
     scorchAmount = 0.5;
     intensity = 0.3;
@@ -1086,6 +1099,7 @@
     updateSurges(dt);
     updateFlashes(dt);
     updateFire(dt);
+    field.step(dt, SETTINGS);
     fx.update(dt, simTime);
     env.tick(simTime);
     audio.update(intensity, dt);
