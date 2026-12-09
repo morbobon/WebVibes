@@ -23,7 +23,10 @@
     '  vSeed = aSeed;',
     '  vTint = aTint;',
     '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
-    '  float grow = 1.0 + (1.0 - aLife) * 0.5;',
+    /* spawn-in: particles pop out tiny and swell to full size over the
+       first slice of their life instead of appearing at full size */
+    '  float born = smoothstep(0.0, 0.16, 1.0 - aLife);',
+    '  float grow = (1.0 + (1.0 - aLife) * 0.5) * mix(0.3, 1.0, born);',
     '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
     '  gl_PointSize = clamp(s, 1.0, 420.0);',
     '  vPix = gl_PointSize;',
@@ -110,7 +113,9 @@
     '  float n2 = vnoise(np * 6.5 - vec2(uTime * 2.4, vSeed * 23.0));',
     '  float erosion = n1 * 0.74 + n2 * 0.26;',
     '  float mask = smoothstep(0.24, 0.62, erosion + l * 0.55 - 0.12);',
-    '  float a = t.a * mask * smoothstep(0.0, 0.12, l) * (0.22 + 0.60 * l) * mix(1.0, 0.72, vTint) * uAtten;',
+    /* fade in over the first moments of life, fade out at the end */
+    '  float born = smoothstep(0.0, 0.14, 1.0 - l);',
+    '  float a = t.a * mask * born * smoothstep(0.0, 0.12, l) * (0.22 + 0.60 * l) * mix(1.0, 0.72, vTint) * uAtten;',
     '  gl_FragColor = vec4(c * (0.68 + 0.40 * vSeed) * uExposure, a);',
     '}'
   ].join('\n');
@@ -127,7 +132,8 @@
     '  vLife = aLife;',
     '  vSeed = aSeed;',
     '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
-    '  float s = aSize * uScale / max(0.12, -mv.z);',
+    '  float born = smoothstep(0.0, 0.12, 1.0 - aLife);',
+    '  float s = aSize * mix(0.35, 1.0, born) * uScale / max(0.12, -mv.z);',
     '  gl_PointSize = clamp(s, 1.0, 60.0);',
     '  gl_Position = projectionMatrix * mv;',
     '}'
@@ -165,7 +171,8 @@
     '  float tp = clamp(uTemp, 0.0, 2.0);',
     '  c = mix(c, vec3(0.88, 0.26, 0.04), clamp(1.0 - tp, 0.0, 1.0) * 0.85);',
     '  c = mix(c, vec3(0.82, 0.92, 1.00), clamp(tp - 1.0, 0.0, 1.0) * 0.7);',
-    '  float a = t.a * max(0.0, fl) * smoothstep(0.0, 0.07, vLife) * (0.25 + 0.75 * vLife) * uAtten;',
+    '  float born = smoothstep(0.0, 0.10, 1.0 - vLife);',
+    '  float a = t.a * max(0.0, fl) * born * smoothstep(0.0, 0.07, vLife) * (0.25 + 0.75 * vLife) * uAtten;',
     '  gl_FragColor = vec4(c * (1.35 + 1.15 * grain) * uExposure, a);',
     '}'
   ].join('\n');
@@ -184,7 +191,7 @@
     '  vSeed = aSeed;',
     '  vDark = aDark;',
     '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
-    '  float grow = 0.5 + (1.0 - aLife) * 1.3;',
+    '  float grow = 0.3 + (1.0 - aLife) * 1.5;',
     '  float s = aSize * grow * uScale / max(0.12, -mv.z);',
     '  gl_PointSize = clamp(s, 1.0, 320.0);',
     '  gl_Position = projectionMatrix * mv;',
@@ -206,7 +213,7 @@
     '  vec3 gray = mix(vec3(0.17, 0.16, 0.16), vec3(0.055, 0.05, 0.05), vDark);',
     '  float litMix = smoothstep(0.05, 0.45, vLife) * (1.0 - vDark * 0.75) * 0.8;',
     '  vec3 c = mix(gray, lit, litMix);',
-    '  float a = t.a * uOpacity * smoothstep(1.0, 0.84, vLife) * smoothstep(0.0, 0.38, vLife) * uAtten;',
+    '  float a = t.a * uOpacity * smoothstep(1.0, 0.90, vLife) * smoothstep(0.0, 0.38, vLife) * uAtten;',
     '  gl_FragColor = vec4(c * uExposure, a);',
     '}'
   ].join('\n');
@@ -222,7 +229,8 @@
     '  vLife = aLife;',
     '  vSeed = aSeed;',
     '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
-    '  float s = aSize * uScale / max(0.12, -mv.z);',
+    '  float born = smoothstep(0.0, 0.18, 1.0 - aLife);',
+    '  float s = aSize * mix(0.4, 1.0, born) * uScale / max(0.12, -mv.z);',
     '  gl_PointSize = clamp(s, 1.0, 40.0);',
     '  gl_Position = projectionMatrix * mv;',
     '}'
@@ -239,7 +247,8 @@
     '  if (vLife <= 0.0) discard;',
     '  vec4 t = texture2D(uMap, gl_PointCoord);',
     '  vec3 c = uColor * (0.65 + 0.7 * vSeed);',
-    '  float a = t.a * uOpacity * smoothstep(0.0, 0.05, vLife) * smoothstep(0.0, 0.22, vLife);',
+    '  float born = smoothstep(0.0, 0.18, 1.0 - vLife);',
+    '  float a = t.a * uOpacity * born * smoothstep(0.0, 0.05, vLife) * smoothstep(0.0, 0.22, vLife);',
     '  gl_FragColor = vec4(c * uExposure, a);',
     '}'
   ].join('\n');
@@ -371,8 +380,9 @@
     dripMat.uniforms.uColor.value = new THREE.Color(0x191006);
     dripMat.uniforms.uOpacity.value = 0.95;
 
-    /* pools are sized for the density slider's full 1..100x range so raising
-       it keeps spawning visibly more particles instead of saturating a cap */
+    /* pools are sized for the particle-count slider's full 1..100x range so
+       raising it keeps spawning visibly more particles instead of
+       saturating a cap */
     this.flame = new Pool(40000, flameMat, 'aTint');
     this.spark = new Pool(12000, sparkMat, null);
     this.smoke = new Pool(10000, smokeMat, 'aDark');
@@ -476,7 +486,9 @@
         x + Math.cos(a) * r, y + Math.random() * 0.2, z + Math.sin(a) * r,
         (Math.random() - 0.5) * 0.3, (o.speed || 0.9) * (0.7 + Math.random() * 0.6),
         (Math.random() - 0.5) * 0.3,
-        (o.ttl || 4.0) * (0.7 + Math.random() * 0.7),
+        /* smoke lingers: every puff lives ~3x longer than the raw ttl so
+           the plume builds a tall, slowly dissipating column */
+        (o.ttl || 4.0) * 3.0 * (0.7 + Math.random() * 0.7),
         (o.size || 0.7) * (0.7 + Math.random() * 0.7) * (settings.pSize || 1),
         Math.random(), o.dark || 0
       );

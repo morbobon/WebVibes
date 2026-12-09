@@ -156,9 +156,10 @@ branches, logs and boulders carry procedural detail maps — domain-warped fBm a
 vertically stretched Worley fissures for bark, weathered pebble-and-crack relief
 for rock — and screen-space ambient occlusion grounds every stone in its contact
 shadow without ever darkening the fire, while the fogged near-black backdrop
-hides the edge of the ground mesh. A settings panel tunes particle density and
-size, fire power, smoke, sparks, wind, glow, SSAO strength and the AO toggle
-live; audio is fully synthesized and the fire relights itself if it burns out.
+hides the edge of the ground mesh. A settings panel tunes particle count and
+opacity, particle size, fire power, smoke, sparks, wind, glow, SSAO strength and
+the AO toggle live; audio is fully synthesized and the fire relights itself if
+it burns out.
 
 **Reproduction prompt**
 
@@ -184,8 +185,11 @@ ring of stones around the pit; the fire is the only strong light source.
   for the density slider's full 1-100x range (40k flames, 12k sparks, 10k
   smoke) so raising it keeps spawning visibly more particles. Emission is
   throttled by pool occupancy so heavy loads plateau gracefully instead of
-  recycling particles mid-flight, and per-sprite alpha thins with density and
-  intensity so stacked additive colour never clips into a white ball.
+  recycling particles mid-flight, and per-sprite alpha thins with the opacity
+  slider and intensity so stacked additive colour never clips into a white
+  ball. Every particle pops in tiny and transparent, swelling to full size
+  over the first slice of its life; smoke puffs live ~3x longer than the raw
+  ttl so the plume builds a tall, slowly dissipating column.
 - Fire simulation: a 20x20x20 cellular-automaton lattice (fuel / temperature /
   burn-flux per cell) steps at 30 Hz over the pit: burning wood feeds fuel into
   the cells its axis crosses, heat diffuses sideways and advects upwards, fuel
@@ -247,8 +251,10 @@ ring of stones around the pit; the fire is the only strong light source.
 - Audio: fully synthesized Web Audio (filtered-noise roar tracking intensity,
   random crackle/pop bursts, bangs, whooshes, pours, landing thuds) with a mute
   toggle, initialized on the first user gesture.
-- Settings panel (gear button): live sliders for particle density (1-100x,
-  default 10x), particle size (50-200%), flame height (0.25-10x — stretches the
+- Settings panel (gear button): live sliders for particle count (1-100x,
+  default 10x — the spawn-rate multiplier), particle opacity (20-100%,
+  default 70% — per-sprite alpha thinning so stacked additive colour never
+  clips to white), particle size (50-200%), flame height (0.25-10x — stretches the
   column, widens its base and lifts the smoke origin), burn time (exponential
   0.02x near-instant to 1000x effectively endless, default ~2x), fire power
   (50-200%), flame temperature (0-200%: shifts the flame and spark palette

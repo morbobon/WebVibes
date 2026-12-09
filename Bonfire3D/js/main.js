@@ -106,7 +106,8 @@
 
   /* simulation settings (driven by the settings panel sliders) */
   var SETTINGS = {
-    density: 10, pSize: 1, power: 1, smoke: 1, sparks: 1,
+    count: 10, opacity: 0.7,   /* particle-count multiplier, sprite opacity */
+    pSize: 1, power: 1, smoke: 1, sparks: 1,
     wind: 0, glow: 1, autoRotate: true, ao: true, aoStrength: 1.6,
     flameScale: 1,   /* 0.25..10 — stretches the flame column */
     burnScale: 2,    /* 0.02..1000 — multiplies every fuel's burn time */
@@ -224,7 +225,8 @@
 
   /* emission throttle: as a pool nears saturation the spawn rate backs off so
      particles die of old age instead of being recycled mid-flight by the ring
-     cursor, which pops visibly and hides what the density slider is doing */
+     cursor, which pops visibly and hides what the particle-count slider is
+     doing */
   function headroom(pool) {
     var f = pool.count / pool.max;
     return f < 0.8 ? 1 : Math.max(0.12, 1 - (f - 0.8) * 4);
@@ -612,13 +614,13 @@
 
           if (def.powder) {
             /* fuse hiss: a crawl of fast sparks plus micro-flash pops */
-            item.sparkAcc += 55 * SETTINGS.density * SETTINGS.sparks * headroom(fx.spark) * dt;
+            item.sparkAcc += 55 * SETTINGS.count * SETTINGS.sparks * headroom(fx.spark) * dt;
             while (item.sparkAcc >= 1) {
               item.sparkAcc -= 1;
               fx.sparkBurst(gx + rnd(-0.14, 0.14), gy + 0.05, gz + rnd(-0.14, 0.14),
                 { count: 1, speed: 1.7, ttl: rnd(0.25, 0.5), size: 0.028, tilt: 1, up: 0.85 });
             }
-            item.flameAcc += 7 * SETTINGS.density * headroom(fx.flame) * dt;
+            item.flameAcc += 7 * SETTINGS.count * headroom(fx.flame) * dt;
             while (item.flameAcc >= 1) {
               item.flameAcc -= 1;
               fx.flamePuff(gx + rnd(-0.1, 0.1), 0.05, gz + rnd(-0.1, 0.1),
@@ -636,12 +638,12 @@
                automaton's burning front, hugging the fuel instead of
                spawning in a uniform column above it */
             var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) *
-              SETTINGS.density * headroom(fx.flame);
+              SETTINGS.count * headroom(fx.flame);
             field.feed(item, fRate * dt);
           } else {
             /* flames along the item */
             var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) *
-              SETTINGS.density * headroom(fx.flame);
+              SETTINGS.count * headroom(fx.flame);
             item.flameAcc += fRate * dt;
             while (item.flameAcc >= 1) {
               item.flameAcc -= 1;
@@ -668,7 +670,7 @@
 
             /* sparks */
             var sRate = (4 + 18 * intensity) * def.sparkMul * (0.3 + 0.7 * burn01) *
-              SETTINGS.density * SETTINGS.sparks * headroom(fx.spark);
+              SETTINGS.count * SETTINGS.sparks * headroom(fx.spark);
             item.sparkAcc += sRate * dt;
             while (item.sparkAcc >= 1) {
               item.sparkAcc -= 1;
@@ -678,7 +680,7 @@
 
             /* smoke */
             var mRate = (3 + 16 * intensity) * def.smokeMul * 0.42 * (0.4 + 0.6 * burn01) *
-              SETTINGS.density * SETTINGS.smoke * headroom(fx.smoke);
+              SETTINGS.count * SETTINGS.smoke * headroom(fx.smoke);
             item.smokeAcc += mRate * dt;
             while (item.smokeAcc >= 1) {
               item.smokeAcc -= 1;
@@ -854,9 +856,11 @@
     fireWide.distance = 9.5 * lReach;
     fireWide.intensity = (0.16 + 0.36 * intensity) * (0.85 + 0.15 * flick);
 
-    /* per-sprite energy budget: as density/intensity climb, thin every
-       particle so stacked additive colour cannot clip into a white ball */
-    var dens = SETTINGS.density || 1;
+    /* per-sprite energy budget: the opacity slider thins every particle so
+       stacked additive colour cannot clip into a white ball. It maps
+       inversely onto the thinning scale — 100% = no thinning, 20% = the
+       old 27x-density thinning, 70% reproduces the old default look */
+    var dens = (1 - SETTINGS.opacity) * 33.3;
     fx.mats.flame.uniforms.uAtten.value = Math.min(1, Math.max(0.35,
       1.25 / (0.75 + 0.045 * dens + 0.5 * intensity)));
     fx.mats.spark.uniforms.uAtten.value = Math.min(1, Math.max(0.25,
@@ -944,8 +948,9 @@
     on();
   }
 
-  bindSlider('s-density', 'v-density', function (v) { SETTINGS.density = v; },
+  bindSlider('s-count', 'v-count', function (v) { SETTINGS.count = v; },
     function (v) { return v + '\u00d7'; });
+  bindSlider('s-opacity', 'v-opacity', function (v) { SETTINGS.opacity = v / 100; });
   bindSlider('s-size', 'v-size', function (v) { SETTINGS.pSize = v / 100; });
   bindSlider('s-flameh', 'v-flameh', function (v) { SETTINGS.flameScale = v / 100; },
     function (v) { return (v / 100) + '\u00d7'; });
