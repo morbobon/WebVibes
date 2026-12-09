@@ -87,11 +87,11 @@
     '  cLow = mix(cLow, vec3(1.00, 0.46, 0.10), hot);',
     '  vec3 cMid  = mix(vec3(1.00, 0.72, 0.20), vec3(0.95, 0.40, 0.06), cool);',
     '  cMid = mix(cMid, vec3(1.00, 0.90, 0.62), hot);',
-    '  vec3 cHot  = mix(vec3(1.00, 0.97, 0.80), vec3(1.00, 0.76, 0.36), cool);',
+    '  vec3 cHot  = mix(vec3(1.00, 0.90, 0.58), vec3(1.00, 0.72, 0.32), cool);',
     '  cHot = mix(cHot, vec3(0.70, 0.85, 1.00), hot);',
     '  vec3 c = mix(cDark, cLow,  smoothstep(0.00, 0.30, lt));',
     '  c = mix(c, cMid, smoothstep(0.35, 0.70, lt));',
-    '  c = mix(c, cHot, smoothstep(0.78, 0.99, lt));',
+    '  c = mix(c, cHot, smoothstep(0.86, 1.00, lt));',
     '  vec3 bDeep = vec3(0.10, 0.28, 0.95);',
     '  vec3 bPale = vec3(0.45, 0.75, 1.00);',
     '  vec3 bCore = vec3(0.88, 0.96, 1.00);',
@@ -544,7 +544,9 @@
         s = f.seed[i] * 6.283;
         f.vel[i3] += Math.sin(time * 2.3 + s + y * 1.9) * 2.6 * dt + fw * dt;
         f.vel[i3 + 2] += Math.cos(time * 1.9 + s * 1.31 + y * 1.4) * 2.6 * dt;
-        var pull = y < 1.2 ? 0.95 : 0.25;
+        /* gentle convergence near the base so tongues rise along the stack
+           silhouette instead of being sucked into one column */
+        var pull = y < 0.8 ? 0.30 : (y < 1.6 ? 0.55 : 0.25);
         f.vel[i3] -= x * pull * dt;
         f.vel[i3 + 2] -= z * pull * dt;
         f.vel[i3 + 1] += 0.9 * dt;

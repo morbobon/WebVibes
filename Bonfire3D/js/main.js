@@ -19,6 +19,8 @@
   renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   var scene = new THREE.Scene();
   scene.background = new THREE.Color(0x04070c);
@@ -34,6 +36,21 @@
 
   /* environment: displaced terrain, sky dome, stars, tree line, rocks, litter */
   var env = window.Env.build(scene);
+  /* everything static receives the fire's shadows (items cast, see addItem) */
+  scene.traverse(function (o) { if (o.isMesh) o.receiveShadow = true; });
+
+  /* warm light bleed pooled on the ground around the pit */
+  var bleed = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.5, 7.5),
+    new THREE.MeshBasicMaterial({
+      map: TEX.glow(), color: 0xff6a26, transparent: true,
+      blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0
+    }));
+  bleed.rotation.x = -Math.PI / 2;
+  bleed.position.y = 0.03;
+  bleed.renderOrder = 8;
+  bleed.layers.set(1);
+  scene.add(bleed);
 
   /* scorch decal + ash pile (grow with fire history) */
   var scorch = new THREE.Mesh(
@@ -49,7 +66,7 @@
   var ashPile = new THREE.Mesh(
     new THREE.CircleGeometry(1, 28),
     new THREE.MeshStandardMaterial({
-      map: TEX.soft(), color: 0x6b665e, transparent: true, opacity: 0.3,
+      map: TEX.soft(), color: 0x403c37, transparent: true, opacity: 0.24,
       roughness: 1, depthWrite: false
     }));
   ashPile.rotation.x = -Math.PI / 2;
@@ -64,10 +81,22 @@
   scene.add(rim);
   var fireLight = new THREE.PointLight(0xff8a3c, 1.4, 8, 1.6);
   fireLight.position.set(0, 0.9, 0);
+  /* the fire is the scene's only shadow caster: stacked logs throw real
+     shadows onto the ground and onto each other */
+  fireLight.castShadow = true;
+  fireLight.shadow.mapSize.set(1024, 1024);
+  fireLight.shadow.camera.near = 0.25;
+  fireLight.shadow.camera.far = 16;
+  fireLight.shadow.bias = -0.004;
   scene.add(fireLight);
   var fireWide = new THREE.PointLight(0xff5a1e, 0.55, 8, 1.8);
   fireWide.position.set(0, 0.35, 0);
   scene.add(fireWide);
+  /* low red light in the coal bed: glows under the logs and through the
+     gaps of the stack */
+  var emberLight = new THREE.PointLight(0xff2e06, 0, 4.0, 2);
+  emberLight.position.set(0, 0.24, 0);
+  scene.add(emberLight);
   var _tint = new THREE.Color();
   var _FIRE_COOL = new THREE.Color(1.0, 0.34, 0.08),
       _FIRE_HOT = new THREE.Color(0.72, 0.84, 1.0);
@@ -209,9 +238,41 @@
     toast._t = setTimeout(function () { el.classList.remove('show'); }, 2600);
   }
 
-  function restPose() {
+  var _teepeeN = 0;
+  var _XAXIS = new THREE.Vector3(1, 0, 0);
+
+  function restPose(type) {
     var a = rnd(0, Math.PI * 2), d = rnd(0.08, 0.72);
-    return { x: Math.cos(a) * d, z: Math.sin(a) * d, yaw: rnd(0, Math.PI * 2), tilt: rnd(-0.14, 0.14) };
+    return {
+      /* wood leans into the teepee stack; everything else lies flat */
+      teepee: !!(type && DEFS[type] && DEFS[type].teepee),
+      pos: null, quat: null,
+      x: Math.cos(a) * d, z: Math.sin(a) * d,
+      yaw: a, tilt: rnd(-0.14, 0.14)
+    };
+  }
+
+  /* finalize the pose once the mesh exists: the teepee leans each log from a
+     base on the ground ring toward a shared apex above the coal bed */
+  function finishPose(item) {
+    var r = item.rest, b = item.built;
+    if (!b) return;
+    if (r.teepee) {
+      var a = _teepeeN * 2.399963 + rnd(-0.3, 0.3);
+      _teepeeN++;
+      var L = b.length, rad = b.radius;
+      var Rb = 0.4 + rad + rnd(0, 0.22);
+      var E = clamp(rnd(1.02, 1.3) - (L - 0.9) * 0.22, 0.78, 1.32);
+      var ca = Math.cos(a), sa = Math.sin(a);
+      var dir = new THREE.Vector3(-ca * Math.cos(E), Math.sin(E), -sa * Math.cos(E));
+      var base = new THREE.Vector3(ca * Rb, rad * 0.85, sa * Rb);
+      r.pos = base.clone().addScaledVector(dir, L / 2);
+      r.quat = new THREE.Quaternion().setFromUnitVectors(_XAXIS, dir);
+      r.x = base.x; r.z = base.z; r.yaw = a;
+    } else {
+      r.pos = new THREE.Vector3(r.x, b.restY, r.z);
+      r.quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, r.yaw, 0));
+    }
   }
 
   function addItem(type, opts) {
@@ -230,7 +291,7 @@
       jolt: 0, dieT: 0,
       fuseT: 0,
       built: null, group: null, puddle: null, can: null,
-      rest: restPose(),
+      rest: restPose(type),
       toss: null
     };
 
@@ -251,10 +312,12 @@
     } else {
       item.built = window.ITEMS.build(type);
       item.group = item.built.group;
+      item.group.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
       scene.add(item.group);
+      finishPose(item);
       if (opts.instant) {
-        item.group.position.set(item.rest.x, item.built.restY, item.rest.z);
-        item.group.rotation.y = item.rest.yaw;
+        item.group.position.copy(item.rest.pos);
+        item.group.quaternion.copy(item.rest.quat);
         item.state = 'wait';
         if (opts.burning) {
           item.state = 'burn';
@@ -267,7 +330,7 @@
         item.toss = {
           t: 0, dur: 0.55,
           from: new THREE.Vector3(Math.cos(az) * 3.6, 2.7, Math.sin(az) * 3.6),
-          to: new THREE.Vector3(item.rest.x, item.built.restY, item.rest.z),
+          to: item.rest.pos.clone(),
           arc: rnd(1.1, 1.7),
           spin: new THREE.Vector3(rnd(-6, 6), rnd(-6, 6), rnd(-6, 6))
         };
@@ -360,7 +423,7 @@
       } else {
         var s = 1 - 0.5 * char;
         item.group.scale.setScalar(s);
-        item.group.position.y = item.built.restY * s;
+        item.group.position.y = (item.rest.pos ? item.rest.pos.y : item.built.restY) * s;
       }
     }
   }
@@ -476,7 +539,7 @@
           item.group.rotation.z += T.spin.z * dt;
           if (s >= 1) {
             item.group.position.copy(T.to);
-            item.group.rotation.set(item.rest.tilt, item.rest.yaw, 0);
+            item.group.quaternion.copy(item.rest.quat);
             item.state = 'wait';
             audio.thud();
             fx.smokePuff(item.rest.x, 0.08, item.rest.z, { dark: 0.2, size: 0.28, speed: 0.5, ttl: 1.1, radius: 0.2 });
@@ -657,7 +720,7 @@
           var k = clamp(item.dieT / 1.8, 0, 1);
           if (item.group) {
             item.group.scale.setScalar(Math.max(0.05, (1 - 0.5 * item.char) * (1 - k)));
-            item.group.position.y = item.built.restY * (1 - k);
+            item.group.position.y = (item.rest.pos ? item.rest.pos.y : item.built.restY) * (1 - k);
           }
           if (item.puddle) {
             item.puddle.mesh.material.opacity = 0.92 * (1 - k);
@@ -776,8 +839,8 @@
     /* a taller flame sits higher and lights a wider pool of ground */
     var lReach = 0.75 + 0.25 * (SETTINGS.flameScale || 1);
     fireLight.distance = 8 * lReach;
-    fireWide.distance = 8 * lReach;
-    fireWide.intensity = (0.12 + 0.30 * intensity) * (0.85 + 0.15 * flick);
+    fireWide.distance = 9.5 * lReach;
+    fireWide.intensity = (0.16 + 0.36 * intensity) * (0.85 + 0.15 * flick);
 
     /* per-sprite energy budget: as density/intensity climb, thin every
        particle so stacked additive colour cannot clip into a white ball */
@@ -803,6 +866,15 @@
     if (cool > 0) _tint.lerp(_FIREW_COOL, cool);
     if (hot > 0) _tint.lerp(_FIREW_HOT, hot);
     fireWide.color.copy(_tint);
+
+    /* ember bed glow under the stack + warm bleed pooled on the ground */
+    emberLight.intensity = (0.35 + 1.30 * intensity) * flick *
+      (coals.length ? 1 : 0.55);
+    var bs = 0.8 + 0.25 * (SETTINGS.flameScale || 1);
+    bleed.scale.set(bs, bs, 1);
+    bleed.material.opacity = (0.10 + 0.22 * intensity +
+      0.05 * Math.min(1, coals.length / 6)) * (0.85 + 0.15 * flick);
+    bleed.material.color.copy(_tint);
 
     /* exposure: tone mapping for solids, a shared uniform for the raw fx */
     var ex = SETTINGS.exposure || 1;

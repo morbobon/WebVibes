@@ -303,19 +303,19 @@
   var DEFS = {
     kindling: {
       label: 'Kindling', icon: SVG_TWIGS, key: '1',
-      ignite: [2.5, 5], burnTime: 9, fuel: 1.0, mass: 0.35,
+      ignite: [2.5, 5], burnTime: 9, fuel: 1.0, mass: 0.35, teepee: true,
       flameMul: 0.65, smokeMul: 0.55, sparkMul: 0.7,
       tip: 'twigs — catches quickly, burns fast'
     },
     log: {
       label: 'Split log', icon: SVG_LOG, key: '2',
-      ignite: [6, 10], burnTime: 26, fuel: 3.2, mass: 1.6,
+      ignite: [6, 10], burnTime: 26, fuel: 3.2, mass: 1.6, teepee: true,
       flameMul: 1.0, smokeMul: 0.8, sparkMul: 0.9,
       tip: 'splits kindling after a while'
     },
     beam: {
       label: 'Oak beam', icon: SVG_BEAM, key: '3',
-      ignite: [11, 18], burnTime: 55, fuel: 9.0, mass: 6.0,
+      ignite: [11, 18], burnTime: 55, fuel: 9.0, mass: 6.0, teepee: true,
       flameMul: 1.7, smokeMul: 1.0, sparkMul: 1.2,
       tip: 'slow to catch, a roaring blaze once lit'
     },
