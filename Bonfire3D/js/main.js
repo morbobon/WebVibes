@@ -21,60 +21,15 @@
   renderer.toneMappingExposure = 1.05;
 
   var scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x020307);
-  scene.fog = new THREE.FogExp2(0x020307, 0.055);
+  scene.background = new THREE.Color(0x05080f);
+  scene.fog = new THREE.FogExp2(0x0b1622, 0.042);
 
   var camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 160);
 
   /* --------------------------------------------------------------- world */
 
-  var groundTex = TEX.ground();
-  groundTex.repeat.set(7, 7);
-  var ground = new THREE.Mesh(
-    new THREE.CircleGeometry(17, 48),
-    new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1, metalness: 0 }));
-  ground.rotation.x = -Math.PI / 2;
-  scene.add(ground);
-
-  /* stone ring + scattered pebbles */
-  var stoneMat = new THREE.MeshStandardMaterial({ color: 0x37342c, roughness: 0.95 });
-  var stoneGeo = new THREE.DodecahedronGeometry(1, 0);
-  for (var si = 0; si < 11; si++) {
-    var a = (si / 11) * Math.PI * 2 + rnd(-0.12, 0.12);
-    var d = rnd(2.05, 2.45);
-    var s = rnd(0.13, 0.24);
-    var stone = new THREE.Mesh(stoneGeo, stoneMat);
-    stone.position.set(Math.cos(a) * d, s * 0.35, Math.sin(a) * d);
-    stone.scale.set(s * rnd(0.9, 1.3), s * 0.62, s * rnd(0.9, 1.3));
-    stone.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
-    scene.add(stone);
-  }
-  for (var pi = 0; pi < 9; pi++) {
-    var pa = rnd(0, Math.PI * 2), pd = rnd(3.1, 6.5), ps = rnd(0.04, 0.1);
-    var pebble = new THREE.Mesh(stoneGeo, stoneMat);
-    pebble.position.set(Math.cos(pa) * pd, ps * 0.3, Math.sin(pa) * pd);
-    pebble.scale.set(ps, ps * 0.6, ps);
-    pebble.rotation.set(rnd(0, 3), rnd(0, 3), rnd(0, 3));
-    scene.add(pebble);
-  }
-
-  /* faint stars */
-  (function () {
-    var n = 240, pos = new Float32Array(n * 3);
-    for (var i = 0; i < n; i++) {
-      var a = rnd(0, Math.PI * 2), el = rnd(0.12, 1.35), r = rnd(55, 75);
-      pos[i * 3] = Math.cos(a) * Math.cos(el) * r;
-      pos[i * 3 + 1] = Math.sin(el) * r;
-      pos[i * 3 + 2] = Math.sin(a) * Math.cos(el) * r;
-    }
-    var g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    var stars = new THREE.Points(g, new THREE.PointsMaterial({
-      map: TEX.star(), size: 1.7, sizeAttenuation: false, transparent: true,
-      opacity: 0.5, color: 0x99a8cc, depthWrite: false, fog: false
-    }));
-    scene.add(stars);
-  })();
+  /* environment: displaced terrain, sky dome, stars, tree line, rocks, litter */
+  var env = window.Env.build(scene);
 
   /* scorch decal + ash pile (grow with fire history) */
   var scorch = new THREE.Mesh(
@@ -99,14 +54,14 @@
   scene.add(ashPile);
 
   /* lights */
-  scene.add(new THREE.HemisphereLight(0x151a26, 0x000000, 0.18));
-  var rim = new THREE.DirectionalLight(0x2a3a55, 0.15);
+  scene.add(new THREE.HemisphereLight(0x1c2a40, 0x05060a, 0.34));
+  var rim = new THREE.DirectionalLight(0x2a3a55, 0.22);
   rim.position.set(-5, 7, -4);
   scene.add(rim);
   var fireLight = new THREE.PointLight(0xff8a3c, 1.4, 8, 1.6);
   fireLight.position.set(0, 0.9, 0);
   scene.add(fireLight);
-  var fireWide = new THREE.PointLight(0xff5a1e, 0.7, 9, 1.8);
+  var fireWide = new THREE.PointLight(0xff5a1e, 0.55, 8, 1.8);
   fireWide.position.set(0, 0.35, 0);
   scene.add(fireWide);
 
@@ -781,7 +736,7 @@
     var fh = flameHeight();
     fireLight.intensity = (0.55 + 1.5 * intensity) * flick;
     fireLight.position.y = 0.55 + fh * 0.3;
-    fireWide.intensity = (0.15 + 0.4 * intensity) * (0.85 + 0.15 * flick);
+    fireWide.intensity = (0.12 + 0.30 * intensity) * (0.85 + 0.15 * flick);
     fx.setGlow(intensity, simTime);
 
     /* scorch + ash growth */
@@ -967,6 +922,7 @@
     updateFlashes(dt);
     updateFire(dt);
     fx.update(dt, simTime);
+    env.tick(simTime);
     audio.update(intensity, dt);
     applyOrbit(dt);
 

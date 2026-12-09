@@ -30,6 +30,66 @@
     return cache[key];
   }
 
+  /* ------------------------------------------------- noise toolkit (2D)
+     Integer-lattice value noise, fBm and Worley/cellular noise. The wrapped
+     variants tile seamlessly over an integer period so ground textures can
+     repeat without seams. */
+
+  function ihash(x, y) {
+    var n = Math.imul(x, 374761393) + Math.imul(y, 668265263) | 0;
+    n = Math.imul(n ^ (n >>> 13), 1274126177);
+    n ^= n >>> 16;
+    return (n >>> 0) / 4294967296;
+  }
+
+  function smooth01(t) {
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    return t * t * (3 - 2 * t);
+  }
+
+  function n2w(x, y, px, py) {
+    var xi = Math.floor(x), yi = Math.floor(y);
+    var xf = x - xi, yf = y - yi;
+    var u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    var x0 = ((xi % px) + px) % px, x1 = (((xi + 1) % px) + px) % px;
+    var y0 = ((yi % py) + py) % py, y1 = (((yi + 1) % py) + py) % py;
+    var a = ihash(x0, y0), b = ihash(x1, y0);
+    var c = ihash(x0, y1), d = ihash(x1, y1);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  }
+
+  function fbm2w(x, y, oct, px, py) {
+    var s = 0, amp = 0.5, f = 1, norm = 0;
+    for (var i = 0; i < oct; i++) {
+      s += amp * n2w(x * f, y * f, px * f, py * f);
+      norm += amp;
+      amp *= 0.55;
+      f *= 2;
+    }
+    return s / norm;
+  }
+
+  /* Worley/cellular noise over a torus of P×P cells; returns [f1, f2-f1]
+     (distance to nearest point, distance to the cell border). */
+  var _wo = [0, 0];
+  function worleyT(x, y, P) {
+    var xi = Math.floor(x), yi = Math.floor(y);
+    var f1 = 8, f2 = 8;
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        var cx = xi + dx, cy = yi + dy;
+        var wx = ((cx % P) + P) % P, wy = ((cy % P) + P) % P;
+        var ox = ihash(wx, wy), oy = ihash(wy + 131, wx + 271);
+        var ddx = cx + ox - x, ddy = cy + oy - y;
+        var d = Math.sqrt(ddx * ddx + ddy * ddy);
+        if (d < f1) { f2 = f1; f1 = d; } else if (d < f2) { f2 = d; }
+      }
+    }
+    _wo[0] = f1;
+    _wo[1] = f2 - f1;
+    return _wo;
+  }
+
   /* Soft radial blob, white with alpha falloff — used with additive blending
      and tinted per material/sprite. */
   function radialBlob(size, stops) {
@@ -108,40 +168,93 @@
       });
     },
 
-    /* Night ground: near-black soil with subtle mottling and grit. */
+    /* Night ground: dark humus soil mottled by fBm, cracked and pebbled by
+       Worley cells, with grit speckle and leaf-litter flecks. Tileable. */
     ground: function () {
       return cached('ground', function () {
-        var c = makeCanvas(512), ctx = c.getContext('2d');
-        ctx.fillStyle = '#161009';
-        ctx.fillRect(0, 0, 512, 512);
-        for (var i = 0; i < 70; i++) {
-          var g = ctx.createRadialGradient(0, 0, 0, 0, 0, rnd(20, 90));
-          var x = rnd(0, 512), y = rnd(0, 512), r = rnd(20, 90);
+        var S = 512, c = makeCanvas(S), ctx = c.getContext('2d');
+        var img = ctx.createImageData(S, S), d = img.data;
+        for (var y = 0; y < S; y++) {
+          for (var x = 0; x < S; x++) {
+            var u = x / S, v = y / S;
+            /* layered soil tones: big fbm blotches + medium grain */
+            var m = fbm2w(u * 5, v * 5, 4, 5, 5);
+            var g2 = fbm2w(u * 14 + 3.1, v * 14 + 7.7, 3, 14, 14);
+            var t = m * 0.72 + g2 * 0.28;
+            var r = 13 + t * 22, g = 10 + t * 15, b = 7 + t * 9;
+            /* worley: faint cell borders (cracked earth) + lit pebble centres,
+               broken up by the fbm mottling so no regular net shows */
+            var w = worleyT(u * 18, v * 18, 18);
+            var crack = Math.max(0, 1 - w[1] / 0.035);
+            crack *= crack * smooth01((m - 0.35) / 0.3);
+            r *= 1 - 0.16 * crack; g *= 1 - 0.16 * crack; b *= 1 - 0.15 * crack;
+            var peb = Math.max(0, 1 - w[0] / 0.30);
+            var pb = peb * 0.55 + (ihash(x * 3 + 11, y * 3 + 17) - 0.5) * 0.3;
+            if (pb > 0) { r += pb * 12; g += pb * 10; b += pb * 7; }
+            /* fine grit */
+            var sp = ihash(x, y);
+            if (sp > 0.994) { r += 48; g += 42; b += 34; }
+            else if (sp < 0.02) { r *= 0.6; g *= 0.6; b *= 0.6; }
+            var i = (y * S + x) * 4;
+            d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        /* leaf litter + twig flecks (kept away from the tile edges) */
+        for (var L = 0; L < 150; L++) {
           ctx.save();
-          ctx.translate(x, y);
-          g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
-          var col = pick(['#1c150c', '#100b06', '#221a10', '#191009']);
-          g.addColorStop(0, col);
-          g.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx.globalAlpha = rnd(0.15, 0.4);
-          ctx.fillStyle = g;
-          ctx.fillRect(-r, -r, r * 2, r * 2);
+          ctx.translate(rnd(10, S - 10), rnd(10, S - 10));
+          ctx.rotate(rnd(0, 3.14));
+          ctx.globalAlpha = rnd(0.25, 0.6);
+          ctx.fillStyle = pick(['#3a2410', '#2c1a0c', '#4a2c12', '#241608', '#54341a']);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rnd(2.5, 6), rnd(1, 2.2), 0, 0, 6.283);
+          ctx.fill();
           ctx.restore();
         }
-        for (var k = 0; k < 2600; k++) {
-          var v = Math.random();
-          ctx.fillStyle = v < 0.4 ? 'rgba(0,0,0,0.22)' : (v < 0.75 ? 'rgba(90,70,45,0.10)' : 'rgba(130,120,105,0.08)');
-          ctx.fillRect(rnd(0, 512), rnd(0, 512), rnd(1, 2.4), rnd(1, 2.4));
-        }
-        /* scattered pebbles */
-        for (var p = 0; p < 46; p++) {
-          ctx.fillStyle = pick(['#2e2a24', '#3a352c', '#242018']);
-          ctx.globalAlpha = rnd(0.4, 0.8);
-          ctx.beginPath();
-          ctx.ellipse(rnd(0, 512), rnd(0, 512), rnd(1.5, 4), rnd(1, 3), rnd(0, 3.14), 0, 6.283);
-          ctx.fill();
-        }
         ctx.globalAlpha = 1;
+        return toTex(c, true);
+      });
+    },
+
+    /* Tangent-space normal map for the ground: the same worley pebbles and
+       fbm lumps as bumps, so raking firelight reveals fine surface relief. */
+    groundNormal: function () {
+      return cached('groundNormal', function () {
+        var S = 512;
+        var h = new Float32Array(S * S);
+        for (var y = 0; y < S; y++) {
+          for (var x = 0; x < S; x++) {
+            var u = x / S, v = y / S;
+            var big = fbm2w(u * 6, v * 6, 4, 6, 6);
+            var med = fbm2w(u * 18 + 5.3, v * 18 + 1.9, 3, 18, 18);
+            var w = worleyT(u * 18, v * 18, 18);
+            var peb = Math.max(0, 1 - w[0] / 0.30);
+            var crack = Math.max(0, 1 - w[1] / 0.03);
+            h[y * S + x] = big * 0.55 + med * 0.25 + peb * peb * 0.45 -
+              crack * 0.18 * smooth01((big - 0.35) / 0.3) +
+              ihash(x * 7 + 3, y * 7 + 5) * 0.06;
+          }
+        }
+        var c = makeCanvas(S), ctx = c.getContext('2d');
+        var img = ctx.createImageData(S, S), d = img.data;
+        var str = 1.5;
+        function H(x, y) {
+          return h[(((y % S) + S) % S) * S + (((x % S) + S) % S)];
+        }
+        for (var y2 = 0; y2 < S; y2++) {
+          for (var x2 = 0; x2 < S; x2++) {
+            var dx = (H(x2 + 1, y2) - H(x2 - 1, y2)) * str;
+            var dy = (H(x2, y2 + 1) - H(x2, y2 - 1)) * str;
+            var len = Math.sqrt(dx * dx + dy * dy + 1);
+            var i = (y2 * S + x2) * 4;
+            d[i] = ((-dx / len) * 0.5 + 0.5) * 255;
+            d[i + 1] = ((dy / len) * 0.5 + 0.5) * 255;
+            d[i + 2] = ((1 / len) * 0.5 + 0.5) * 255;
+            d[i + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
         return toTex(c, true);
       });
     },

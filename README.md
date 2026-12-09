@@ -147,7 +147,11 @@ heat and light scale with the amount burning. Flame sprites are eroded by
 scrolling fbm noise and sparks carry voronoi grain (techniques adapted from
 BlendSwap's CC0 asset ["procedural flame and sparks"](https://blendswap.com/blend/28835)
 by skuax). Solids char, glow as embers, shrink and collapse into coals that
-cool to ash. A settings panel tunes particle density and size, fire power,
+cool to ash. The world around the fire is procedural too: uneven terrain from
+multi-octave fBm value noise with Worley/cellular pebble patterns in the ground
+texture and normal map, a teal night-sky dome with clustered twinkling stars,
+recursive bare-tree silhouettes, a richer stone ring and scattered leaf litter,
+twigs and shrubs. A settings panel tunes particle density and size, fire power,
 smoke, sparks, wind and glow live; audio is fully synthesized and the fire
 relights itself if you let it burn out.
 
@@ -191,6 +195,16 @@ ring of stones around the pit; the fire is the only strong light source.
   powder (pulling their fuses forward).
 - Ground feedback: a growing scorch decal and ash pile under the fire, a coal
   bed of pulsing emissive coals; heat shimmer omitted.
+- Environment: a 56 m subdivided ground plane displaced by layered fBm value
+  noise (large uneven structures plus fine bumps, kept flat around the pit),
+  with a tileable soil color texture and matching normal map built from the
+  same fBm and Worley/cellular noise (pebble cells, faint cracked-earth
+  borders); a gradient night-sky dome (teal horizon to deep zenith, dithered)
+  with ~1800 clustered twinkling stars; 12 recursive bare trees (tapered tube
+  branches merged into a single mesh) forming a silhouetted tree line, fallen
+  logs, a 17-stone ring plus instanced pebbles, and instanced leaf litter,
+  twigs, grass mounds and shrubs seated on the terrain; exponential fog
+  blending the ground edge into the sky.
 - Audio: fully synthesized Web Audio (filtered-noise roar tracking intensity,
   random crackle/pop bursts, bangs, whooshes, pours, landing thuds) with a mute
   toggle, initialized on the first user gesture.
