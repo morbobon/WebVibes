@@ -52,28 +52,20 @@
      charcoal-grey dust with pale ash speckle, inside the stone ring.
      Deliberately static — growing decals stretched past the stones and
      read as junk on the ground */
-  /* Static darkened ash spot under the fire: two stacked basic-material
-     decals (the standard-material variant silently never draws over the
-     ground) — a dark charred base with pale ash fleck over it, fixed size
-     inside the stone ring */
-  var ashGeo = new THREE.CircleGeometry(1.35, 28);
-  var ashPile = new THREE.Mesh(ashGeo, new THREE.MeshBasicMaterial({
-    map: TEX.ash(), color: 0x241f19, transparent: true, opacity: 0.8,
-    depthWrite: false
-  }));
+  /* Static darkened ash spot under the fire: one near-black basic-material
+     decal (the standard-material variant silently never draws over the
+     ground), patchy alpha from the ash map, fixed size inside the stone
+     ring. Single decal — a pale fleck layer on top washed it out instead */
+  var ashPile = new THREE.Mesh(
+    new THREE.CircleGeometry(1.35, 28),
+    new THREE.MeshBasicMaterial({
+      map: TEX.ash(), color: 0x17130f, transparent: true, opacity: 0.9,
+      depthWrite: false
+    }));
   ashPile.rotation.x = -Math.PI / 2;
   ashPile.position.y = 0.05;
   ashPile.renderOrder = 4;
   scene.add(ashPile);
-
-  var ashFleck = new THREE.Mesh(ashGeo, new THREE.MeshBasicMaterial({
-    map: TEX.ash(), color: 0x9a9288, transparent: true, opacity: 0.3,
-    depthWrite: false
-  }));
-  ashFleck.rotation.x = -Math.PI / 2;
-  ashFleck.position.y = 0.055;
-  ashFleck.renderOrder = 4;
-  scene.add(ashFleck);
 
   /* char-coal bed under the fire: a dense crust of rounded char chunks —
      dark crust crossed by glowing fissures — sitting in a continuous ember
@@ -1205,8 +1197,8 @@
       (coals.length ? 1 : 0.55) + bedGlow * 1.1 * flick;
     var bs = 0.8 + 0.25 * (SETTINGS.flameScale || 1);
     bleed.scale.set(bs, bs, 1);
-    bleed.material.opacity = (0.10 + 0.22 * intensity +
-      0.05 * Math.min(1, coals.length / 6) + bedGlow * 0.03) * (0.85 + 0.15 * flick);
+    bleed.material.opacity = (0.05 + 0.13 * intensity +
+      0.03 * Math.min(1, coals.length / 6) + bedGlow * 0.02) * (0.85 + 0.15 * flick);
     bleed.material.color.copy(_tint);
 
     /* in-smoke lighting: the fire's power drives the warm light and
