@@ -14,10 +14,19 @@
   var OX = -2.4, OY = 0.0, OZ = -2.4;
   var N = NX * NY * NZ;
 
-  /* emission budgets: spawns per second per unit of total burn flux */
-  var K_FLAME = 40, K_SPARK = 7, K_SMOKE = 8;
+  /* emission budgets: spawns per second per unit of total burn flux
+     (sparks use a per-cell probability instead — see _emit) */
+  var K_FLAME = 40, K_SMOKE = 8;
   /* fuel fed per unit of the old per-item emission rate */
   var FEED = 0.15;
+
+  /* occupancy throttle, same curve as main.js's headroom(): backs emission
+     off as a pool nears its cap so the ring cursor never recycles a
+     mid-flight particle */
+  function room(pool) {
+    var f = pool.count / pool.max;
+    return f < 0.65 ? 1 : Math.max(0.12, 1 - (f - 0.65) * 2.5);
+  }
 
   var _p0 = new THREE.Vector3(), _p1 = new THREE.Vector3();
 
@@ -129,9 +138,15 @@
     if (B < 0.002 && S < 0.002) return;
 
     var fx = this.fx;
-    var fBudget = B * K_FLAME * dt;
-    var sBudget = B * K_SPARK * dt * (settings.sparks === undefined ? 1 : settings.sparks);
-    var mBudget = S * K_SMOKE * dt * (settings.smoke === undefined ? 1 : settings.smoke);
+    /* the particle-count slider scales every budget (10 = 1x, up to 100x at
+       the 1000x setting); room() throttles each pool near saturation so
+       particles die of old age instead of being recycled mid-flight */
+    var cScale = (settings.count === undefined ? 10 : settings.count) / 10;
+    var fBudget = B * K_FLAME * cScale * dt * room(fx.flame);
+    var mBudget = S * K_SMOKE * cScale * dt *
+      (settings.smoke === undefined ? 1 : settings.smoke) * room(fx.smoke);
+    var sparkP = Math.min(0.85, 1.8 * cScale *
+      (settings.sparks === undefined ? 1 : settings.sparks)) * room(fx.spark);
     var y, z, x, idx, wx, wy, wz, e, k;
 
     for (y = 0; y < NY; y++) {
@@ -152,8 +167,7 @@
               });
             }
           }
-          if (b > 0.05 && Math.random() < b * dt * 1.8 *
-              (settings.sparks === undefined ? 1 : settings.sparks)) {
+          if (b > 0.05 && Math.random() < b * dt * sparkP) {
             fx.sparkBurst(
               OX + (x + 0.5) * SX, OY + (y + 0.5) * SY, OZ + (z + 0.5) * SZ,
               { count: 1, speed: 2.6, ttl: 1.2, radius: 0.06, up: 1.05, size: 0.032 });

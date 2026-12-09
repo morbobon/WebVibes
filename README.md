@@ -157,9 +157,9 @@ vertically stretched Worley fissures for bark, weathered pebble-and-crack relief
 for rock — and screen-space ambient occlusion grounds every stone in its contact
 shadow without ever darkening the fire, while the fogged near-black backdrop
 hides the edge of the ground mesh. A settings panel tunes particle count and
-opacity, particle size, fire power, smoke, sparks, wind, glow, SSAO strength and
-the AO toggle live; audio is fully synthesized and the fire relights itself if
-it burns out.
+opacity, smoke tone and size, fire power, smoke, sparks, wind, glow, SSAO
+strength and the AO toggle live; audio is fully synthesized and the fire
+relights itself if it burns out.
 
 **Reproduction prompt**
 
@@ -182,14 +182,18 @@ ring of stones around the pit; the fire is the only strong light source.
   gravity and wind drift, smoke puffs (fire-lit when young, grey or black when
   old, growing and dissipating), ash flakes and liquid drips with gravity, plus
   layered additive glow sprites faking bloom around the core. Pools are sized
-  for the density slider's full 1-100x range (40k flames, 12k sparks, 10k
-  smoke) so raising it keeps spawning visibly more particles. Emission is
-  throttled by pool occupancy so heavy loads plateau gracefully instead of
-  recycling particles mid-flight, and per-sprite alpha thins with the opacity
-  slider and intensity so stacked additive colour never clips into a white
-  ball. Every particle pops in tiny and transparent, swelling to full size
-  over the first slice of its life; smoke puffs live ~3x longer than the raw
-  ttl so the plume builds a tall, slowly dissipating column.
+  for the particle-count slider's full 1-1000x range (120k flames, 40k
+  sparks, 36k smoke) with high-water update loops so sparse pools stay
+  cheap; raising the count keeps spawning visibly more particles. Emission
+  is throttled by pool occupancy so heavy loads plateau gracefully instead
+  of recycling particles mid-flight, and per-sprite alpha thins with the
+  opacity slider, intensity and (on a sqrt curve) the count itself, so
+  stacked additive colour never clips into a white ball no matter how many
+  particles are spawned. Every particle pops in tiny and transparent,
+  swelling to full size over the first slice of its life; smoke puffs live
+  ~3x longer than the raw ttl so the plume builds a tall, slowly
+  dissipating column, and a dedicated smoke-tone slider blends the smoke
+  from neutral grey to the warm brown the flames cast on it.
 - Fire simulation: a 20x20x20 cellular-automaton lattice (fuel / temperature /
   burn-flux per cell) steps at 30 Hz over the pit: burning wood feeds fuel into
   the cells its axis crosses, heat diffuses sideways and advects upwards, fuel
@@ -198,9 +202,9 @@ ring of stones around the pit; the fire is the only strong light source.
   the teepee stack with an irregular, chaotic silhouette instead of a uniform
   column. Idle gusts and a second turbulence octave sway and lick the column.
 - Stack and lighting: wood rests leaning in a teepee stack toward a shared
-  apex; the fire point light casts PCF-soft shadows (logs shadow the ground and
-  each other), a red ember light glows under the stack through the gaps, and an
-  additive radial decal pools warm light bleed on the surrounding ground.
+  apex, each log sunk so its lower end just kisses the coal bed; a red
+  ember light glows under the stack through the gaps, and an additive
+  radial decal pools warm light bleed on the surrounding ground.
 - Fuels (dock buttons + keys 1-0 and E): kindling, split log, oak beam, plastic
   bottle, gasoline, oil, firecrackers, gunpowder, paper, charcoal and spirit.
   Each has an ignition delay (gasoline ~instant, gunpowder ~1 s, oil 2-3 s,
@@ -251,10 +255,11 @@ ring of stones around the pit; the fire is the only strong light source.
 - Audio: fully synthesized Web Audio (filtered-noise roar tracking intensity,
   random crackle/pop bursts, bangs, whooshes, pours, landing thuds) with a mute
   toggle, initialized on the first user gesture.
-- Settings panel (gear button): live sliders for particle count (1-100x,
+- Settings panel (gear button): live sliders for particle count (1-1000x,
   default 10x — the spawn-rate multiplier), particle opacity (20-100%,
   default 70% — per-sprite alpha thinning so stacked additive colour never
-  clips to white), particle size (50-200%), flame height (0.25-10x — stretches the
+  clips to white), smoke tone (0-100%, default 45% — grey to fire-lit
+  brown), particle size (50-200%), flame height (0.25-10x — stretches the
   column, widens its base and lifts the smoke origin), burn time (exponential
   0.02x near-instant to 1000x effectively endless, default ~2x), fire power
   (50-200%), flame temperature (0-200%: shifts the flame and spark palette

@@ -19,8 +19,6 @@
   renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   var scene = new THREE.Scene();
   scene.background = new THREE.Color(0x04070c);
@@ -36,8 +34,6 @@
 
   /* environment: displaced terrain, sky dome, stars, tree line, rocks, litter */
   var env = window.Env.build(scene);
-  /* everything static receives the fire's shadows (items cast, see addItem) */
-  scene.traverse(function (o) { if (o.isMesh) o.receiveShadow = true; });
 
   /* warm light bleed pooled on the ground around the pit */
   var bleed = new THREE.Mesh(
@@ -81,14 +77,6 @@
   scene.add(rim);
   var fireLight = new THREE.PointLight(0xff8a3c, 1.4, 8, 1.6);
   fireLight.position.set(0, 0.9, 0);
-  /* the fire is the scene's only shadow caster: stacked logs throw real
-     shadows onto the ground and onto each other */
-  fireLight.castShadow = true;
-  fireLight.shadow.mapSize.set(1024, 1024);
-  fireLight.shadow.camera.near = 0.25;
-  fireLight.shadow.camera.far = 16;
-  fireLight.shadow.bias = -0.002;
-  fireLight.shadow.normalBias = 0.03;
   scene.add(fireLight);
   var fireWide = new THREE.PointLight(0xff5a1e, 0.55, 8, 1.8);
   fireWide.position.set(0, 0.35, 0);
@@ -229,7 +217,7 @@
      doing */
   function headroom(pool) {
     var f = pool.count / pool.max;
-    return f < 0.8 ? 1 : Math.max(0.12, 1 - (f - 0.8) * 4);
+    return f < 0.65 ? 1 : Math.max(0.12, 1 - (f - 0.65) * 2.5);
   }
 
   /* ------------------------------------------------------------- items */
@@ -269,7 +257,9 @@
       var E = clamp(rnd(1.02, 1.3) - (L - 0.9) * 0.22, 0.78, 1.32);
       var ca = Math.cos(a), sa = Math.sin(a);
       var dir = new THREE.Vector3(-ca * Math.cos(E), Math.sin(E), -sa * Math.cos(E));
-      var base = new THREE.Vector3(ca * Rb, rad * 0.85, sa * Rb);
+      /* sink the axis base so the lowest rim of the tilted log (rad*cos(E)
+         below the base point) just kisses the ground — no floating logs */
+      var base = new THREE.Vector3(ca * Rb, rad * (Math.cos(E) - 0.08), sa * Rb);
       r.pos = base.clone().addScaledVector(dir, L / 2);
       r.quat = new THREE.Quaternion().setFromUnitVectors(_XAXIS, dir);
       r.x = base.x; r.z = base.z; r.yaw = a;
@@ -316,7 +306,6 @@
     } else {
       item.built = window.ITEMS.build(type);
       item.group = item.built.group;
-      item.group.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
       scene.add(item.group);
       finishPose(item);
       if (opts.instant) {
@@ -636,9 +625,10 @@
             /* cellular fire field: fuel is fed into the lattice along the
                item's axis and the flames/sparks/smoke emerge from the
                automaton's burning front, hugging the fuel instead of
-               spawning in a uniform column above it */
+               spawning in a uniform column above it. No headroom here —
+               the field throttles its own emission budgets. */
             var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) *
-              SETTINGS.count * headroom(fx.flame);
+              SETTINGS.count;
             field.feed(item, fRate * dt);
           } else {
             /* flames along the item */
@@ -859,14 +849,18 @@
     /* per-sprite energy budget: the opacity slider thins every particle so
        stacked additive colour cannot clip into a white ball. It maps
        inversely onto the thinning scale — 100% = no thinning, 20% = the
-       old 27x-density thinning, 70% reproduces the old default look */
+       old 27x-density thinning, 70% reproduces the old default look.
+       cThin additionally thins with the particle count (sqrt curve, 1x at
+       the default 10) so raising count adds particles without brightening
+       the column into a white blob */
     var dens = (1 - SETTINGS.opacity) * 33.3;
-    fx.mats.flame.uniforms.uAtten.value = Math.min(1, Math.max(0.35,
-      1.25 / (0.75 + 0.045 * dens + 0.5 * intensity)));
-    fx.mats.spark.uniforms.uAtten.value = Math.min(1, Math.max(0.25,
-      1.1 / (0.55 + 0.04 * dens)));
-    fx.mats.smoke.uniforms.uAtten.value = Math.min(1, Math.max(0.3,
-      1 / (0.75 + 0.03 * dens)));
+    var cThin = 1 / (0.55 + 0.45 * Math.sqrt((SETTINGS.count || 10) / 10));
+    fx.mats.flame.uniforms.uAtten.value = Math.min(1, Math.max(0.12,
+      1.25 / (0.75 + 0.045 * dens + 0.5 * intensity)) * cThin);
+    fx.mats.spark.uniforms.uAtten.value = Math.min(1, Math.max(0.1,
+      1.1 / (0.55 + 0.04 * dens)) * cThin);
+    fx.mats.smoke.uniforms.uAtten.value = Math.min(1, Math.max(0.15,
+      1 / (0.75 + 0.03 * dens)) * cThin);
 
     /* temperature slider: palette + transition timing in the shaders,
        light and glow tint here */
@@ -951,6 +945,11 @@
   bindSlider('s-count', 'v-count', function (v) { SETTINGS.count = v; },
     function (v) { return v + '\u00d7'; });
   bindSlider('s-opacity', 'v-opacity', function (v) { SETTINGS.opacity = v / 100; });
+  bindSlider('s-smoket', 'v-smoket', function (v) {
+    /* smoke tone lives on its own uniform — the flame temperature slider
+       never tints the smoke */
+    fx.mats.smoke.uniforms.uWarm.value = v / 100;
+  });
   bindSlider('s-size', 'v-size', function (v) { SETTINGS.pSize = v / 100; });
   bindSlider('s-flameh', 'v-flameh', function (v) { SETTINGS.flameScale = v / 100; },
     function (v) { return (v / 100) + '\u00d7'; });

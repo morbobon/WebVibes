@@ -202,6 +202,7 @@
     'uniform sampler2D uMap;',
     'uniform float uOpacity;',
     'uniform float uAtten;',
+    'uniform float uWarm;',
     'uniform float uExposure;',
     'varying float vLife;',
     'varying float vSeed;',
@@ -209,9 +210,11 @@
     'void main() {',
     '  if (vLife <= 0.0) discard;',
     '  vec4 t = texture2D(uMap, gl_PointCoord);',
-    '  vec3 lit  = vec3(0.30, 0.19, 0.12) * (0.6 + 0.5 * vSeed);',
+    /* smoke tone: uWarm blends the fire-lit colour from neutral grey to
+       the warm brown the flames cast on young puffs */
+    '  vec3 lit  = mix(vec3(0.16, 0.17, 0.19), vec3(0.32, 0.20, 0.12), uWarm) * (0.6 + 0.5 * vSeed);',
     '  vec3 gray = mix(vec3(0.17, 0.16, 0.16), vec3(0.055, 0.05, 0.05), vDark);',
-    '  float litMix = smoothstep(0.05, 0.45, vLife) * (1.0 - vDark * 0.75) * 0.8;',
+    '  float litMix = smoothstep(0.05, 0.45, vLife) * (1.0 - vDark * 0.75) * 0.8 * (0.2 + 0.8 * uWarm);',
     '  vec3 c = mix(gray, lit, litMix);',
     '  float a = t.a * uOpacity * smoothstep(1.0, 0.90, vLife) * smoothstep(0.0, 0.38, vLife) * uAtten;',
     '  gl_FragColor = vec4(c * uExposure, a);',
@@ -258,6 +261,8 @@
   function Pool(max, material, extraAttr) {
     this.max = max;
     this.cursor = 0;
+    this.hi = 0;         // high-water index: update loops stop here, so
+                         // sparse pools stay cheap even when max is huge
     this.count = 0;      // alive particles, maintained for headroom throttling
     this.dirty = false;
 
@@ -287,6 +292,8 @@
     var i = this.cursor;
     if (!this.alive[i]) this.count++;
     this.cursor = (this.cursor + 1) % this.max;
+    var nw = this.cursor === 0 ? this.max : this.cursor;
+    if (nw > this.hi) this.hi = nw;
     var i3 = i * 3;
     this.pos[i3] = x; this.pos[i3 + 1] = y; this.pos[i3 + 2] = z;
     this.vel[i3] = vx; this.vel[i3 + 1] = vy; this.vel[i3 + 2] = vz;
@@ -314,6 +321,7 @@
     this.alive.fill(0);
     this.life.fill(0);
     this.count = 0;
+    this.hi = 0;
     this.flush();
   };
 
@@ -356,6 +364,7 @@
         uScale: { value: 400 },
         uOpacity: { value: 0.62 },
         uAtten: { value: 1 },
+        uWarm: { value: 0.45 },
         uExposure: { value: 1 }
       },
       vertexShader: SMOKE_VS,
@@ -380,14 +389,14 @@
     dripMat.uniforms.uColor.value = new THREE.Color(0x191006);
     dripMat.uniforms.uOpacity.value = 0.95;
 
-    /* pools are sized for the particle-count slider's full 1..100x range so
-       raising it keeps spawning visibly more particles instead of
-       saturating a cap */
-    this.flame = new Pool(40000, flameMat, 'aTint');
-    this.spark = new Pool(12000, sparkMat, null);
-    this.smoke = new Pool(10000, smokeMat, 'aDark');
-    this.debris = new Pool(3000, debrisMat, null);
-    this.drip = new Pool(1200, dripMat, null);
+    /* pools are sized for the particle-count slider's full 1..1000x range;
+       the headroom throttle plateaus gracefully at whatever the machine
+       can render instead of recycling particles mid-flight */
+    this.flame = new Pool(120000, flameMat, 'aTint');
+    this.spark = new Pool(40000, sparkMat, null);
+    this.smoke = new Pool(36000, smokeMat, 'aDark');
+    this.debris = new Pool(10000, debrisMat, null);
+    this.drip = new Pool(4000, dripMat, null);
 
     this.flame.points.renderOrder = 11;
     this.spark.points.renderOrder = 12;
@@ -552,7 +561,7 @@
       var gust = Math.sin(time * 0.37 + 1.3) * Math.sin(time * 0.13) * 0.45 +
         Math.sin(time * 1.7 + 0.5) * Math.sin(time * 0.61) * 0.18;
       var fw = (settings.wind || 0) * 0.8 + gust * 0.4;
-      for (i = 0; i < f.max; i++) {
+      for (i = 0; i < f.hi; i++) {
         if (!f.alive[i]) continue;
         f.life[i] -= dt / f.ttl[i];
         if (f.life[i] <= 0) { f.alive[i] = 0; f.life[i] = 0; f.count--; continue; }
@@ -579,7 +588,7 @@
       /* sparks: hot but heavy — mild gravity, gentle wind, flicker in shader */
       var k = this.spark;
       var sw = (settings.wind || 0) * 0.7 + 0.1;
-      for (i = 0; i < k.max; i++) {
+      for (i = 0; i < k.hi; i++) {
         if (!k.alive[i]) continue;
         k.life[i] -= dt / k.ttl[i];
         if (k.life[i] <= 0) { k.alive[i] = 0; k.life[i] = 0; k.count--; continue; }
@@ -596,7 +605,7 @@
       /* smoke: buoyant, swirls, drifts with a slow wind */
       var m = this.smoke;
       var wind = 0.12 + (settings.wind || 0) * 0.9 + 0.18 * Math.sin(time * 0.21);
-      for (i = 0; i < m.max; i++) {
+      for (i = 0; i < m.hi; i++) {
         if (!m.alive[i]) continue;
         m.life[i] -= dt / m.ttl[i];
         if (m.life[i] <= 0) { m.alive[i] = 0; m.life[i] = 0; m.count--; continue; }
@@ -615,7 +624,7 @@
 
       /* debris (ash flakes): gravity, settle and fade */
       var d = this.debris;
-      for (i = 0; i < d.max; i++) {
+      for (i = 0; i < d.hi; i++) {
         if (!d.alive[i]) continue;
         d.life[i] -= dt / d.ttl[i];
         if (d.life[i] <= 0) { d.alive[i] = 0; d.life[i] = 0; d.count--; continue; }
@@ -632,7 +641,7 @@
 
       /* liquid drips: fall fast, die on the ground */
       var p = this.drip;
-      for (i = 0; i < p.max; i++) {
+      for (i = 0; i < p.hi; i++) {
         if (!p.alive[i]) continue;
         p.life[i] -= dt / p.ttl[i];
         if (p.life[i] <= 0) { p.alive[i] = 0; p.life[i] = 0; p.count--; continue; }
