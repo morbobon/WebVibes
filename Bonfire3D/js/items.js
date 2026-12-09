@@ -36,21 +36,43 @@
     '<path d="M10 3h4v5l4 8a3 3 0 0 1-3 4H9a3 3 0 0 1-3-4l4-8z" fill="#dfe8f2" opacity="0.9"/>' +
     '<path d="M12 8c1.5 2 2 3 2 4a2 2 0 1 1-4 0c0-1 .5-2 2-4z" fill="#5aa7ff"/></svg>';
 
+  /* Wobble vertices with a smooth function of position rather than random
+     per-vertex offsets: coincident vertices (cylinder cap/side seams, the
+     wrap seam, non-indexed icosahedron corners) get identical offsets, so
+     the mesh stays watertight — random jitter tore holes you could see
+     straight through the logs */
   function jitterGeometry(geo, amount) {
     var pos = geo.attributes.position;
+    var p1 = rnd(0, 6.283), p2 = rnd(0, 6.283), p3 = rnd(0, 6.283);
+    function w(x, y, z, f, p) {
+      return Math.sin(x * f + p) * 0.5 + Math.sin(y * f * 1.63 + p * 1.7) * 0.3 +
+        Math.sin((x + z) * f * 0.71 + p * 2.3) * 0.45;
+    }
     for (var i = 0; i < pos.count; i++) {
+      var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
       pos.setXYZ(i,
-        pos.getX(i) + (Math.random() - 0.5) * amount,
-        pos.getY(i) + (Math.random() - 0.5) * amount * 0.6,
-        pos.getZ(i) + (Math.random() - 0.5) * amount);
+        x + w(x, y, z, 9.3, p1) * amount,
+        y + w(x, y, z, 7.7, p2) * amount * 0.6,
+        z + w(x, y, z, 8.4, p3) * amount);
     }
     pos.needsUpdate = true;
     geo.computeVertexNormals();
     return geo;
   }
 
+  /* Charring: every wood material carries an ember-crack emissive map —
+     black crust stays dark while the crack network glows red as char
+     climbs. applyChar drives emissiveIntensity; at char 0 it stays 0, so
+     unlit wood never gets the old yellow wash. */
+  function emberMat(opts) {
+    opts.emissive = 0xff4a10;
+    opts.emissiveMap = TEX.emberVeins();
+    opts.emissiveIntensity = 0;
+    return new THREE.MeshStandardMaterial(opts);
+  }
+
   function barkMaterial() {
-    return new THREE.MeshStandardMaterial({
+    return emberMat({
       map: TEX.bark(),
       normalMap: TEX.barkNormal(),
       normalScale: new THREE.Vector2(0.6, 0.6),
@@ -61,7 +83,7 @@
   }
 
   function endMaterial() {
-    return new THREE.MeshStandardMaterial({
+    return emberMat({
       map: TEX.barkEnd(),
       color: 0xa8876a,
       roughness: 0.85,
@@ -285,7 +307,8 @@
 
   function buildCharcoal() {
     var g = new THREE.Group();
-    var mat = new THREE.MeshStandardMaterial({
+    /* charcoal is pre-charred wood: the ember veins glow from the start */
+    var mat = emberMat({
       color: 0x171411, roughness: 0.55, metalness: 0.15
     });
     for (var i = 0; i < 3; i++) {

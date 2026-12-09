@@ -208,7 +208,7 @@
   var emberAcc = 0;
   var deadTimer = 0;
 
-  var CHAR_COLOR = new THREE.Color(0x140d08);
+  var CHAR_COLOR = new THREE.Color(0x100a07);
   var COOL_COLOR = new THREE.Color(0x35322d);
 
   function flameHeight() { return (0.7 + intensity * 1.05) * (SETTINGS.flameScale || 1); }
@@ -270,6 +270,15 @@
       r.pos = new THREE.Vector3(r.x, b.restY, r.z);
       r.quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, r.yaw, 0));
     }
+    /* seat on the ground with the mesh's true bounds: whatever the tilt,
+       radius or vertex wobble, drop the lowest point to a hair below y=0
+       so the log can never float above the coal bed */
+    item.group.position.copy(r.pos);
+    item.group.quaternion.copy(r.quat);
+    item.group.updateMatrixWorld(true);
+    var box = new THREE.Box3().setFromObject(item.group);
+    r.pos.y -= box.min.y + 0.012;
+    item.group.position.copy(r.pos);
   }
 
   function addItem(type, opts) {
@@ -476,19 +485,27 @@
     var char = item.char;
     if (item.built) {
       var mats = item.built.mats;
-      /* slow double-sine smoulder breath — a 6 Hz strobe read as flashing */
-      var pulse = 0.62 + 0.38 * Math.sin(simTime * 2.6 + item.rest.yaw * 7) *
-        Math.sin(simTime * 0.83 + 1.7);
-      var glow = Math.pow(clamp(char * 1.4, 0, 1), 1.3) *
-        (1 - clamp((char - 0.72) / 0.28, 0, 1)) * pulse * (def.emberGlow || 1);
+      /* ember flicker: three incommensurate sines summed and normalised —
+         a slow irregular breathe, not the old regular sine pulse that read
+         as a lamp being switched on and off */
+      var ph = item.rest.yaw * 7;
+      var fl = 0.74 + 0.26 * (
+        Math.sin(simTime * 1.9 + ph) * 0.5 +
+        Math.sin(simTime * 3.13 + ph * 1.7) * 0.3 +
+        Math.sin(simTime * 0.73 + ph * 2.6) * 0.45) / 1.25;
+      /* embers wake as the char sets in, burn hottest through the middle
+         of the burn and crust over only at the very end */
+      var glow = Math.pow(clamp(char * 1.8, 0, 1), 1.2) *
+        (1 - clamp((char - 0.85) / 0.15, 0, 1)) * fl * (def.emberGlow || 1);
       for (var i = 0; i < mats.length; i++) {
         var m = mats[i];
         if (m.userData.baseColor) {
-          m.color.lerpColors(m.userData.baseColor, CHAR_COLOR, clamp(char * 1.2, 0, 1));
+          m.color.lerpColors(m.userData.baseColor, CHAR_COLOR,
+            clamp(char * 1.15, 0, 1));
         }
-        if (m.emissive) {
-          m.emissive.setRGB(glow * 1.0, glow * 0.30, glow * 0.05);
-        }
+        /* the glow lives in the ember-crack map, not as a flat wash: only
+           materials carrying the map light up, and only in their cracks */
+        if (m.emissiveMap) m.emissiveIntensity = glow;
       }
       if (def.melt) {
         /* plastic sags and shrivels */
@@ -867,7 +884,11 @@
       var c = coals[i];
       c.life -= dt;
       var heat = clamp(c.life / c.max, 0, 1);
-      var pulse = 0.6 + 0.4 * Math.sin(simTime * 2.6 + c.seed * 9);
+      /* irregular coal breathe (sum of sines), not a regular pulse */
+      var pulse = 0.62 + 0.38 * (
+        Math.sin(simTime * 2.1 + c.seed * 9) * 0.5 +
+        Math.sin(simTime * 3.7 + c.seed * 5) * 0.3 +
+        Math.sin(simTime * 0.9 + c.seed * 13) * 0.45) / 1.25;
       c.mesh.material.emissiveIntensity = heat * pulse * 1.0;
       if (heat < 0.4) {
         /* cooling towards gray ash */

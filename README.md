@@ -148,7 +148,8 @@ and liquids barely any, powder a storm), and the flames, sparks, smoke,
 heat and light scale with the amount burning. Flame sprites are eroded by
 scrolling fbm noise and sparks carry voronoi grain (techniques adapted from
 BlendSwap's CC0 asset ["procedural flame and sparks"](https://blendswap.com/blend/28835)
-by skuax). Solids char, glow as embers, shrink and collapse into coals that
+by skuax). Solids char to a black crust whose fissures glow red-orange
+through an ember-crack emissive map, then shrink and collapse into coals that
 cool to ash. The world around the fire is procedural too: uneven terrain from
 multi-octave fBm value noise with Worley/cellular pebble patterns in the ground
 texture and normal map, a dark night-sky dome with clustered twinkling stars, a
@@ -207,9 +208,12 @@ ring of stones around the pit; the fire is the only strong light source.
   ignites past a threshold and is consumed, and flames, sparks and smoke are
   emitted from the burning front weighted by per-cell flux — so the fire hugs
   the teepee stack with an irregular, chaotic silhouette instead of a uniform
-  column. Idle gusts and a second turbulence octave sway and lick the column.
+  column, with per-cell spark weights so each fuel spits its own amount of
+  sparks from the burning front.
 - Stack and lighting: wood rests leaning in a teepee stack toward a shared
-  apex, each log sunk so its lower end just kisses the coal bed; a red
+  apex, each piece seated by its true world-space bounding box so the
+  lowest vertex sinks a hair below the ground at any tilt — no floating
+  logs; a red
   ember light glows under the stack through the gaps, and an additive
   radial decal pools warm light bleed on the surrounding ground.
 - Fuels (dock buttons + keys 1-0 and E): kindling, split log, oak beam, plastic
@@ -218,8 +222,9 @@ ring of stones around the pit; the fire is the only strong light source.
   plastic 3-6 s, charcoal 4-8 s, wood 6-18 s by size) and a burn time stretched
   by the burn-time slider (default 2x, from near-instant to effectively
   endless); items are
-  tossed onto the pile in an arc, then char (color to black with a pulsing ember
-  emissive), shrink, shed ash flakes and collapse into glowing coals that cool to
+  tossed onto the pile in an arc, then char — albedo to a near-black crust
+  while an ember-crack emissive map lights the fissures with a slow irregular
+  flicker — shrink, shed ash flakes and collapse into glowing coals that cool to
   grey ash (charcoal leaves long-lived coals; paper and gunpowder leave none).
 - Proportional fire: the total burn power of all burning items plus transient
   surges (gasoline whoosh, spirit flare, powder bang) drives a smoothed intensity

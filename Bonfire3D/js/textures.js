@@ -16,6 +16,13 @@
   function rnd(a, b) { return a + Math.random() * (b - a); }
   function pick(arr) { return arr[(Math.random() * arr.length) | 0]; }
 
+  function strokePath(g, pts) {
+    g.beginPath();
+    g.moveTo(pts[0][0], pts[0][1]);
+    for (var i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+    g.stroke();
+  }
+
   function toTex(canvas, repeat) {
     var t = new THREE.CanvasTexture(canvas);
     if (repeat) {
@@ -478,6 +485,55 @@
           [0.6, 'rgba(255,255,255,0.4)'],
           [1, 'rgba(255,255,255,0)']
         ]));
+      });
+    },
+
+    /* Ember-crack emissive map for charring wood: a black crust crossed by
+       a network of glowing veins. Multiplied by the material's emissive
+       colour in applyChar, so only the cracks glow red as the fuel chars —
+       the crust itself stays dark instead of washing yellow. */
+    emberVeins: function () {
+      return cached('emberVeins', function () {
+        var c = makeCanvas(256), g = c.getContext('2d');
+        g.fillStyle = '#000000';
+        g.fillRect(0, 0, 256, 256);
+        g.lineCap = 'round';
+        g.lineJoin = 'round';
+        var v, s, x, y, a, pts;
+        for (v = 0; v < 30; v++) {
+          x = rnd(0, 256); y = rnd(0, 256); a = rnd(0, 6.283);
+          pts = [[x, y]];
+          var steps = 6 + ((Math.random() * 9) | 0);
+          for (s = 0; s < steps; s++) {
+            a += rnd(-0.9, 0.9);
+            x += Math.cos(a) * rnd(8, 22);
+            y += Math.sin(a) * rnd(8, 22);
+            pts.push([x, y]);
+          }
+          /* wide dim halo, then a bright thin core */
+          g.shadowColor = 'rgba(255,110,20,0.9)';
+          g.shadowBlur = 7;
+          g.strokeStyle = 'rgba(255,120,35,0.5)';
+          g.lineWidth = rnd(2.2, 3.6);
+          strokePath(g, pts);
+          g.shadowBlur = 0;
+          g.strokeStyle = 'rgba(255,205,120,0.95)';
+          g.lineWidth = rnd(0.8, 1.6);
+          strokePath(g, pts);
+        }
+        /* hot blobs where veins cross */
+        var b, bx, by, br, grad;
+        for (b = 0; b < 14; b++) {
+          bx = rnd(0, 256); by = rnd(0, 256); br = rnd(3, 9);
+          grad = g.createRadialGradient(bx, by, 0, bx, by, br);
+          grad.addColorStop(0, 'rgba(255,190,110,0.9)');
+          grad.addColorStop(1, 'rgba(255,120,30,0)');
+          g.fillStyle = grad;
+          g.beginPath();
+          g.arc(bx, by, br, 0, 6.283);
+          g.fill();
+        }
+        return toTex(c, true);
       });
     },
 
