@@ -142,39 +142,6 @@
     return { group: g, radius: r * 1.5, length: len, restY: r, mats: collectMats(g) };
   }
 
-  function buildPlastic() {
-    /* outer group is free for the game to rotate; the bottle itself lies
-       on its side inside an inner group */
-    var g = new THREE.Group();
-    var inner = new THREE.Group();
-    /* bottle via lathe profile */
-    var pts = [];
-    var profile = [
-      [0.004, 0], [0.085, 0], [0.095, 0.02], [0.095, 0.20],
-      [0.062, 0.27], [0.034, 0.30], [0.032, 0.345], [0.042, 0.36], [0.004, 0.372]
-    ];
-    for (var i = 0; i < profile.length; i++) {
-      pts.push(new THREE.Vector2(profile[i][0], profile[i][1]));
-    }
-    var body = new THREE.Mesh(
-      new THREE.LatheGeometry(pts, 14),
-      new THREE.MeshStandardMaterial({
-        color: 0xbfd8e6, roughness: 0.18, metalness: 0.05,
-        transparent: true, opacity: 0.55, side: THREE.DoubleSide
-      }));
-    inner.add(body);
-    var cap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.036, 0.036, 0.03, 10),
-      new THREE.MeshStandardMaterial({ color: 0xd23b2f, roughness: 0.5 }));
-    cap.position.y = 0.372;
-    inner.add(cap);
-    inner.rotation.z = Math.PI / 2 + rnd(-0.4, 0.4);
-    inner.rotation.y = rnd(0, 6.283);
-    inner.position.y = 0.095;
-    g.add(inner);
-    return { group: g, radius: 0.12, length: 0.37, restY: 0.095, mats: collectMats(g), melt: true };
-  }
-
   function buildCrackers() {
     var g = new THREE.Group();
     var redMat = new THREE.MeshStandardMaterial({ color: 0xc92a1c, roughness: 0.45 });
@@ -223,7 +190,6 @@
     kindling: buildKindling,
     log: buildLog,
     beam: buildBeam,
-    plastic: buildPlastic,
     firecracker: buildCrackers,
     powder: buildPowder,
     paper: buildPaper,
@@ -347,36 +313,29 @@
       flameMul: 1.7, smokeMul: 1.0, sparkMul: 1.2,
       tip: 'slow to catch, a roaring blaze once lit'
     },
-    plastic: {
-      label: 'Plastic', icon: '\u{1F9F4}', key: '4',
-      ignite: [3, 6], burnTime: 11, fuel: 0.8, mass: 0.2,
-      evap: [1.1, 0.3, 0.3, 0.55],
-      flameMul: 0.85, smokeMul: 2.4, sparkMul: 0.04,
-      melt: true, tip: 'melts and burns hot — thick black smoke'
-    },
     gasoline: {
-      label: 'Gasoline', icon: '\u{26FD}', key: '5',
+      label: 'Gasoline', icon: '\u{26FD}', key: '4',
       liquid: true, ignite: [0.15, 0.4], burnTime: 4.5, fuel: 1.6, mass: 0,
       evap: [3.0, 1.5, 0.9, 1.8],
       flameMul: 2.3, smokeMul: 0.35, sparkMul: 0.15,
       surge: 1.7, surgeDecay: 2.0, tip: 'instant WHOOSH — brief, furious flare'
     },
     oil: {
-      label: 'Oil', icon: '\u{1F6E2}', key: '6',
+      label: 'Oil', icon: '\u{1F6E2}', key: '5',
       liquid: true, ignite: [1.6, 3.0], burnTime: 13, fuel: 2.6, mass: 0,
       evap: [0.9, 0.7, 0.6, 0.8],
       flameMul: 1.25, smokeMul: 2.9, sparkMul: 0.05,
       surge: 0.7, surgeDecay: 5.0, tip: 'smoulders first, then a dirty steady burn'
     },
     firecracker: {
-      label: 'Firecrackers', icon: '\u{1F9E8}', key: '7',
+      label: 'Firecrackers', icon: '\u{1F9E8}', key: '6',
       fuse: [1.3, 2.3], fuel: 0, mass: 0.05,
       evap: [0.2, 0.25, 0.2, 0.4],
       flameMul: 0, smokeMul: 0.3, sparkMul: 0,
       tip: 'fuse hisses… BANG!'
     },
     powder: {
-      label: 'Gunpowder', icon: SVG_POWDER, key: '8',
+      label: 'Gunpowder', icon: SVG_POWDER, key: '7',
       /* ignite ≈ 0: powder goes off the instant anything reaches it, and
          the whole pile ignites on the same frame */
       ignite: [0, 0.02], burnTime: 1.3, fuel: 0.5, mass: 0.1,
@@ -386,14 +345,14 @@
       tip: 'ignites instantly — chain-detonates nearby powder'
     },
     paper: {
-      label: 'Paper', icon: SVG_PAPER, key: '9',
+      label: 'Paper', icon: SVG_PAPER, key: '8',
       ignite: [1, 2.5], burnTime: 7, fuel: 0.5, mass: 0.15, ca: true,
       evap: [0.8, 0.25, 0.3, 0.5],
       flameMul: 1.15, smokeMul: 0.5, sparkMul: 0.1,
       noCoal: true, tip: 'flares bright and burns away to nothing'
     },
     charcoal: {
-      label: 'Charcoal', icon: SVG_CHARCOAL, key: '0',
+      label: 'Charcoal', icon: SVG_CHARCOAL, key: '9',
       ignite: [4, 8], burnTime: 45, fuel: 3.0, mass: 1.2, ca: true,
       evap: [0.15, 0.1, 0.25, 0.15],
       flameMul: 0.35, smokeMul: 0.25, sparkMul: 1.7,
@@ -401,7 +360,7 @@
       tip: 'hard to light, glows for ages with little flame'
     },
     spirit: {
-      label: 'Spirit', icon: SVG_SPIRIT, key: 'E',
+      label: 'Spirit', icon: SVG_SPIRIT, key: '0',
       liquid: true, ignite: [0.5, 1.2], burnTime: 7, fuel: 1.2, mass: 0,
       evap: [1.2, 1.1, 0.6, 1.3],
       flameMul: 1.5, smokeMul: 0.15, sparkMul: 0.04,
@@ -410,7 +369,7 @@
     }
   };
 
-  var ORDER = ['kindling', 'log', 'beam', 'plastic', 'gasoline', 'oil',
+  var ORDER = ['kindling', 'log', 'beam', 'gasoline', 'oil',
     'firecracker', 'powder', 'paper', 'charcoal', 'spirit'];
 
   window.ITEMS = {

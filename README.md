@@ -139,12 +139,12 @@ requestAnimationFrame loop on a dark slate page with a clean toolbar.
 A web-based, realistic realtime 3D bonfire simulation — plain HTML, CSS and
 JavaScript (Three.js r128), no build step, no external assets: every texture,
 mesh and sound is generated procedurally at runtime. Orbit the fire at night and
-throw on fuel: kindling, split logs, oak beams, plastic, gasoline, oil,
+throw on fuel: kindling, split logs, oak beams, gasoline, oil,
 firecrackers, gunpowder, paper, charcoal and spirit. Each material catches on
 its own schedule — gasoline whoishes instantly, gunpowder detonates the
 instant anything reaches it and chain-detonates, wood takes seconds to
-minutes — spark output is per type (wood and charcoal throw a few, plastics
-and liquids barely any, powder a storm), and the flames, sparks, smoke,
+minutes — spark output is per type (wood and charcoal throw a few, liquids
+barely any, powder a storm), and the flames, sparks, smoke,
 heat and light scale with the amount burning. Flame sprites are eroded by
 scrolling fbm noise and sparks carry voronoi grain (techniques adapted from
 BlendSwap's CC0 asset ["procedural flame and sparks"](https://blendswap.com/blend/28835)
@@ -168,7 +168,9 @@ power, sparks, wind, glow, SSAO
 strength and the AO toggle live;
 every fuel also evaporates — fluctuating vapour rises off it and ignites in
 mid-air where a flame reaches it — and scene presets stage a gasoline pile,
-a graded big bonfire or a gunpowder mound, lit by a zippo. Audio is fully
+a bonfire in four sizes (S/M/L/XL) or a gunpowder mound, lit by the Light;
+a Clear button wipes the pit and an autolight switch makes newly added fuel
+catch on sight. Audio is fully
 synthesized and the fire relights itself if it burns out.
 
 **Reproduction prompt**
@@ -228,10 +230,10 @@ ring of stones around the pit; the fire is the only strong light source.
   chars through, so nothing hovers unsupported; a red
   ember light glows under the stack through the gaps, and an additive
   radial decal pools warm light bleed on the surrounding ground.
-- Fuels (dock buttons + keys 1-0 and E): kindling, split log, oak beam, plastic
-  bottle, gasoline, oil, firecrackers, gunpowder, paper, charcoal and spirit.
+- Fuels (fuel panel + keys 1-0): kindling, split log, oak beam, gasoline, oil,
+  firecrackers, gunpowder, paper, charcoal and spirit.
   Each has an ignition delay (gasoline and gunpowder ~instant, oil 2-3 s,
-  plastic 3-6 s, charcoal 4-8 s, wood 6-18 s by size) and a burn time stretched
+  charcoal 4-8 s, wood 6-18 s by size) and a burn time stretched
   by the burn-time slider (default 2x, from near-instant to effectively
   endless); items are
   tossed onto the pile in an arc, then char — albedo to a near-black crust
@@ -244,33 +246,37 @@ ring of stones around the pit; the fire is the only strong light source.
   point lights and the glow.
 - Special behaviours: gasoline pours from a jerrycan and erupts in an instant
   whoosh; spirit burns with a pale blue flame and almost no smoke; oil forms a
-  puddle that smoulders before burning with thick black smoke; plastic melts and
-  shrivels while smoking; firecrackers hiss a sparking fuse, then explode with a
+  puddle that smoulders before burning with thick black smoke; firecrackers
+  hiss a sparking fuse, then explode with a
   flash, a spark storm, smoke and a jolt to nearby items. Spark output is a
   per-fuel property: the CA front multiplies its per-cell spark probability
   by the sparkMul of whichever fuel last fed the cell (wood ~0.7-1.2,
-  charcoal 1.7, plastics/oil/spirit ~0, paper 0.1), so wood spits a few
-  sparks and melting plastics none. Gunpowder ignites instantaneously —
-  its ignition window is ~0, the zippo and chain reactions catch the whole
+  charcoal 1.7, oil/spirit ~0, paper 0.1), so wood spits a few
+  sparks and liquids none. Gunpowder ignites instantaneously —
+  its ignition window is ~0, the Light and chain reactions catch the whole
   pile on the same frame — hisses a sparkMul-driven storm of sparks with
   micro-flash pops, then detonates and instantly chain-detonates nearby
   powder.
 - Evaporation and vapour: every fuel definition carries an evaporation
   profile (rate, lift above the surface, spawn spread, rise speed) — cold
-  wood gives off a little vapour low and slow, plastic faster even when
-  cold, oil higher, gasoline far and fast as a light gas, gunpowder potent
+  wood gives off a little vapour low and slow,
+  oil higher, gasoline far and fast as a light gas, gunpowder potent
   but standing still. A per-item three-sine fluctuator (amplitude and
   period from the fuel-fluctuation / variation-time sliders, hotter fire
   and charring evaporating more) modulates both the vapour rate and the
   flame rate, so flame tongues vary in height locally. Vapour is a faint
   additive particle pool; any flame reaching it ignites it in place.
-- Scene presets and zippo (dock): Gasoline pile — unlit puddles evaporating
-  until you hit the Zippo; Big bonfire — kindling small in the middle, logs
-  mid-ring, beams at the edges, catching kindling-first and growing;
-  Gunpowder — a ten-powder mound that detonates the instant it lands.
-  The Zippo (button or key Z) flicks a flame at the pit that ignites
+- Scene presets (presets panel): Gasoline — unlit puddles evaporating
+  until you hit Light; bonfires in four sizes, S through XL, graded stacks
+  (kindling small in the middle, logs mid-ring, beams at the edges) that
+  catch kindling-first and grow; Powder — a ten-powder mound that detonates
+  the instant it lands. Clear wipes every item, coal and particle, and the
+  autolight switch makes newly added fuel catch on sight.
+  The Light (button or key Z) flicks a flame at the pit that ignites
   hanging vapour, catches powder on the same frame and pulls nearby fuses
-  forward while keeping their natural stagger.
+  forward while keeping their natural stagger. The bottom UI is two compact
+  collapsible panels (fuel / presets); the top-right fire stats start
+  minimised to a heat chip and expand on click.
 - Ground feedback: a growing scorch decal and ash pile under the fire, a coal
   bed of pulsing emissive coals; heat shimmer omitted.
 - Environment: a 76 m subdivided ground plane displaced by layered fBm value
@@ -323,8 +329,10 @@ ring of stones around the pit; the fire is the only strong light source.
   slider (0-300%) plus auto-rotate-camera and ambient-occlusion (SSAO)
   toggles.
 - UI: dark overlay with a title, live fire stats (heat bar, flame height, fuel
-  load, coal count, fps), a fuel dock with SVG/emoji icons and key hints, toast
-  messages, and sound + settings + reset buttons; if the fire dies out
+  load, coal count, fps) minimised by default to a heat chip, two compact
+  collapsible bottom panels — fuel (SVG/emoji icons + key hints) and presets
+  (gasoline, bonfire S/M/L/XL, powder, Light, Clear, autolight switch) — plus
+  toast messages and sound + settings + reset buttons; if the fire dies out
   completely, a fresh pile relights itself.
 ```
 

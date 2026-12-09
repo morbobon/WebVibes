@@ -100,6 +100,7 @@
     pLife: 1, smokeLife: 1,           /* particle lifespan multipliers */
     evapFluct: 0.5, evapPeriod: 2.5,  /* fuel-fluctuation amplitude + period */
     wind: 0, glow: 1, autoRotate: true, ao: true, aoStrength: 1.6,
+    autoLight: false,  /* newly added fuel catches on sight */
     flameScale: 1,   /* 0.25..10 — stretches the flame column */
     burnScale: 2,    /* 0.02..1000 — multiplies every fuel's burn time */
     temp: 1,         /* 0..2 — flame colour temperature / transition timing */
@@ -344,8 +345,11 @@
       }
     }
 
+    /* autolight: freshly added fuel catches on sight instead of waiting
+       out its natural ignition window; explicit unlit (presets) wins */
     item.igniteAt = opts.unlit ? Infinity :
-      simTime + rnd(def.ignite ? def.ignite[0] : 0, def.ignite ? def.ignite[1] : 0);
+      (SETTINGS.autoLight ? simTime :
+        simTime + rnd(def.ignite ? def.ignite[0] : 0, def.ignite ? def.ignite[1] : 0));
     if (def.fuse) {
       item.fuseT = rnd(def.fuse[0], def.fuse[1]);
       item.fuseLeft = item.fuseT;
@@ -428,7 +432,7 @@
     return lit;
   }
 
-  /* the zippo: a small flame at the pit that ignites vapour in the air and
+  /* the Light: a small flame at the pit that ignites vapour in the air and
      pulls every fuse nearby forward, keeping the natural stagger so a big
      stack still catches kindling-first and grows */
   function zippo() {
@@ -454,24 +458,31 @@
           simTime + (it.def.ignite ? it.def.ignite[0] * 0.25 : 0.1) + rnd(0, 0.2));
       }
     }
-    toast(lit > 0 ? 'Zippo! ' + lit + ' vapour cloud ignites.' :
-      n > 0 ? 'Zippo! The pile catches.' : 'Zippo flick — nothing close to light.');
+    toast(lit > 0 ? 'Light! ' + lit + ' vapour cloud ignites.' :
+      n > 0 ? 'Light! The pile catches.' : 'A flick — nothing close enough to light.');
   }
 
-  /* scene presets: gasoline pool evaporating unlit, a graded big bonfire,
+  /* scene presets: gasoline pool evaporating unlit, bonfires in four sizes
      and a gunpowder mound that detonates the instant it lands */
-  function applyPreset(name) {
+  var BONFIRES = {
+    S:  { kindling: 1, log: 2, beam: 0, coal: 2, msg: 'Small bonfire stacked.' },
+    M:  { kindling: 2, log: 3, beam: 1, coal: 3, msg: 'Medium bonfire stacked.' },
+    L:  { kindling: 3, log: 4, beam: 3, coal: 4, msg: 'Large bonfire stacked — Light fires it kindling-first.' },
+    XL: { kindling: 4, log: 6, beam: 5, coal: 6, msg: 'Extra-large bonfire stacked — a proper campfire.' }
+  };
+  function applyPreset(name, tier) {
     resetFire(true);
     var i;
     if (name === 'gasoline') {
       for (i = 0; i < 4; i++) addItem('gasoline', { instant: true, unlit: true, silent: true });
-      toast('Gasoline pooled, vapour rising — hit the Zippo.');
+      toast('Gasoline pooled, vapour rising — hit Light.');
     } else if (name === 'bonfire') {
-      for (i = 0; i < 3; i++) addItem('kindling', { instant: true, unlit: true, silent: true });
-      for (i = 0; i < 4; i++) addItem('log', { instant: true, unlit: true, silent: true });
-      for (i = 0; i < 3; i++) addItem('beam', { instant: true, unlit: true, silent: true });
-      for (i = 0; i < 4; i++) makeCoal(rnd(-0.4, 0.4), rnd(-0.4, 0.4), rnd(20, 40));
-      toast('Big bonfire stacked — the Zippo lights it kindling-first.');
+      var b = BONFIRES[tier] || BONFIRES.L;
+      for (i = 0; i < b.kindling; i++) addItem('kindling', { instant: true, unlit: true, silent: true });
+      for (i = 0; i < b.log; i++) addItem('log', { instant: true, unlit: true, silent: true });
+      for (i = 0; i < b.beam; i++) addItem('beam', { instant: true, unlit: true, silent: true });
+      for (i = 0; i < b.coal; i++) makeCoal(rnd(-0.4, 0.4), rnd(-0.4, 0.4), rnd(20, 40));
+      toast(b.msg);
     } else if (name === 'powder') {
       /* no unlit flag, no fuse delay: powder's ignite window is ~0, so
          the whole mound catches on the first frame after it lands */
@@ -508,22 +519,14 @@
            materials carrying the map light up, and only in their cracks */
         if (m.emissiveMap) m.emissiveIntensity = glow;
       }
-      if (def.melt) {
-        /* plastic sags and shrivels */
-        var sy = Math.max(0.14, 1 - 0.8 * char);
-        item.group.scale.set(1 + 0.3 * char, sy, 1 + 0.3 * char);
-        item.group.position.y = item.built.restY * (0.35 + 0.65 * sy);
-        item.group.rotation.z = item.rest.tilt + Math.sin(simTime * 12 + item.rest.yaw * 9) * 0.06 * char;
-      } else {
-        var s = 1 - 0.5 * char;
-        item.group.scale.setScalar(s);
-        /* keep the seat while shrinking: scaling about the group origin
-           lifts the lowest point by centre·(1−s) unless the centre drop
-           scales with it — that used to leave charred logs hovering */
-        if (!item.fall) {
-          var drop = (item.rest.pos ? item.rest.pos.y : item.built.restY) + 0.012;
-          item.group.position.y = drop * s - 0.012;
-        }
+      var s = 1 - 0.5 * char;
+      item.group.scale.setScalar(s);
+      /* keep the seat while shrinking: scaling about the group origin
+         lifts the lowest point by centre·(1−s) unless the centre drop
+         scales with it — that used to leave charred logs hovering */
+      if (!item.fall) {
+        var drop = (item.rest.pos ? item.rest.pos.y : item.built.restY) + 0.012;
+        item.group.position.y = drop * s - 0.012;
       }
     }
   }
@@ -645,7 +648,7 @@
       }
 
       /* fuel evaporation: every fuel gives off vapour above its surface —
-         cold wood just a little and low, plastic faster, oil higher,
+         cold wood just a little and low, oil higher,
          gasoline far and fast, gunpowder potent but standing still. The
          rate fluctuates over time (fuel-fluctuation / variation-time
          sliders) and climbs with heat and charring; the fluctuation also
@@ -1137,7 +1140,8 @@
 
   /* ------------------------------------------------------------------ UI */
 
-  var dock = document.getElementById('dock');
+  /* fuel panel */
+  var dockFuel = document.getElementById('body-fuel');
   ORDER.forEach(function (type) {
     var def = DEFS[type];
     var b = document.createElement('button');
@@ -1150,24 +1154,56 @@
       audio.init();
       addItem(type);
     });
-    dock.appendChild(b);
+    dockFuel.appendChild(b);
   });
 
-  /* scene presets + the zippo */
+  /* presets panel: scene presets in four bonfire sizes, the Light, Clear
+     and the autolight switch */
+  var dockPreset = document.getElementById('body-presets');
   var PRESETS = [
-    { icon: '⛽', lbl: 'Gasoline pile', tip: 'presets: gasoline pooled and evaporating, unlit', run: function () { applyPreset('gasoline'); } },
-    { icon: '🔥', lbl: 'Big bonfire', tip: 'presets: a graded wood stack, small in the middle', run: function () { applyPreset('bonfire'); } },
-    { icon: '💥', lbl: 'Gunpowder', tip: 'presets: a powder mound that detonates almost instantly', run: function () { applyPreset('powder'); } },
-    { icon: '🎇', lbl: 'Zippo', tip: 'Zippo — ignite vapour and nearby fuses (Z)', run: function () { audio.init(); zippo(); } }
+    { icon: '⛽', lbl: 'Gasoline', tip: 'preset: gasoline pooled and evaporating, unlit', run: function () { applyPreset('gasoline'); } },
+    { icon: '🔥', lbl: 'Fire S', tip: 'preset: a small bonfire stack', run: function () { applyPreset('bonfire', 'S'); } },
+    { icon: '🔥', lbl: 'Fire M', tip: 'preset: a medium bonfire stack', run: function () { applyPreset('bonfire', 'M'); } },
+    { icon: '🔥', lbl: 'Fire L', tip: 'preset: a large bonfire stack', run: function () { applyPreset('bonfire', 'L'); } },
+    { icon: '🔥', lbl: 'Fire XL', tip: 'preset: an extra-large campfire', run: function () { applyPreset('bonfire', 'XL'); } },
+    { icon: '💥', lbl: 'Powder', tip: 'preset: a powder mound that detonates almost instantly', run: function () { applyPreset('powder'); } },
+    { icon: '🎇', lbl: 'Light', tip: 'Light — ignite vapour and nearby fuses (Z)', run: function () { audio.init(); zippo(); } },
+    { icon: '🧹', lbl: 'Clear', tip: 'clear every item, coal and particle', run: function () { audio.init(); resetFire(true); toast('Cleared.'); } }
   ];
   PRESETS.forEach(function (p) {
     var b = document.createElement('button');
-    b.className = 'dock-btn preset';
+    b.className = 'dock-btn';
     b.title = p.tip;
     b.innerHTML = '<span class="ico">' + p.icon + '</span>' +
       '<span class="lbl">' + p.lbl + '</span>';
     b.addEventListener('click', p.run);
-    dock.appendChild(b);
+    dockPreset.appendChild(b);
+  });
+
+  var autoWrap = document.createElement('label');
+  autoWrap.className = 'dock-check';
+  autoWrap.title = 'newly added fuel catches on sight';
+  autoWrap.innerHTML = '<input type="checkbox" id="c-autolight"> autolight';
+  dockPreset.appendChild(autoWrap);
+  document.getElementById('c-autolight').addEventListener('change', function () {
+    SETTINGS.autoLight = this.checked;
+    toast(this.checked ? 'Autolight on — new fuel catches on sight.' :
+      'Autolight off.');
+  });
+
+  /* collapsible panel headers */
+  Array.prototype.forEach.call(document.querySelectorAll('.dock-toggle'), function (t) {
+    t.addEventListener('click', function () {
+      var p = t.parentNode.parentNode;
+      p.classList.toggle('closed');
+      t.textContent = p.classList.contains('closed') ? '▸' : '▾';
+    });
+  });
+
+  /* the fire stats chip starts minimised; click its head to expand */
+  var statsEl = document.getElementById('stats');
+  document.getElementById('stats-head').addEventListener('click', function () {
+    statsEl.classList.toggle('min');
   });
 
   var btnSound = document.getElementById('btn-sound');
@@ -1325,6 +1361,7 @@
   var clock = new THREE.Clock();
   var uiAcc = 0, fpsAcc = 0, fpsCount = 0;
   var elHeat = document.getElementById('stat-heat');
+  var elHeatMini = document.getElementById('stat-mini');
   var elHeatFill = document.getElementById('heat-fill');
   var elFlame = document.getElementById('stat-flame');
   var elFuel = document.getElementById('stat-fuel');
@@ -1335,6 +1372,7 @@
     var pct = Math.round(clamp(intensity / 3, 0, 1) * 100);
     elHeatFill.style.width = Math.max(4, pct) + '%';
     elHeat.textContent = pct + '%';
+    elHeatMini.textContent = pct + '%';
     elFlame.textContent = flameHeight().toFixed(1) + ' m';
     var fuel = 0;
     for (var i = 0; i < items.length; i++) {
