@@ -434,20 +434,24 @@
       var pz = it.group ? it.group.position.z : 0;
       if (px * px + pz * pz > 20) continue;
       n++;
-      if (it.def.fuse) it.fuseLeft = Math.min(it.fuseLeft, rnd(0.08, 0.25));
-      else it.igniteAt = Math.min(it.igniteAt,
-        simTime + (it.def.ignite ? it.def.ignite[0] * 0.25 : 0.1) + rnd(0, 0.2));
+      if (it.def.powder) {
+        /* powder is instantaneous: the whole pile catches on this frame */
+        it.igniteAt = simTime;
+      } else if (it.def.fuse) {
+        it.fuseLeft = Math.min(it.fuseLeft, rnd(0.08, 0.25));
+      } else {
+        it.igniteAt = Math.min(it.igniteAt,
+          simTime + (it.def.ignite ? it.def.ignite[0] * 0.25 : 0.1) + rnd(0, 0.2));
+      }
     }
     toast(lit > 0 ? 'Zippo! ' + lit + ' vapour cloud ignites.' :
       n > 0 ? 'Zippo! The pile catches.' : 'Zippo flick — nothing close to light.');
   }
 
   /* scene presets: gasoline pool evaporating unlit, a graded big bonfire,
-     and a gunpowder mound that goes off almost instantly once lit */
-  var presetFuse = 0;
+     and a gunpowder mound that detonates the instant it lands */
   function applyPreset(name) {
     resetFire(true);
-    presetFuse = 0;
     var i;
     if (name === 'gasoline') {
       for (i = 0; i < 4; i++) addItem('gasoline', { instant: true, unlit: true, silent: true });
@@ -459,9 +463,10 @@
       for (i = 0; i < 4; i++) makeCoal(rnd(-0.4, 0.4), rnd(-0.4, 0.4), rnd(20, 40));
       toast('Big bonfire stacked — the Zippo lights it kindling-first.');
     } else if (name === 'powder') {
-      for (i = 0; i < 10; i++) addItem('powder', { instant: true, unlit: true, silent: true });
-      presetFuse = simTime + 1.1;
-      toast('A mound of gunpowder — live vapour, fuse hissing…');
+      /* no unlit flag, no fuse delay: powder's ignite window is ~0, so
+         the whole mound catches on the first frame after it lands */
+      for (i = 0; i < 10; i++) addItem('powder', { instant: true, silent: true });
+      toast('A mound of gunpowder — instantaneous detonation.');
     }
   }
 
@@ -550,7 +555,8 @@
       if (dx * dx + dz * dz < 5.8) {
         o.jolt = 1;
         if (o.def.powder) {
-          if (o.state === 'wait') o.igniteAt = Math.min(o.igniteAt, simTime + rnd(0.15, 0.45));
+          /* chain reaction is instantaneous too */
+          if (o.state === 'wait') o.igniteAt = simTime;
           else if (o.state === 'burn') o.fuel = Math.min(o.fuel, o.def.fuel * 0.35);
         }
       }
@@ -718,8 +724,10 @@
           }
 
           if (def.powder) {
-            /* fuse hiss: a crawl of fast sparks plus micro-flash pops */
-            item.sparkAcc += 55 * SETTINGS.count * SETTINGS.sparks * headroom(fx.spark) * dt;
+            /* fuse hiss: a crawl of fast sparks plus micro-flash pops —
+               the rate is the fuel's own sparkMul (powder: a storm) */
+            item.sparkAcc += 25 * (def.sparkMul || 1) * SETTINGS.count *
+              SETTINGS.sparks * headroom(fx.spark) * dt;
             while (item.sparkAcc >= 1) {
               item.sparkAcc -= 1;
               fx.sparkBurst(gx + rnd(-0.14, 0.14), gy + 0.05, gz + rnd(-0.14, 0.14),
@@ -1145,7 +1153,6 @@
     ashAmount = 0;
     scorchAmount = 0.5;
     intensity = 0.3;
-    presetFuse = 0;
     if (noSeed) return;
     seedInitial(true);
     toast('Fire reset — a fresh pile is glowing.');
@@ -1230,8 +1237,6 @@
     var dt = Math.min(clock.getDelta(), 0.05);
     simTime += dt;
 
-    /* the gunpowder preset lights itself a moment after the mound lands */
-    if (presetFuse && simTime >= presetFuse) { presetFuse = 0; zippo(); }
 
     /* if the whole pile burns out, quietly relight a fresh one */
     if (items.length === 0) {

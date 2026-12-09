@@ -141,8 +141,10 @@ JavaScript (Three.js r128), no build step, no external assets: every texture,
 mesh and sound is generated procedurally at runtime. Orbit the fire at night and
 throw on fuel: kindling, split logs, oak beams, plastic, gasoline, oil,
 firecrackers, gunpowder, paper, charcoal and spirit. Each material catches on
-its own schedule — gasoline whoishes instantly, gunpowder pops and
-chain-detonates, wood takes seconds to minutes — and the flames, sparks, smoke,
+its own schedule — gasoline whoishes instantly, gunpowder detonates the
+instant anything reaches it and chain-detonates, wood takes seconds to
+minutes — spark output is per type (wood and charcoal throw a few, plastics
+and liquids barely any, powder a storm), and the flames, sparks, smoke,
 heat and light scale with the amount burning. Flame sprites are eroded by
 scrolling fbm noise and sparks carry voronoi grain (techniques adapted from
 BlendSwap's CC0 asset ["procedural flame and sparks"](https://blendswap.com/blend/28835)
@@ -212,7 +214,7 @@ ring of stones around the pit; the fire is the only strong light source.
   radial decal pools warm light bleed on the surrounding ground.
 - Fuels (dock buttons + keys 1-0 and E): kindling, split log, oak beam, plastic
   bottle, gasoline, oil, firecrackers, gunpowder, paper, charcoal and spirit.
-  Each has an ignition delay (gasoline ~instant, gunpowder ~1 s, oil 2-3 s,
+  Each has an ignition delay (gasoline and gunpowder ~instant, oil 2-3 s,
   plastic 3-6 s, charcoal 4-8 s, wood 6-18 s by size) and a burn time stretched
   by the burn-time slider (default 2x, from near-instant to effectively
   endless); items are
@@ -227,9 +229,15 @@ ring of stones around the pit; the fire is the only strong light source.
   whoosh; spirit burns with a pale blue flame and almost no smoke; oil forms a
   puddle that smoulders before burning with thick black smoke; plastic melts and
   shrivels while smoking; firecrackers hiss a sparking fuse, then explode with a
-  flash, a spark storm, smoke and a jolt to nearby items; gunpowder hisses,
-  spits sparks and micro-flash pops, then detonates and chain-detonates nearby
-  powder (pulling their fuses forward).
+  flash, a spark storm, smoke and a jolt to nearby items. Spark output is a
+  per-fuel property: the CA front multiplies its per-cell spark probability
+  by the sparkMul of whichever fuel last fed the cell (wood ~0.7-1.2,
+  charcoal 1.7, plastics/oil/spirit ~0, paper 0.1), so wood spits a few
+  sparks and melting plastics none. Gunpowder ignites instantaneously —
+  its ignition window is ~0, the zippo and chain reactions catch the whole
+  pile on the same frame — hisses a sparkMul-driven storm of sparks with
+  micro-flash pops, then detonates and instantly chain-detonates nearby
+  powder.
 - Evaporation and vapour: every fuel definition carries an evaporation
   profile (rate, lift above the surface, spawn spread, rise speed) — cold
   wood gives off a little vapour low and slow, plastic faster even when
@@ -242,10 +250,10 @@ ring of stones around the pit; the fire is the only strong light source.
 - Scene presets and zippo (dock): Gasoline pile — unlit puddles evaporating
   until you hit the Zippo; Big bonfire — kindling small in the middle, logs
   mid-ring, beams at the edges, catching kindling-first and growing;
-  Gunpowder — a ten-powder mound that self-fuses and chain-detonates almost
-  instantly. The Zippo (button or key Z) flicks a flame at the pit that
-  ignites hanging vapour and pulls nearby fuses forward while keeping their
-  natural stagger.
+  Gunpowder — a ten-powder mound that detonates the instant it lands.
+  The Zippo (button or key Z) flicks a flame at the pit that ignites
+  hanging vapour, catches powder on the same frame and pulls nearby fuses
+  forward while keeping their natural stagger.
 - Ground feedback: a growing scorch decal and ash pile under the fire, a coal
   bed of pulsing emissive coals; heat shimmer omitted.
 - Environment: a 76 m subdivided ground plane displaced by layered fBm value

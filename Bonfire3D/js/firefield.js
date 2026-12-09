@@ -36,13 +36,18 @@
     this.temp = new Float32Array(N);
     this.temp2 = new Float32Array(N);
     this.burn = new Float32Array(N);
+    /* per-cell spark weight: the sparkMul of whichever item last fed the
+       cell, so wood sparks some and the front honours each fuel's type */
+    this.sparkW = new Float32Array(N);
+    this.sparkW.fill(1);
     this.acc = 0;
     this.burnTotal = 0;
   };
 
   /* add fuel along a world-space segment (an item's long axis) */
-  window.FireField.prototype.depositSegment = function (p0, p1, amount) {
+  window.FireField.prototype.depositSegment = function (p0, p1, amount, w) {
     var per = amount / 8;
+    if (w === undefined) w = 1;
     for (var s = 0; s < 8; s++) {
       var t = (s + 0.5) / 8;
       var wx = p0.x + (p1.x - p0.x) * t;
@@ -57,6 +62,7 @@
       var idx = (iy * NZ + iz) * NX + ix;
       if (this.fuel[idx] < 1.6) this.fuel[idx] += per;
       if (this.temp[idx] < 0.5) this.temp[idx] = 0.5;
+      this.sparkW[idx] = w;
     }
   };
 
@@ -69,7 +75,7 @@
     g.localToWorld(_p0);
     _p1.set(b.length / 2, b.radius * 0.7, 0);
     g.localToWorld(_p1);
-    this.depositSegment(_p0, _p1, rate * FEED);
+    this.depositSegment(_p0, _p1, rate * FEED, item.def.sparkMul || 1);
   };
 
   window.FireField.prototype.clear = function () {
@@ -77,6 +83,7 @@
     this.temp.fill(0);
     this.temp2.fill(0);
     this.burn.fill(0);
+    this.sparkW.fill(1);
     this.burnTotal = 0;
   };
 
@@ -167,7 +174,7 @@
               });
             }
           }
-          if (b > 0.05 && Math.random() < b * dt * sparkP) {
+          if (b > 0.05 && Math.random() < b * dt * sparkP * (this.sparkW[idx] || 1)) {
             fx.sparkBurst(
               OX + (x + 0.5) * SX, OY + (y + 0.5) * SY, OZ + (z + 0.5) * SZ,
               { count: 1, speed: 2.6, ttl: 1.2, radius: 0.06, up: 1.05, size: 0.032 });
