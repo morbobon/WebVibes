@@ -548,7 +548,8 @@
         /* smoke lingers: every puff lives ~3x longer than the raw ttl so
            the plume builds a tall, slowly dissipating column */
         (o.ttl || 4.0) * 3.0 * (0.7 + Math.random() * 0.7),
-        (o.size || 0.7) * (0.7 + Math.random() * 0.7) * (settings.pSize || 1),
+        /* smoke size is independent of the flame size slider */
+        (o.size || 0.7) * (0.7 + Math.random() * 0.7) * (settings.smokeSize || 1),
         Math.random(), o.dark || 0
       );
     };

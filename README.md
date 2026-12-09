@@ -156,9 +156,10 @@ branches, logs and boulders carry procedural detail maps — domain-warped fBm a
 vertically stretched Worley fissures for bark, weathered pebble-and-crack relief
 for rock — and screen-space ambient occlusion grounds every stone in its contact
 shadow without ever darkening the fire, while the fogged near-black backdrop
-hides the edge of the ground mesh. A settings panel tunes particle count and
-opacity, smoke tone and size, fuel-fluctuation amplitude and period, fire
-power, smoke, sparks, wind, glow, SSAO strength and the AO toggle live;
+hides the edge of the ground mesh. A settings panel tunes flame
+count/size/opacity and, independently, smoke amount/size/opacity/tone, plus
+fuel-fluctuation amplitude and period, fire power, sparks, wind, glow, SSAO
+strength and the AO toggle live;
 every fuel also evaporates — fluctuating vapour rises off it and ignites in
 mid-air where a flame reaches it — and scene presets stage a gasoline pile,
 a graded big bonfire or a gunpowder mound, lit by a zippo. Audio is fully
@@ -275,13 +276,15 @@ ring of stones around the pit; the fire is the only strong light source.
 - Audio: fully synthesized Web Audio (filtered-noise roar tracking intensity,
   random crackle/pop bursts, bangs, whooshes, pours, landing thuds) with a mute
   toggle, initialized on the first user gesture.
-- Settings panel (gear button): live sliders for particle count (1-1000x,
-  default 10x — the spawn-rate multiplier), particle opacity (20-100%,
+- Settings panel (gear button): live sliders for flame count (1-1000x,
+  default 10x — the spawn-rate multiplier), flame opacity (20-100%,
   default 70% — per-sprite alpha thinning so stacked additive colour never
-  clips to white), smoke tone (0-100%, default 35% — grey-to-white smoke
-  with a flame tint weighted by proximity to the burning column), fuel
-  fluctuation (0-100%) and variation time (0.5-10s — the per-item evaporation
-  wobble), particle size (50-200%), flame height (0.25-10x — stretches the
+  clips to white) and flame size (50-200%); smoke has fully independent
+  controls — smoke amount (0-200%, the smoke particle-count multiplier),
+  smoke size (50-200%) and smoke opacity (20-100%) — plus a smoke tone
+  (0-100%, default 35%: grey-to-white smoke with a flame tint weighted by
+  proximity to the burning column); fuel fluctuation (0-100%) and variation
+  time (0.5-10s — the per-item evaporation wobble); flame height (0.25-10x — stretches the
   column, widens its base and lifts the smoke origin), burn time (exponential
   0.02x near-instant to 1000x effectively endless, default ~2x), fire power
   (50-200%), flame temperature (0-200%: shifts the flame and spark palette

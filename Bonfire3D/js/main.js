@@ -96,6 +96,7 @@
   var SETTINGS = {
     count: 10, opacity: 0.7,   /* particle-count multiplier, sprite opacity */
     pSize: 1, power: 1, smoke: 1, sparks: 1,
+    smokeSize: 1, smokeOpacity: 0.8,  /* smoke size/opacity, independent of flame */
     evapFluct: 0.5, evapPeriod: 2.5,  /* fuel-fluctuation amplitude + period */
     wind: 0, glow: 1, autoRotate: true, ao: true, aoStrength: 1.6,
     flameScale: 1,   /* 0.25..10 — stretches the flame column */
@@ -962,21 +963,21 @@
     fireWide.distance = 9.5 * lReach;
     fireWide.intensity = (0.16 + 0.36 * intensity) * (0.85 + 0.15 * flick);
 
-    /* per-sprite energy budget: the opacity slider thins every particle so
-       stacked additive colour cannot clip into a white ball. It maps
-       inversely onto the thinning scale — 100% = no thinning, 20% = the
-       old 27x-density thinning, 70% reproduces the old default look.
-       cThin additionally thins with the particle count (sqrt curve, 1x at
-       the default 10) so raising count adds particles without brightening
-       the column into a white blob */
+    /* per-sprite energy budget: the flame-opacity slider thins flame and
+       spark sprites so stacked additive colour cannot clip into a white
+       ball. It maps inversely onto the thinning scale — 100% = no thinning,
+       20% = the old 27x-density thinning, 70% reproduces the old default
+       look. cThin additionally thins with the particle count (sqrt curve,
+       1x at the default 10) so raising count adds particles without
+       brightening the column into a white blob. Smoke has its own
+       opacity slider and is not thinned by either. */
     var dens = (1 - SETTINGS.opacity) * 33.3;
     var cThin = 1 / (0.55 + 0.45 * Math.sqrt((SETTINGS.count || 10) / 10));
     fx.mats.flame.uniforms.uAtten.value = Math.min(1, Math.max(0.12,
       1.25 / (0.75 + 0.045 * dens + 0.5 * intensity)) * cThin);
     fx.mats.spark.uniforms.uAtten.value = Math.min(1, Math.max(0.1,
       1.1 / (0.55 + 0.04 * dens)) * cThin);
-    fx.mats.smoke.uniforms.uAtten.value = Math.min(1, Math.max(0.15,
-      1 / (0.75 + 0.03 * dens)) * cThin);
+    fx.mats.smoke.uniforms.uAtten.value = SETTINGS.smokeOpacity;
 
     /* temperature slider: palette + transition timing in the shaders,
        light and glow tint here */
@@ -1086,6 +1087,8 @@
   bindSlider('s-evap', 'v-evap', function (v) { SETTINGS.evapFluct = v / 100; });
   bindSlider('s-evapt', 'v-evapt', function (v) { SETTINGS.evapPeriod = v / 10; },
     function (v) { return (v / 10) + 's'; });
+  bindSlider('s-smokesize', 'v-smokesize', function (v) { SETTINGS.smokeSize = v / 100; });
+  bindSlider('s-smokeop', 'v-smokeop', function (v) { SETTINGS.smokeOpacity = v / 100; });
   bindSlider('s-size', 'v-size', function (v) { SETTINGS.pSize = v / 100; });
   bindSlider('s-flameh', 'v-flameh', function (v) { SETTINGS.flameScale = v / 100; },
     function (v) { return (v / 100) + '\u00d7'; });
