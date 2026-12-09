@@ -68,13 +68,20 @@
   var fireWide = new THREE.PointLight(0xff5a1e, 0.55, 8, 1.8);
   fireWide.position.set(0, 0.35, 0);
   scene.add(fireWide);
+  var _tint = new THREE.Color();
+  var _FIRE_COOL = new THREE.Color(1.0, 0.34, 0.08),
+      _FIRE_HOT = new THREE.Color(0.72, 0.84, 1.0);
+  var _FIREW_COOL = new THREE.Color(1.0, 0.20, 0.04),
+      _FIREW_HOT = new THREE.Color(0.55, 0.72, 1.0);
 
   /* simulation settings (driven by the settings panel sliders) */
   var SETTINGS = {
     density: 10, pSize: 1, power: 1, smoke: 1, sparks: 1,
     wind: 0, glow: 1, autoRotate: true, ao: true, aoStrength: 1.6,
     flameScale: 1,   /* 0.25..10 — stretches the flame column */
-    burnScale: 2     /* 0.02..1000 — multiplies every fuel's burn time */
+    burnScale: 2,    /* 0.02..1000 — multiplies every fuel's burn time */
+    temp: 1,         /* 0..2 — flame colour temperature / transition timing */
+    exposure: 1      /* 0.3..2 — global image exposure */
   };
 
   /* fire particles */
@@ -183,6 +190,14 @@
   var COOL_COLOR = new THREE.Color(0x35322d);
 
   function flameHeight() { return (0.7 + intensity * 1.05) * (SETTINGS.flameScale || 1); }
+
+  /* emission throttle: as a pool nears saturation the spawn rate backs off so
+     particles die of old age instead of being recycled mid-flight by the ring
+     cursor, which pops visibly and hides what the density slider is doing */
+  function headroom(pool) {
+    var f = pool.count / pool.max;
+    return f < 0.8 ? 1 : Math.max(0.12, 1 - (f - 0.8) * 4);
+  }
 
   /* ------------------------------------------------------------- items */
 
@@ -530,13 +545,13 @@
 
           if (def.powder) {
             /* fuse hiss: a crawl of fast sparks plus micro-flash pops */
-            item.sparkAcc += 55 * SETTINGS.density * SETTINGS.sparks * dt;
+            item.sparkAcc += 55 * SETTINGS.density * SETTINGS.sparks * headroom(fx.spark) * dt;
             while (item.sparkAcc >= 1) {
               item.sparkAcc -= 1;
               fx.sparkBurst(gx + rnd(-0.14, 0.14), gy + 0.05, gz + rnd(-0.14, 0.14),
                 { count: 1, speed: 1.7, ttl: rnd(0.25, 0.5), size: 0.028, tilt: 1, up: 0.85 });
             }
-            item.flameAcc += 7 * SETTINGS.density * dt;
+            item.flameAcc += 7 * SETTINGS.density * headroom(fx.flame) * dt;
             while (item.flameAcc >= 1) {
               item.flameAcc -= 1;
               fx.flamePuff(gx + rnd(-0.1, 0.1), 0.05, gz + rnd(-0.1, 0.1),
@@ -550,7 +565,8 @@
             }
           } else {
             /* flames along the item */
-            var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) * SETTINGS.density;
+            var fRate = (18 + 80 * intensity) * def.flameMul * (0.35 + 0.65 * burn01) *
+              SETTINGS.density * headroom(fx.flame);
             item.flameAcc += fRate * dt;
             while (item.flameAcc >= 1) {
               item.flameAcc -= 1;
@@ -577,7 +593,7 @@
 
             /* sparks */
             var sRate = (4 + 18 * intensity) * def.sparkMul * (0.3 + 0.7 * burn01) *
-              SETTINGS.density * SETTINGS.sparks;
+              SETTINGS.density * SETTINGS.sparks * headroom(fx.spark);
             item.sparkAcc += sRate * dt;
             while (item.sparkAcc >= 1) {
               item.sparkAcc -= 1;
@@ -587,7 +603,7 @@
 
             /* smoke */
             var mRate = (3 + 16 * intensity) * def.smokeMul * 0.42 * (0.4 + 0.6 * burn01) *
-              SETTINGS.density * SETTINGS.smoke;
+              SETTINGS.density * SETTINGS.smoke * headroom(fx.smoke);
             item.smokeAcc += mRate * dt;
             while (item.smokeAcc >= 1) {
               item.smokeAcc -= 1;
@@ -762,6 +778,37 @@
     fireLight.distance = 8 * lReach;
     fireWide.distance = 8 * lReach;
     fireWide.intensity = (0.12 + 0.30 * intensity) * (0.85 + 0.15 * flick);
+
+    /* per-sprite energy budget: as density/intensity climb, thin every
+       particle so stacked additive colour cannot clip into a white ball */
+    var dens = SETTINGS.density || 1;
+    fx.mats.flame.uniforms.uAtten.value = Math.min(1, Math.max(0.35,
+      1.25 / (0.75 + 0.045 * dens + 0.5 * intensity)));
+    fx.mats.spark.uniforms.uAtten.value = Math.min(1, Math.max(0.25,
+      1.1 / (0.55 + 0.04 * dens)));
+    fx.mats.smoke.uniforms.uAtten.value = Math.min(1, Math.max(0.3,
+      1 / (0.75 + 0.03 * dens)));
+
+    /* temperature slider: palette + transition timing in the shaders,
+       light and glow tint here */
+    var tp = SETTINGS.temp || 1;
+    fx.mats.flame.uniforms.uTemp.value = tp;
+    fx.mats.spark.uniforms.uTemp.value = tp;
+    var cool = Math.max(0, 1 - tp), hot = Math.max(0, tp - 1);
+    _tint.setRGB(1.0, 0.54, 0.235);
+    if (cool > 0) _tint.lerp(_FIRE_COOL, cool);
+    if (hot > 0) _tint.lerp(_FIRE_HOT, hot);
+    fireLight.color.copy(_tint);
+    _tint.setRGB(1.0, 0.35, 0.12);
+    if (cool > 0) _tint.lerp(_FIREW_COOL, cool);
+    if (hot > 0) _tint.lerp(_FIREW_HOT, hot);
+    fireWide.color.copy(_tint);
+
+    /* exposure: tone mapping for solids, a shared uniform for the raw fx */
+    var ex = SETTINGS.exposure || 1;
+    renderer.toneMappingExposure = 1.05 * ex;
+    for (var mk in fx.mats) fx.mats[mk].uniforms.uExposure.value = ex;
+
     fx.setGlow(intensity, simTime);
 
     /* scorch + ash growth */
@@ -826,6 +873,8 @@
     return (s < 1 ? s.toFixed(2) : s < 10 ? s.toFixed(1) : Math.round(s)) + '\u00d7';
   });
   bindSlider('s-power', 'v-power', function (v) { SETTINGS.power = v / 100; });
+  bindSlider('s-temp', 'v-temp', function (v) { SETTINGS.temp = v / 100; });
+  bindSlider('s-expo', 'v-expo', function (v) { SETTINGS.exposure = v / 100; });
   bindSlider('s-smoke', 'v-smoke', function (v) { SETTINGS.smoke = v / 100; });
   bindSlider('s-sparks', 'v-sparks', function (v) { SETTINGS.sparks = v / 100; });
   bindSlider('s-wind', 'v-wind', function (v) { SETTINGS.wind = v / 100; },

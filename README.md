@@ -182,7 +182,10 @@ ring of stones around the pit; the fire is the only strong light source.
   old, growing and dissipating), ash flakes and liquid drips with gravity, plus
   layered additive glow sprites faking bloom around the core. Pools are sized
   for the density slider's full 1-100x range (40k flames, 12k sparks, 10k
-  smoke) so raising it keeps spawning visibly more particles.
+  smoke) so raising it keeps spawning visibly more particles. Emission is
+  throttled by pool occupancy so heavy loads plateau gracefully instead of
+  recycling particles mid-flight, and per-sprite alpha thins with density and
+  intensity so stacked additive colour never clips into a white ball.
 - Fuels (dock buttons + keys 1-0 and E): kindling, split log, oak beam, plastic
   bottle, gasoline, oil, firecrackers, gunpowder, paper, charcoal and spirit.
   Each has an ignition delay (gasoline ~instant, gunpowder ~1 s, oil 2-3 s,
@@ -237,9 +240,13 @@ ring of stones around the pit; the fire is the only strong light source.
   default 10x), particle size (50-200%), flame height (0.25-10x — stretches the
   column, widens its base and lifts the smoke origin), burn time (exponential
   0.02x near-instant to 1000x effectively endless, default ~2x), fire power
-  (50-200%), smoke amount, spark amount, wind (-100..100, leans
-  flames/sparks/smoke) and glow/bloom, an AO strength slider (0-300%) plus
-  auto-rotate-camera and ambient-occlusion (SSAO) toggles.
+  (50-200%), flame temperature (0-200%: shifts the flame and spark palette
+  from deep-red embers through gold to blue-white and moves the white-hot
+  transitions earlier or later in each particle's life, tinting the fire
+  lights and glow to match), smoke amount, spark amount, wind (-100..100,
+  leans flames/sparks/smoke), glow/bloom, exposure (30-200%), an AO strength
+  slider (0-300%) plus auto-rotate-camera and ambient-occlusion (SSAO)
+  toggles.
 - UI: dark overlay with a title, live fire stats (heat bar, flame height, fuel
   load, coal count, fps), a fuel dock with SVG/emoji icons and key hints, toast
   messages, and sound + settings + reset buttons; if the fire dies out

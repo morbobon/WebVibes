@@ -63,6 +63,9 @@
   var FLAME_FS = [
     'uniform sampler2D uMap;',
     'uniform float uTime;',
+    'uniform float uAtten;',
+    'uniform float uTemp;',
+    'uniform float uExposure;',
     'varying float vLife;',
     'varying float vSeed;',
     'varying float vTint;',
@@ -72,13 +75,23 @@
     '  if (vLife <= 0.0) discard;',
     '  vec4 t = texture2D(uMap, gl_PointCoord);',
     '  float l = vLife;',
-    '  vec3 cDark = vec3(0.38, 0.07, 0.02);',
-    '  vec3 cLow  = vec3(0.94, 0.33, 0.06);',
-    '  vec3 cMid  = vec3(1.00, 0.72, 0.20);',
-    '  vec3 cHot  = vec3(1.00, 0.97, 0.80);',
-    '  vec3 c = mix(cDark, cLow,  smoothstep(0.00, 0.30, l));',
-    '  c = mix(c, cMid, smoothstep(0.35, 0.70, l));',
-    '  c = mix(c, cHot, smoothstep(0.78, 0.99, l));',
+    /* temperature: uTemp<1 pulls the ramp toward deep red embers and delays
+       the white-hot transitions; uTemp>1 pushes it toward white/blue and
+       makes them happen earlier in each particle's life */
+    '  float tp = clamp(uTemp, 0.0, 2.0);',
+    '  float cool = clamp(1.0 - tp, 0.0, 1.0);',
+    '  float hot = clamp(tp - 1.0, 0.0, 1.0);',
+    '  float lt = clamp(l * tp, 0.0, 1.0);',
+    '  vec3 cDark = mix(vec3(0.38, 0.07, 0.02), vec3(0.13, 0.02, 0.00), cool);',
+    '  vec3 cLow  = mix(vec3(0.94, 0.33, 0.06), vec3(0.70, 0.12, 0.02), cool);',
+    '  cLow = mix(cLow, vec3(1.00, 0.46, 0.10), hot);',
+    '  vec3 cMid  = mix(vec3(1.00, 0.72, 0.20), vec3(0.95, 0.40, 0.06), cool);',
+    '  cMid = mix(cMid, vec3(1.00, 0.90, 0.62), hot);',
+    '  vec3 cHot  = mix(vec3(1.00, 0.97, 0.80), vec3(1.00, 0.76, 0.36), cool);',
+    '  cHot = mix(cHot, vec3(0.70, 0.85, 1.00), hot);',
+    '  vec3 c = mix(cDark, cLow,  smoothstep(0.00, 0.30, lt));',
+    '  c = mix(c, cMid, smoothstep(0.35, 0.70, lt));',
+    '  c = mix(c, cHot, smoothstep(0.78, 0.99, lt));',
     '  vec3 bDeep = vec3(0.10, 0.28, 0.95);',
     '  vec3 bPale = vec3(0.45, 0.75, 1.00);',
     '  vec3 bCore = vec3(0.88, 0.96, 1.00);',
@@ -97,8 +110,8 @@
     '  float n2 = vnoise(np * 6.5 - vec2(uTime * 2.4, vSeed * 23.0));',
     '  float erosion = n1 * 0.74 + n2 * 0.26;',
     '  float mask = smoothstep(0.24, 0.62, erosion + l * 0.55 - 0.12);',
-    '  float a = t.a * mask * smoothstep(0.0, 0.12, l) * (0.22 + 0.60 * l) * mix(1.0, 0.72, vTint);',
-    '  gl_FragColor = vec4(c * (0.68 + 0.40 * vSeed), a);',
+    '  float a = t.a * mask * smoothstep(0.0, 0.12, l) * (0.22 + 0.60 * l) * mix(1.0, 0.72, vTint) * uAtten;',
+    '  gl_FragColor = vec4(c * (0.68 + 0.40 * vSeed) * uExposure, a);',
     '}'
   ].join('\n');
 
@@ -123,6 +136,9 @@
   var SPARK_FS = [
     'uniform sampler2D uMap;',
     'uniform float uTime;',
+    'uniform float uAtten;',
+    'uniform float uTemp;',
+    'uniform float uExposure;',
     'varying float vLife;',
     'varying float vSeed;',
     NOISE_GLSL,
@@ -146,8 +162,11 @@
     '  float fl = 0.55 + 0.45 * sin(uTime * (22.0 + vSeed * 34.0) + vSeed * 91.0);',
     '  float grain = smoothstep(0.42, 0.02, voronoi(gl_PointCoord * 3.0 + vSeed * 29.0));',
     '  vec3 c = mix(vec3(1.0, 0.52, 0.10), vec3(1.0, 0.92, 0.58), vSeed * 0.75);',
-    '  float a = t.a * max(0.0, fl) * smoothstep(0.0, 0.07, vLife) * (0.25 + 0.75 * vLife);',
-    '  gl_FragColor = vec4(c * (1.35 + 1.15 * grain), a);',
+    '  float tp = clamp(uTemp, 0.0, 2.0);',
+    '  c = mix(c, vec3(0.88, 0.26, 0.04), clamp(1.0 - tp, 0.0, 1.0) * 0.85);',
+    '  c = mix(c, vec3(0.82, 0.92, 1.00), clamp(tp - 1.0, 0.0, 1.0) * 0.7);',
+    '  float a = t.a * max(0.0, fl) * smoothstep(0.0, 0.07, vLife) * (0.25 + 0.75 * vLife) * uAtten;',
+    '  gl_FragColor = vec4(c * (1.35 + 1.15 * grain) * uExposure, a);',
     '}'
   ].join('\n');
 
@@ -175,6 +194,8 @@
   var SMOKE_FS = [
     'uniform sampler2D uMap;',
     'uniform float uOpacity;',
+    'uniform float uAtten;',
+    'uniform float uExposure;',
     'varying float vLife;',
     'varying float vSeed;',
     'varying float vDark;',
@@ -185,8 +206,8 @@
     '  vec3 gray = mix(vec3(0.17, 0.16, 0.16), vec3(0.055, 0.05, 0.05), vDark);',
     '  float litMix = smoothstep(0.05, 0.45, vLife) * (1.0 - vDark * 0.75) * 0.8;',
     '  vec3 c = mix(gray, lit, litMix);',
-    '  float a = t.a * uOpacity * smoothstep(1.0, 0.84, vLife) * smoothstep(0.0, 0.38, vLife);',
-    '  gl_FragColor = vec4(c, a);',
+    '  float a = t.a * uOpacity * smoothstep(1.0, 0.84, vLife) * smoothstep(0.0, 0.38, vLife) * uAtten;',
+    '  gl_FragColor = vec4(c * uExposure, a);',
     '}'
   ].join('\n');
 
@@ -211,6 +232,7 @@
     'uniform sampler2D uMap;',
     'uniform vec3 uColor;',
     'uniform float uOpacity;',
+    'uniform float uExposure;',
     'varying float vLife;',
     'varying float vSeed;',
     'void main() {',
@@ -218,7 +240,7 @@
     '  vec4 t = texture2D(uMap, gl_PointCoord);',
     '  vec3 c = uColor * (0.65 + 0.7 * vSeed);',
     '  float a = t.a * uOpacity * smoothstep(0.0, 0.05, vLife) * smoothstep(0.0, 0.22, vLife);',
-    '  gl_FragColor = vec4(c, a);',
+    '  gl_FragColor = vec4(c * uExposure, a);',
     '}'
   ].join('\n');
 
@@ -227,6 +249,7 @@
   function Pool(max, material, extraAttr) {
     this.max = max;
     this.cursor = 0;
+    this.count = 0;      // alive particles, maintained for headroom throttling
     this.dirty = false;
 
     this.pos = new Float32Array(max * 3);
@@ -253,6 +276,7 @@
 
   Pool.prototype.spawn = function (x, y, z, vx, vy, vz, ttl, size, seed, extra) {
     var i = this.cursor;
+    if (!this.alive[i]) this.count++;
     this.cursor = (this.cursor + 1) % this.max;
     var i3 = i * 3;
     this.pos[i3] = x; this.pos[i3 + 1] = y; this.pos[i3 + 2] = z;
@@ -280,6 +304,7 @@
   Pool.prototype.clear = function () {
     this.alive.fill(0);
     this.life.fill(0);
+    this.count = 0;
     this.flush();
   };
 
@@ -303,18 +328,26 @@
     var flameMat = additive(TEX.flame(0), FLAME_VS, FLAME_FS, {
       uMap: { value: TEX.flame(0) },
       uScale: { value: 400 },
-      uTime: { value: 0 }
+      uTime: { value: 0 },
+      uAtten: { value: 1 },
+      uTemp: { value: 1 },
+      uExposure: { value: 1 }
     });
     var sparkMat = additive(TEX.spark(), SPARK_VS, SPARK_FS, {
       uMap: { value: TEX.spark() },
       uScale: { value: 400 },
-      uTime: { value: 0 }
+      uTime: { value: 0 },
+      uAtten: { value: 1 },
+      uTemp: { value: 1 },
+      uExposure: { value: 1 }
     });
     var smokeMat = new THREE.ShaderMaterial({
       uniforms: {
         uMap: { value: TEX.smoke() },
         uScale: { value: 400 },
-        uOpacity: { value: 0.62 }
+        uOpacity: { value: 0.62 },
+        uAtten: { value: 1 },
+        uExposure: { value: 1 }
       },
       vertexShader: SMOKE_VS,
       fragmentShader: SMOKE_FS,
@@ -326,7 +359,8 @@
         uMap: { value: TEX.flake() },
         uScale: { value: 400 },
         uColor: { value: new THREE.Color(0x77716a) },
-        uOpacity: { value: 0.9 }
+        uOpacity: { value: 0.9 },
+        uExposure: { value: 1 }
       },
       vertexShader: DEBRIS_VS,
       fragmentShader: DEBRIS_FS,
@@ -350,6 +384,12 @@
     this.smoke.points.renderOrder = 10;
     this.debris.points.renderOrder = 9;
     this.drip.points.renderOrder = 9;
+
+    /* material handles so main can drive atten/temp/exposure uniforms */
+    this.mats = {
+      flame: flameMat, spark: sparkMat, smoke: smokeMat,
+      debris: debrisMat, drip: dripMat
+    };
 
     scene.add(this.flame.points, this.spark.points, this.smoke.points,
       this.debris.points, this.drip.points);
@@ -462,9 +502,14 @@
 
     /* glow sprites follow fire size; called from main each frame */
     this.setGlow = function (intensity, time) {
+      /* glow sprites follow the temperature slider's tint */
+      var tp = settings.temp === undefined ? 1 : settings.temp;
+      var cool = Math.max(0, 1 - tp), hot = Math.max(0, tp - 1);
+      var gr = 1 - 0.22 * hot, gg = 1 - 0.48 * cool - 0.12 * hot, gb = 1 - 0.72 * cool;
       for (var i = 0; i < this.glows.length; i++) {
         var sp = this.glows[i];
         var def = sp.userData.def;
+        sp.material.color.setRGB(gr, gg, gb);
         var flick = 0.85 + 0.15 * Math.sin(time * (7 + i * 3.3) + i * 2.1)
           * Math.sin(time * (3.1 + i) + 1.3);
         var s = def.scale * (0.55 + intensity * 0.75) * flick;
@@ -494,7 +539,7 @@
       for (i = 0; i < f.max; i++) {
         if (!f.alive[i]) continue;
         f.life[i] -= dt / f.ttl[i];
-        if (f.life[i] <= 0) { f.alive[i] = 0; f.life[i] = 0; continue; }
+        if (f.life[i] <= 0) { f.alive[i] = 0; f.life[i] = 0; f.count--; continue; }
         i3 = i * 3; x = f.pos[i3]; y = f.pos[i3 + 1]; z = f.pos[i3 + 2];
         s = f.seed[i] * 6.283;
         f.vel[i3] += Math.sin(time * 2.3 + s + y * 1.9) * 2.6 * dt + fw * dt;
@@ -517,7 +562,7 @@
       for (i = 0; i < k.max; i++) {
         if (!k.alive[i]) continue;
         k.life[i] -= dt / k.ttl[i];
-        if (k.life[i] <= 0) { k.alive[i] = 0; k.life[i] = 0; continue; }
+        if (k.life[i] <= 0) { k.alive[i] = 0; k.life[i] = 0; k.count--; continue; }
         i3 = i * 3;
         k.vel[i3 + 1] -= 1.5 * dt;
         k.vel[i3] += Math.sin(time * 0.9 + k.seed[i] * 20) * 0.5 * dt + sw * dt;
@@ -534,7 +579,7 @@
       for (i = 0; i < m.max; i++) {
         if (!m.alive[i]) continue;
         m.life[i] -= dt / m.ttl[i];
-        if (m.life[i] <= 0) { m.alive[i] = 0; m.life[i] = 0; continue; }
+        if (m.life[i] <= 0) { m.alive[i] = 0; m.life[i] = 0; m.count--; continue; }
         i3 = i * 3;
         m.vel[i3 + 1] += 0.25 * dt;
         m.vel[i3] += (Math.sin(time * 1.1 + m.seed[i] * 14) * 0.35 + wind) * dt;
@@ -553,7 +598,7 @@
       for (i = 0; i < d.max; i++) {
         if (!d.alive[i]) continue;
         d.life[i] -= dt / d.ttl[i];
-        if (d.life[i] <= 0) { d.alive[i] = 0; d.life[i] = 0; continue; }
+        if (d.life[i] <= 0) { d.alive[i] = 0; d.life[i] = 0; d.count--; continue; }
         i3 = i * 3;
         d.vel[i3 + 1] -= 2.6 * dt;
         d.vel[i3] *= 1 - 1.4 * dt;
@@ -570,13 +615,13 @@
       for (i = 0; i < p.max; i++) {
         if (!p.alive[i]) continue;
         p.life[i] -= dt / p.ttl[i];
-        if (p.life[i] <= 0) { p.alive[i] = 0; p.life[i] = 0; continue; }
+        if (p.life[i] <= 0) { p.alive[i] = 0; p.life[i] = 0; p.count--; continue; }
         i3 = i * 3;
         p.vel[i3 + 1] -= 6.5 * dt;
         p.pos[i3] += p.vel[i3] * dt;
         p.pos[i3 + 1] += p.vel[i3 + 1] * dt;
         p.pos[i3 + 2] += p.vel[i3 + 2] * dt;
-        if (p.pos[i3 + 1] < 0.03) { p.alive[i] = 0; p.life[i] = 0; }
+        if (p.pos[i3 + 1] < 0.03) { p.alive[i] = 0; p.life[i] = 0; p.count--; }
       }
       p.flush();
     };
