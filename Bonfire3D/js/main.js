@@ -155,18 +155,18 @@
 
   /* simulation settings (driven by the settings panel sliders) */
   var SETTINGS = {
-    count: 10, opacity: 0.7,   /* particle-count multiplier, sprite opacity */
-    pSize: 1, power: 1, smokeCount: 2400, sparks: 1,
-    coreCount: 400, spread: 0.7,  /* low core licks; column centre bias */
-    smokeSize: 1, smokeOpacity: 0.8,  /* smoke size/opacity, independent of flame */
-    pLife: 1, smokeLife: 1,           /* particle lifespan multipliers */
-    evapFluct: 0.5, evapPeriod: 2.5,  /* fuel-fluctuation amplitude + period */
-    wind: 0, glow: 1, autoRotate: true, ao: true, aoStrength: 1.6,
+    count: 36, opacity: 0.22,  /* particle-count multiplier, sprite opacity */
+    pSize: 1.35, power: 1.25, smokeCount: 600, sparks: 0.05,
+    coreCount: 50, spread: 1,  /* low core licks; column centre bias */
+    smokeSize: 5.45, smokeOpacity: 0.2,  /* smoke size/opacity, independent of flame */
+    pLife: 1.3, smokeLife: 1.65,  /* particle lifespan multipliers */
+    evapFluct: 9.85, evapPeriod: 0.5,  /* fuel-fluctuation amplitude + period */
+    wind: 0, glow: 0.5, autoRotate: true, ao: true, aoStrength: 2.2,
     autoLight: false,  /* newly added fuel catches on sight */
-    flameScale: 1,   /* 0.25..10 — stretches the flame column */
-    burnScale: 2,    /* 0.02..1000 — multiplies every fuel's burn time */
-    temp: 1,         /* 0..2 — flame colour temperature / transition timing */
-    exposure: 1      /* 0.3..2 — global image exposure */
+    flameScale: 0.25,  /* 0.25..10 — stretches the flame column */
+    burnScale: 18.25,  /* 0.02..1000 — multiplies every fuel's burn time */
+    temp: 1.1,         /* 0..2 — flame colour temperature / transition timing */
+    exposure: 0.95     /* 0.3..2 — global image exposure */
   };
 
   /* fire particles */
