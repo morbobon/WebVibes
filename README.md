@@ -357,3 +357,72 @@ ring of stones around the pit; the fire is the only strong light source.
   toast messages and sound + settings + reset buttons; if the fire dies out
   completely, a fresh pile relights itself.
 ```
+
+### OUTRUN // 86
+
+![OUTRUN // 86 — City Lights under C64/Synth mode: CRT scanlines and barrel vignette over a rain-soaked neon skyline, chunky pixel gauge cluster, instanced traffic ahead](Outrun-86/screenshot.jpeg)
+
+**Weeks 1–10 of the 12-week roadmap complete.** A browser 3D street racer and
+police pursuit in the OutRun / Need-for-Speed vein (Vite + TypeScript, Three.js
+r187, Rapier): five procedural worlds — The Mountains, City Lights, The Bay,
+Highland Rally, Nordic Winter Pass — raced six ways. Most Wanted pursuit climbs
+a 1–5 heat ladder (tail + pit, roadblocks, spike strips, escape or bust); Quick
+Race runs against personality-driven AI rivals through city traffic and light
+phases; multiplayer is plain WebSockets (20 Hz binary snapshots, 120 ms
+interpolation); Time Trial keeps top-5 ghosts in localStorage; Drag Race stages
+on an FCC tree with a launch-rev window and best-of-3; and the Championship
+season runs five events with points, a fastest-lap bonus and a meta-save that
+resumes mid-season across reloads. The car is a real Rapier ray-cast vehicle
+(4-wheel suspension, surface-grip table, handbrake drift) over seeded spline
+tracks with curvature banking and streamed 256 m chunks; the menu *is* the game
+(a live orbiting scene); all audio is synthesized Web Audio — engine, sirens and
+a 132 BPM chiptune/synthwave score. The C64/Synth Mode easter egg (in-car radio
+or key 9) drops a CRT scanline pass, a pixel-palette gauge cluster and the
+chiptune over the whole game. A Week-10 perf pass keeps every track inside the
+draw-call budget (instanced rival/traffic fleets, tier table, dynamic
+resolution) with GPU-timer headroom to spare. The full lean technical design and
+roadmap live in `Outrun-86/TDD.md`.
+
+**Reproduction prompt**
+
+```text
+Build "OUTRUN // 86": a browser 3D street-racing and police-pursuit game (Vite + TypeScript +
+Three.js r187 + @dimforge/rapier3d-compat + a small Node ws server), 60 FPS on mid-range
+laptops, GPU post-chain under 8 ms, first load under 25 MB. Follow Outrun-86/TDD.md v2.0.
+
+- Rendering: standard WebGLRenderer + EffectComposer only (MSAA HalfFloat target, ACES
+  Filmic tone mapping via OutputPass, UnrealBloomPass with HDR threshold 1.0 so only
+  emissives glow, Synth-mode CRT ShaderPass appended after OutputPass). One directional
+  sun/moon light with PCFShadowMap (2048, texel-snapped, follows the player) + hemisphere
+  fill; headlights and the nearest cruiser spotlight only. All other light is fake:
+  emissive quads, baked light-pool decals, bloom. PMREM env map regenerated per mood
+  preset only. FogExp2 synced to the sky horizon. Car paint = MeshPhysicalMaterial
+  clearcoat 1.0; wet roads faked with dark albedo + low-roughness puddle masks + env map
+  — no SSR, no reflectors.
+- Sky & weather: three/addons Sky tuned for red-pink OutRun sunsets; custom skydome shader
+  for starry nights and an aurora band; flat scrolling cloud billboard quads; camera-anchored
+  GPU rain streaks (LineSegments) and snow (Points), both frustumCulled = false. Dynamic FOV
+  62→82 with speed.
+- Physics: Rapier 60 Hz fixed step behind an accumulator; 4-wheel raycast VehicleController
+  (no wheel colliders; front pair at -Z with steering, wheel axle along ±X perpendicular to
+  the -Y suspension ray), 2–3 cuboid chassis colliders, surface friction multipliers (asphalt
+  1.0 / wet 0.7 / gravel 0.55 / snow 0.35 / ice 0.12) resolved from ray-hit collider tags;
+  speed-sensitive steering, downforce, handbrake drift, auto-reset to spline.
+- PCG: seeded Catmull-Rom spline tracks with banking, tunnels, bridges, guardrails and
+  procedural lane markings; fBm terrain chunks with road-corridor flattening; InstancedMesh
+  props with 2-level LOD and pooling; a 1-behind/5-ahead chunk ring with behind-camera culling;
+  impostor billboards for distant mountains and skylines.
+- AI: kinematic spline traffic obeying light phases with impulse knockback; pure-pursuit
+  rivals with baked braking zones; police HeatDirector 1–5 with intercept steering, pit
+  attempts, roadblocks and spike strips; emissive strobes and synthesized dual-tone sirens.
+- Modes: Quick Race, Time Trial with 10 Hz quantized ghost replays, Most Wanted, Drag
+  Racing (launch window + manual shifting), Championship. Live multiplayer over plain
+  WebSockets: authoritative race rules (checkpoints, laps, heat, order) with sanity clamps,
+  20 Hz binary snapshots (~12 bytes/car), 120 ms client interpolation, no rollback, no WebRTC.
+- Presentation: live 3D title screen (hero car idling on wet neon asphalt at twilight,
+  blurred strobes behind fog, slow orbit camera) and a C64/Synth Mode easter egg toggled
+  from the in-car radio: CRT scanline/chromatic-aberration pass, pixel-palette HUD gauges,
+  procedural Web Audio chiptune/synthwave under the engine synth.
+- Assets: hero cars via BlendSwap MCP processed with gltf-transform (Draco + KTX2),
+  provenance recorded in public/manifest.json; roads, terrain and foliage 100% procedural.
+```

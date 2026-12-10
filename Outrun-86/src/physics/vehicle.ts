@@ -1,0 +1,272 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import type { PhysicsWorld } from './world';
+import { SURFACE_FRICTION } from './world';
+import type { SurfaceId } from '../world/trackDef';
+import type { TrackSpine } from '../world/track';
+
+// Feel knobs (TDD §5.1) — data, not code: Week-2 tuning happens here, in the
+// browser, with telemetry. Exposed on window.__outrun for live poking.
+export const KNOBS = {
+  engineForce: 4200,   // N per rear wheel at full throttle, low speed (RWD)
+  vmax: 80,            // m/s (~288 km/h) where the force taper bottoms out
+  dragQuad: 0.22,      // quadratic drag coefficient
+  dragRoll: 200,       // constant rolling resistance (N)
+  // Rapier's brake is a velocity damper whose impulse is capped per step; these
+  // are impulse caps in N·s, not newtons. ~60 ≈ 1 g of speed-independent decel.
+  brakeForce: 60,
+  handbrakeForce: 120,
+  handbrakeSlipMul: 0.55, // rear slip multiplier while handbraked (drift)
+  maxSteer: 0.5,       // rad at a standstill
+  steerSpeedK: 0.075,  // steering falloff with speed (understeer feel)
+  baseSlip: 8,         // frictionSlip on dry asphalt before surface multiplier
+  stiffness: 60,
+  compression: 7,
+  relaxation: 9,
+  rest: 0.35,          // suspension rest length
+  radius: 0.34,
+  density: 180,        // chassis collider density → ~1.4 t car
+  linearDamping: 0.01,
+};
+
+export interface Controls {
+  throttle: number; // 0..1
+  brake: number;    // 0..1
+  steer: number;    // −1..1 (+ = right)
+  handbrake: boolean;
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
+const DOWN = { x: 0, y: -1, z: 0 };   // suspension ray direction
+// Axle along +X: Rapier's rolling direction is normal × axle = (0,1,0)×(1,0,0)
+// = (0,0,−1) = local −Z = the car's nose. (An axle of −1,0,0 rolls the car
+// BACKWARD; the three.js example masks this by feeding negative engine force.)
+const AXLE = { x: 1, y: 0, z: 0 };
+const FORWARD_LOCAL = new THREE.Vector3(0, 0, -1);
+// Right-hand axis of the chassis (local +X) — spike pull + pit knock direction.
+const RIGHT_LOCAL = new THREE.Vector3(1, 0, 0);
+
+export class RapierVehicle {
+  readonly chassis: RAPIER.RigidBody;
+  readonly controller: RAPIER.DynamicRayCastVehicleController;
+
+  /** Per-wheel surface, refreshed each tick from the wheel ray's hit collider. */
+  readonly wheelSurface: SurfaceId[] = ['asphalt', 'asphalt', 'asphalt', 'asphalt'];
+  readonly debug = { speed: 0, yawRate: 0, contacts: 0, flipped: false, surface: 'asphalt' as SurfaceId };
+
+  private hint = 0;
+  private flipTimer = 0;
+  private readonly prevPos = new THREE.Vector3();
+  private readonly prevQuat = new THREE.Quaternion();
+  private readonly curPos = new THREE.Vector3();
+  private readonly curQuat = new THREE.Quaternion();
+  private readonly forward = new THREE.Vector3();
+  private readonly rightVec = new THREE.Vector3();
+
+  constructor(private readonly physics: PhysicsWorld, private track: TrackSpine) {
+    this.hint = track.def.spawnIndex;
+    const start = track.poseAt(this.hint);
+    const q = new THREE.Quaternion().setFromAxisAngle(UP, start.yaw);
+
+    this.chassis = physics.world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(start.pos.x, 1.0, start.pos.z)
+        .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
+        .setLinearDamping(KNOBS.linearDamping),
+    );
+    // 2–3 cuboids, not one box: less pole penetration, better feel (TDD §5.1).
+    physics.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(0.95, 0.35, 2.1).setTranslation(0, 0.1, 0).setDensity(KNOBS.density),
+      this.chassis,
+    );
+    physics.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(0.8, 0.3, 1.1).setTranslation(0, 0.55, -0.2).setDensity(KNOBS.density),
+      this.chassis,
+    );
+
+    this.controller = physics.world.createVehicleController(this.chassis);
+    const wx = 0.85;
+    const wz = 1.35;
+    // Front pair at −Z (three.js forward convention): 0 = FL, 1 = FR (steered); 2 = RL, 3 = RR (drive).
+    this.controller.addWheel({ x: -wx, y: 0, z: -wz }, DOWN, AXLE, KNOBS.rest, KNOBS.radius);
+    this.controller.addWheel({ x: wx, y: 0, z: -wz }, DOWN, AXLE, KNOBS.rest, KNOBS.radius);
+    this.controller.addWheel({ x: -wx, y: 0, z: wz }, DOWN, AXLE, KNOBS.rest, KNOBS.radius);
+    this.controller.addWheel({ x: wx, y: 0, z: wz }, DOWN, AXLE, KNOBS.rest, KNOBS.radius);
+    for (let i = 0; i < 4; i++) {
+      this.controller.setWheelSuspensionStiffness(i, KNOBS.stiffness);
+      this.controller.setWheelSuspensionCompression(i, KNOBS.compression);
+      this.controller.setWheelSuspensionRelaxation(i, KNOBS.relaxation);
+      // Rapier's default cap (6 kN/wheel) clips under braking weight transfer.
+      this.controller.setWheelMaxSuspensionForce(i, 15000);
+    }
+
+    this.capturePose();
+    this.prevPos.copy(this.curPos);
+    this.prevQuat.copy(this.curQuat);
+  }
+
+  get pos(): THREE.Vector3 {
+    const t = this.chassis.translation();
+    return this.tmp.set(t.x, t.y, t.z);
+  }
+  private readonly tmp = new THREE.Vector3();
+
+  /** Signed forward speed (m/s) — what the FOV curve and HUD want. */
+  get forwardSpeed(): number {
+    const lv = this.chassis.linvel();
+    return lv.x * this.forward.x + lv.z * this.forward.z;
+  }
+
+  /** Spike-strip debuff (§5.2 heat 5): rear grip ×0.3, vmax ×0.45, pull-to-side. */
+  spikeT = 0;
+  spikeSide = 0;
+
+  applySpike(side: number, seconds = 4): void {
+    this.spikeT = Math.max(this.spikeT, seconds);
+    this.spikeSide = side === 0 ? 1 : Math.sign(side);
+  }
+
+  step(dt: number, c: Controls): void {
+    const body = this.chassis;
+
+    // ── control → wheels ─────────────────────────────────────────────
+    const lv = body.linvel();
+    this.quatToForward(body.rotation());
+    this.rightVec.copy(RIGHT_LOCAL).applyQuaternion(this.tmpQuat);
+    const speed = lv.x * this.forward.x + lv.z * this.forward.z;
+
+    const spike = this.spikeT > 0;
+    const taper = Math.max(0, 1 - Math.abs(speed) / (KNOBS.vmax * (spike ? 0.45 : 1)));
+    // Arcade traction layer: Rapier's frictionSlip only bounds the traction
+    // circle, so a 4 kN engine force never saturates it — even on ice. Scale
+    // drive/brake by the driven axle's surface friction (floored so ice stays
+    // playable). The physical frictionSlip multipliers below still shape the
+    // circle dynamics (wheel spin, drift clipping). TDD §5.1.
+    const traction = Math.max(0.25,
+      (SURFACE_FRICTION[this.wheelSurface[2]] + SURFACE_FRICTION[this.wheelSurface[3]]) / 2,
+    );
+    const drive = c.throttle * KNOBS.engineForce * taper * traction;
+    // Rapier steering: positive angle turns the wheels toward −X (left).
+    // Input +1 = right ⇒ negate.
+    const steerAngle = (-c.steer * KNOBS.maxSteer) / (1 + Math.abs(speed) * KNOBS.steerSpeedK);
+    // Stop-guard: fade brake out near zero speed so the per-step impulse can't
+    // overshoot into a reverse creep.
+    const stopGuard = c.throttle === 0 && c.brake > 0 && Math.abs(speed) < 1
+      ? Math.abs(speed) : 1;
+    const brake = c.brake * KNOBS.brakeForce * traction * stopGuard;
+
+    for (let i = 0; i < 4; i++) {
+      const rear = i >= 2;
+      this.controller.setWheelSteering(i, rear ? 0 : steerAngle);
+      this.controller.setWheelEngineForce(i, rear ? drive : 0);
+      this.controller.setWheelBrake(i, rear && c.handbrake ? KNOBS.handbrakeForce : brake);
+      const slipMul = (rear && c.handbrake ? KNOBS.handbrakeSlipMul : 1)
+        * (rear && spike ? 0.3 : 1);
+      this.controller.setWheelFrictionSlip(i, KNOBS.baseSlip * SURFACE_FRICTION[this.wheelSurface[i]] * slipMul);
+    }
+
+    // drag + rolling resistance as impulses along the forward axis
+    const drag = -(KNOBS.dragQuad * speed * Math.abs(speed))
+      - (Math.abs(speed) > 0.5 ? KNOBS.dragRoll * Math.sign(speed) : 0);
+    body.applyImpulse(
+      { x: this.forward.x * drag * dt, y: 0, z: this.forward.z * drag * dt },
+      true,
+    );
+    // spike strips pull the car toward the shoulder (§5.2 heat 5)
+    if (spike) {
+      body.applyImpulse({
+        x: this.rightVec.x * this.spikeSide * 1400 * dt,
+        y: 0,
+        z: this.rightVec.z * this.spikeSide * 1400 * dt,
+      }, true);
+      this.spikeT = Math.max(0, this.spikeT - dt);
+    }
+
+    this.controller.updateVehicle(dt, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
+    this.physics.world.step();
+
+    // ── post-step: surfaces, flip / off-track auto-reset, telemetry ──
+    let contacts = 0;
+    for (let i = 0; i < 4; i++) {
+      if (this.controller.wheelIsInContact(i)) contacts++;
+      this.wheelSurface[i] = this.physics.surfaceOf(
+        this.controller.wheelGroundObject(i),
+        this.wheelSurface[i],
+      );
+    }
+
+    const t = body.translation();
+    const r = body.rotation();
+    this.quatToForward(r);
+    const upY = 1 - 2 * (r.x * r.x + r.z * r.z); // up-vector Y from quaternion
+    this.flipTimer = upY < 0.1 ? this.flipTimer + dt : 0;
+
+    const surf = this.track.surfaceAt(t.x, t.z, this.hint);
+    this.hint = surf.index;
+
+    if (this.flipTimer > 2 || surf.lateral > this.track.roadWidth / 2 + 15) {
+      this.reset(); // respawn at a standstill — carrying speed into a respawn
+                   // reads as a bug and re-launches the car into the next corner
+    }
+
+    const av = body.angvel();
+    this.debug.speed = speed;
+    this.debug.yawRate = av.y;
+    this.debug.contacts = contacts;
+    this.debug.flipped = upY < 0.1;
+    this.debug.surface = surf.surface;
+
+    this.prevPos.copy(this.curPos);
+    this.prevQuat.copy(this.curQuat);
+    this.capturePose();
+  }
+
+  /** Current spine sample index — drives the chunk ring and respawns. */
+  get sampleIndex(): number { return this.hint; }
+
+  /** Swap the spine (track change) and re-seat the car on the new spawn. */
+  setTrack(track: TrackSpine): void {
+    this.track = track;
+    this.reset(track.def.spawnIndex);
+  }
+
+  /**
+   * Respawn at a standstill on the spline. Defaults to the sample the car was
+   * nearest (progress-keeping); carries no speed into the new pose. Clamped to
+   * spawnIndex — behind the start line there is no road under the rear axle.
+   */
+  reset(index = this.hint): void {
+    const idx = Math.max(index, this.track.def.spawnIndex);
+    const { pos, yaw } = this.track.poseAt(idx);
+    const q = new THREE.Quaternion().setFromAxisAngle(UP, yaw);
+    this.chassis.setTranslation({ x: pos.x, y: 1.0, z: pos.z }, true);
+    this.chassis.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+    this.chassis.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.chassis.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this.flipTimer = 0;
+    this.hint = idx;
+    this.capturePose();
+    this.prevPos.copy(this.curPos);
+    this.prevQuat.copy(this.curQuat);
+  }
+
+  /** Interpolated render pose between the last two sim states (TDD §1). */
+  renderPose(alpha: number, outPos: THREE.Vector3, outQuat: THREE.Quaternion): void {
+    outPos.lerpVectors(this.prevPos, this.curPos, alpha);
+    outQuat.copy(this.prevQuat).slerp(this.curQuat, alpha);
+  }
+
+  private quatToForward(r: { x: number; y: number; z: number; w: number }): void {
+    this.forward.copy(FORWARD_LOCAL).applyQuaternion(
+      this.tmpQuat.set(r.x, r.y, r.z, r.w),
+    );
+  }
+  private readonly tmpQuat = new THREE.Quaternion();
+
+  private capturePose(): void {
+    const t = this.chassis.translation();
+    const r = this.chassis.rotation();
+    this.curPos.set(t.x, t.y, t.z);
+    this.curQuat.set(r.x, r.y, r.z, r.w);
+  }
+}

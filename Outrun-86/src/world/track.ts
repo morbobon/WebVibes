@@ -1,0 +1,340 @@
+import * as THREE from 'three';
+import type { SurfaceId, TrackDef } from './trackDef';
+
+export interface SpineSample {
+  x: number; z: number;      // spline point
+  tx: number; tz: number;    // unit tangent (XZ)
+  sx: number; sz: number;    // unit side (XZ, perpendicular)
+  bank: number;              // superelevation, rad (TDD §4.1: curvature-driven, ±12°)
+  curvature: number;         // 1/m, signed (+ = left)
+  t: number;                 // arc parameter 0..1
+  s: number;                 // arc length from start
+}
+
+export interface ColliderSpec {
+  geo: THREE.BufferGeometry;
+  surface: SurfaceId;
+}
+
+export interface ChunkAssets {
+  group: THREE.Group;
+  colliders: ColliderSpec[];
+  /** Spline-space center of the chunk, for the behind-camera hide test. */
+  centerIndex: number;
+}
+
+export type ChunkBuilder = (def: TrackDef, spine: TrackSpine, chunkIndex: number) => ChunkAssets;
+
+/**
+ * The spline spine: resampled Catmull-Rom with arc-length table, frames and
+ * curvature-driven banking (TDD §4.1). Owns surface lookup + poses; geometry
+ * generation lives in the chunk builders (track/terrain/props).
+ */
+export class TrackSpine {
+  readonly samples: SpineSample[] = [];
+  readonly curve: THREE.CatmullRomCurve3;
+  readonly length: number;
+  readonly chunkCount: number;
+
+  constructor(readonly def: TrackDef) {
+    const pts = def.points.map(([x, z]) => new THREE.Vector3(x, 0, z));
+    this.curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
+    this.length = this.curve.getLength();
+    const n = Math.max(64, Math.round(this.length / def.sampleSpacing));
+    const p = new THREE.Vector3();
+    const tan = new THREE.Vector3();
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      this.curve.getPointAt(t, p);
+      this.curve.getTangentAt(t, tan);
+      const len = Math.hypot(tan.x, tan.z) || 1;
+      this.samples.push({
+        x: p.x, z: p.z,
+        tx: tan.x / len, tz: tan.z / len,
+        sx: tan.z / len, sz: -tan.x / len, // perpendicular in XZ
+        bank: 0, curvature: 0, t, s: t * this.length,
+      });
+    }
+    this.computeBanking();
+    this.chunkCount = Math.max(1, Math.ceil(n / Math.round(def.chunkLength / def.sampleSpacing)));
+  }
+
+  /** Signed curvature from tangent deltas, then superelevation (clamped ±maxBank). */
+  private computeBanking(): void {
+    const n = this.samples.length;
+    const k: number[] = new Array(n).fill(0);
+    for (let i = 1; i < n - 1; i++) {
+      const b = this.samples[i], c = this.samples[i + 1];
+      const cross = b.tx * c.tz - b.tz * c.tx;      // 2D tangent cross
+      const dot = b.tx * c.tx + b.tz * c.tz;
+      const seg = Math.hypot(c.x - b.x, c.z - b.z) || 1;
+      k[i] = Math.atan2(cross, dot) / seg;
+    }
+    for (let i = 0; i < n; i++) {
+      const lo = Math.max(0, i - 3), hi = Math.min(n - 1, i + 3);
+      let sum = 0;
+      for (let j = lo; j <= hi; j++) sum += k[j];
+      const curv = sum / (hi - lo + 1);
+      this.samples[i].curvature = curv;
+      this.samples[i].bank = THREE.MathUtils.clamp(
+        Math.atan(curv * this.def.bankK), -this.def.maxBank, this.def.maxBank,
+      );
+    }
+  }
+
+  get roadWidth(): number { return this.def.roadWidth; }
+
+  /** Nearest sample index, moving-hint window with full-scan fallback. */
+  nearestIndex(x: number, z: number, hint: number): number {
+    const n = this.samples.length;
+    const scan = (from: number, to: number): { index: number; dist: number } => {
+      let best = from, bestD = Infinity;
+      for (let q = from; q <= to; q++) {
+        const i = THREE.MathUtils.clamp(q, 0, n - 1);
+        const s = this.samples[i];
+        const d = (s.x - x) * (s.x - x) + (s.z - z) * (s.z - z);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      return { index: best, dist: bestD };
+    };
+    let found = scan(hint - 16, hint + 16);
+    if (found.dist > 120 * 120) found = scan(0, n - 1);
+    return found.index;
+  }
+
+  /** Surface + lateral offset at a world position (off-ribbon = gravel shoulder). */
+  surfaceAt(x: number, z: number, hint: number): { surface: SurfaceId; lateral: number; index: number } {
+    const index = this.nearestIndex(x, z, hint);
+    const s = this.samples[index];
+    const lateral = Math.abs((s.x - x) * s.sx + (s.z - z) * s.sz);
+    let surface: SurfaceId = lateral > this.def.roadWidth / 2 + 0.6 ? 'gravel' : 'asphalt';
+    for (const p of this.def.surfaces) {
+      if (s.t >= p.t0 && s.t <= p.t1) { surface = p.surface; break; }
+    }
+    return { surface, lateral, index };
+  }
+
+  /** Pose (position + yaw) at a sample index; y is the road surface. */
+  poseAt(index: number, out?: THREE.Vector3): { pos: THREE.Vector3; yaw: number } {
+    const s = this.samples[THREE.MathUtils.clamp(index, 0, this.samples.length - 1)];
+    const pos = out ?? new THREE.Vector3();
+    pos.set(s.x, 1.0, s.z);
+    return { pos, yaw: Math.atan2(-s.tx, -s.tz) };
+  }
+
+  chunkOf(index: number): number {
+    const per = Math.round(this.def.chunkLength / this.def.sampleSpacing);
+    return Math.floor(index / per);
+  }
+  samplesPerChunk(): number {
+    return Math.round(this.def.chunkLength / this.def.sampleSpacing);
+  }
+}
+
+/** Tiled procedural road strip: dashed centre line + solid edges (0 bytes downloaded). */
+function makeRoadTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 256;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#3f4551';
+  g.fillRect(0, 0, 128, 256);
+  // asphalt speckle
+  for (let i = 0; i < 900; i++) {
+    const v = 40 + Math.random() * 50;
+    g.fillStyle = `rgba(${v},${v + 4},${v + 10},0.25)`;
+    g.fillRect(Math.random() * 128, Math.random() * 256, 2, 2);
+  }
+  g.fillStyle = '#c8cdd6'; // edge lines
+  g.fillRect(4, 0, 4, 256);
+  g.fillRect(120, 0, 4, 256);
+  g.fillStyle = '#d8b23a'; // centre dashes (tiled 4× along the strip)
+  for (let y = 0; y < 256; y += 64) g.fillRect(61, y, 6, 34);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+let roadTex: THREE.CanvasTexture | null = null;
+
+/**
+ * Road ribbon chunk: banked ribbon along the spine between two samples, with
+ * start/finish strips and a physics trimesh collider (TDD §4.1).
+ */
+export function buildRoadChunk(
+  def: TrackDef, spine: TrackSpine, chunkIndex: number,
+): { group: THREE.Group; colliders: ColliderSpec[] } {
+  const per = spine.samplesPerChunk();
+  const i0 = chunkIndex * per;
+  const i1 = Math.min(spine.samples.length - 1, i0 + per);
+  const group = new THREE.Group();
+  if (i1 <= i0) return { group, colliders: [] };
+
+  roadTex ??= makeRoadTexture();
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  // Banked cross-section: side rolled around the tangent by the bank angle,
+  // so the outer edge lifts (superelevation, TDD §4.1).
+  const pushFrame = (i: number, half: number, yOff: number): void => {
+    const s = spine.samples[i];
+    const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
+    const bx = s.sx * cb, by = sb, bz = s.sz * cb;
+    positions.push(
+      s.x + bx * half, yOff + by * half, s.z + bz * half,
+      s.x - bx * half, yOff - by * half, s.z - bz * half,
+    );
+  };
+
+  const segs = i1 - i0;
+  const vScale = spine.length / 24; // texture tile ~every 24 m
+  for (let i = i0; i <= i1; i++) {
+    pushFrame(i, def.roadWidth / 2, 0.02);
+    const v = ((i - i0) / segs) * vScale;
+    uvs.push(0, v, 1, v);
+  }
+  // Winding: L_i, R_i, L_{i+1} / R_i, R_{i+1}, L_{i+1} — normals up
+  // (tangent × side = +Y; the reverse order faces down and gets culled).
+  for (let i = 0; i < segs; i++) {
+    const a = i * 2;
+    indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.95 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  group.add(mesh);
+
+  const colliders: ColliderSpec[] = [{ geo, surface: 'asphalt' }];
+
+  // start / finish strips
+  const stripMat = new THREE.MeshStandardMaterial({ color: 0xd8dce4, roughness: 0.8 });
+  const addStrip = (from: number, to: number): void => {
+    const sp: number[] = [], su: number[] = [], si: number[] = [];
+    const steps = 4;
+    for (let i = 0; i <= steps; i++) {
+      const idx = Math.round(THREE.MathUtils.lerp(from, to, i / steps));
+      const s = spine.samples[THREE.MathUtils.clamp(idx, 0, spine.samples.length - 1)];
+      const bx = s.sx * Math.cos(s.bank), by = Math.sin(s.bank), bz = s.sz * Math.cos(s.bank);
+      const w = def.roadWidth / 2 - 0.8;
+      sp.push(s.x + bx * w, 0.04 + by * w, s.z + bz * w, s.x - bx * w, 0.04 - by * w, s.z - bz * w);
+      su.push(0, 0, 1, 0);
+      if (i < steps) { const a = i * 2; si.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(su, 2));
+    g.setIndex(si);
+    g.computeVertexNormals();
+    group.add(new THREE.Mesh(g, stripMat));
+  };
+  if (chunkIndex === 0) addStrip(0, 3);
+  if (chunkIndex === spine.chunkCount - 1) addStrip(spine.samples.length - 4, spine.samples.length - 1);
+
+  return { group, colliders };
+}
+
+/**
+ * Chunk ring: active window of 1 behind / 5 ahead along the spline, builds
+ * time-sliced (≤1 chunk per frame), tears down outside the window and hides
+ * chunks behind the camera plane (TDD §4.4).
+ */
+export class ChunkRing<A = unknown> {
+  private readonly groups = new Map<number, THREE.Group>();
+  private readonly assets = new Map<number, A>();
+  private queue: number[] = [];
+  private carChunk = 0;
+
+  constructor(
+    private readonly spine: TrackSpine,
+    private readonly scene: THREE.Scene,
+    private readonly builder: ChunkBuilder,
+    private readonly onAdd: (colliders: ColliderSpec[]) => A,
+    private readonly onRemove: (asset: A) => void,
+    private readonly camera: THREE.Camera,
+  ) {}
+
+  get activeCount(): number { return this.groups.size; }
+  get queuedCount(): number { return this.queue.length; }
+
+  update(): void {
+    const back = 1, ahead = 5;
+    const lo = Math.max(0, this.carChunk - back);
+    const hi = Math.min(this.spine.chunkCount - 1, this.carChunk + ahead);
+
+    // queue missing chunks in distance order
+    const wanted: number[] = [];
+    for (let c = lo; c <= hi; c++) if (!this.groups.has(c) && !this.queue.includes(c)) wanted.push(c);
+    wanted.sort((a, b) => Math.abs(a - this.carChunk) - Math.abs(b - this.carChunk));
+    this.queue.push(...wanted);
+
+    // teardown outside the window
+    for (const c of [...this.groups.keys()]) {
+      if (c < lo || c > hi) this.dispose(c);
+    }
+    this.queue = this.queue.filter(c => c >= lo && c <= hi);
+
+    // build one chunk per frame (amortised ≤ 8 ms/frame, TDD §4.4)
+    const next = this.queue.shift();
+    if (next !== undefined) {
+      const assets = this.builder(this.spine.def, this.spine, next);
+      this.groups.set(next, assets.group);
+      this.assets.set(next, this.onAdd(assets.colliders));
+      this.scene.add(assets.group);
+    }
+
+    // Explicit hide for chunks fully behind the camera plane. Two guards:
+    //  - test the chunk's FAR edge, not its start: a chunk spans 256 m, so
+    //    keying off the start hides the whole chunk (road + ground under the
+    //    car) once the car is ~56 m into it — invisible asphalt;
+    //  - never hide a chunk at or ahead of the car's chunk, so a forward
+    //    ribbon whose far edge wraps behind the camera plane on a hairpin
+    //    can't blank out while still in view. Only the trailing chunk culls.
+    const camPos = this.camera.position;
+    const fwd = new THREE.Vector3();
+    this.camera.getWorldDirection(fwd);
+    for (const [c, group] of this.groups) {
+      if (c >= this.carChunk) { group.visible = true; continue; }
+      const endIdx = Math.min(this.spine.samples.length - 1, (c + 1) * this.spine.samplesPerChunk());
+      const s = this.spine.samples[endIdx];
+      const dx = s.x - camPos.x, dz = s.z - camPos.z;
+      group.visible = dx * fwd.x + dz * fwd.z > -40;
+    }
+  }
+
+  setCarIndex(index: number): void {
+    this.carChunk = this.spine.chunkOf(index);
+  }
+
+  /** Tear down every chunk + collider (track switch / mode teardown). */
+  disposeAll(): void {
+    for (const c of [...this.groups.keys()]) this.dispose(c);
+    this.queue.length = 0;
+  }
+
+  private dispose(c: number): void {
+    const group = this.groups.get(c);
+    if (!group) return;
+    const asset = this.assets.get(c);
+    if (asset !== undefined) this.onRemove(asset);
+    this.assets.delete(c);
+    this.groups.delete(c);
+    this.scene.remove(group);
+    group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry && !m.geometry.userData.shared) m.geometry.dispose();
+      const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+      const kill = (mm: THREE.Material): void => { if (!mm.userData.shared) mm.dispose(); };
+      if (Array.isArray(mat)) mat.forEach(kill);
+      else if (mat) kill(mat);
+    });
+  }
+}

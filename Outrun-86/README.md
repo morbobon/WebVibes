@@ -1,0 +1,62 @@
+# OUTRUN // 86
+
+![OUTRUN // 86 — Week 9-10, City Lights under C64/Synth mode: CRT scanlines and barrel vignette over a rain-soaked neon skyline, chunky pixel gauge cluster, instanced traffic ahead](screenshot.jpeg)
+
+**Status: Week 10 — complete: championship season, meta-save, C64/Synth mode and
+the perf pass.** **Championship** runs a five-event season over the five title
+tracks (sprints on open routes, two laps on loops), points 10-8-6-4-2 plus a
++1 fastest-lap bonus, three rival personalities (aggressive / steady / erratic)
+and a per-round difficulty ramp; season state lives in the **meta-save**
+(`outrun86:save:v1`) so a season resumes across reloads. The **C64 / Synth
+Mode** easter egg (radio widget or key `9`, persisted) appends a CRT
+`ShaderPass` *after* `OutputPass` (scanlines, chromatic aberration, vignette,
+barrel, grain), swaps the vector gauges for a 256×224 pixel canvas cluster in
+the canonical 16-colour VIC-II palette with a 5×7 bitmap font, and plays a
+132 BPM Web-Audio chiptune (pulse-wave bass on i–VI–III–VII, triangle arp,
+noise hats; synthwave variant swaps in saw + sub) ducked ~−8 dB under the
+engine. **Week 10 perf pass:** draw-call audit per track drove an instancing
+refactor — rival and traffic fleets now draw as three `InstancedMeshes` each
+(bodies carry per-instance colour, wheels bake yaw × spin into matrices),
+taking City Lights from 158 to 92 draw calls; post-refactor per-track audit:
+Mountains 54-60, City 92, Bay 75, Highland 79, Nordic 82 (totals include the
+~10-call post chain; scene alone sits inside the §3.9 ≤90 budget), 15-30 k
+triangles per frame. **Timing evidence** (in-page, this dev box):
+`EXT_disjoint_timer_query_webgl2` around the composer render reads
+**p50/p95 2.25 ms GPU** on every sampled track (software-GL quantised; the
+§3.9 budget is ≤8 ms) with CPU render submit p50 0.7 ms / max 1.4 ms, and an
+8.3 s CPU profile of a drive is 92 % idle with no game function above 1.2 %
+self time. Frame *period* here is pinned by the environment's rAF cap (~31 ms);
+on uncapped hardware the 2.25 ms GPU + <1.5 ms submit leave ~28 ms of headroom
+under the 16.7 ms 60 Hz frame. The quality-tier table (§3.9) is live (shadow
+1024²/2048², half particle density on Low, dynamic-res baseline per tier,
+auto-detect from the GL renderer string) and the dynamic-resolution controller
+ignores boot hitches.
+Everything else from Weeks 1-8 stands: Most Wanted pursuit (HeatDirector 1-5),
+Quick Race, **WebSocket multiplayer** (20 Hz snapshots, 120 ms interpolation),
+**Time Trial** ghosts (top-5 localStorage board) and **Drag Race** (staging
+tree, launch window, best-of-3) across five procedural worlds — Mountains,
+City Lights, The Bay (ocean shader), Highland Rally, Nordic Winter Pass.
+All audio is synthesised in Web Audio. Underneath: fixed 60 Hz sim loop,
+Three.js r187 `EffectComposer` chain (MSAA HDR → bloom threshold 1.0 → ACES →
+optional CRT), per-mood PMREM environments, clearcoat paint, chase cam with
+FOV speed curve, and a title screen that *is* the game. The track is fully
+**procedural**: seeded Catmull-Rom spine, 256 m chunks streamed through a
+chunk ring. The car is a real **Rapier ray-cast vehicle**.
+The full lean technical design and 12-week roadmap live in [TDD.md](TDD.md); its
+Appendix A carries the reproduction prompt (it gets inlined into the root README at
+launch, per repo convention).
+
+## Run it
+
+```
+npm install
+npm run dev      # → http://localhost:5173
+```
+
+**Controls:** W/S throttle & brake · A/D steer · Space handbrake · R reset.
+
+Drive **The Mountains** end to end: valley start, three switchbacks, ridge pass. The
+road banks into the corners and the shoulders are gravel (grip drops); the terrain
+follows the banked road plane, so cutting a corner is survivable — wedging under the
+ribbon is not a thing anymore. `window.__outrun.KNOBS` exposes every feel constant
+live in the console; the debug handle goes away with the mode layer.

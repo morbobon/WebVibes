@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OUTRUN // 86 — The Mountains</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; background: #0a0d13; }
+  #app { position: fixed; inset: 0; }
+
+  /* HUD overlay (DOM per TDD §2 — built by src/ui/hud.ts) */
+  #hud {
+    position: fixed; inset: 0; pointer-events: none;
+    font-family: "Consolas", "SF Mono", "Cascadia Code", monospace;
+  }
+  #hud .speed { position: absolute; right: 30px; bottom: 24px; text-align: right; }
+  #hud .speed b {
+    font-size: 56px; font-weight: 700; letter-spacing: -0.02em;
+    background: linear-gradient(92deg, #f7b733, #fc4a1a);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  #hud .speed small { display: block; color: #9aa4b5; font-size: 13px; letter-spacing: 0.25em; margin-top: -4px; }
+  #hud .hint { position: absolute; left: 26px; bottom: 22px; color: #9aa4b5; font-size: 12px; letter-spacing: 0.08em; }
+  #hud .fps { position: absolute; right: 26px; top: 18px; color: #9aa4b5; font-size: 11px; letter-spacing: 0.14em; }
+  #hud .finish {
+    position: absolute; left: 50%; top: 34%; transform: translate(-50%, -50%) scale(0.9);
+    color: #f7b733; font-size: 64px; font-weight: 700; letter-spacing: 0.3em;
+    opacity: 0; transition: opacity 0.4s ease, transform 0.4s ease;
+    text-shadow: 0 0 24px rgba(247, 183, 51, 0.55);
+  }
+  #hud .finish.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  #hud .speed, #hud .hint { transition: opacity 0.5s ease; }
+  /* .off must beat the per-widget .show rules (C64 mode hides vector gauges
+     while the race cluster is live): !important keeps it a one-line rule. */
+  #hud .off { opacity: 0 !important; }
+  /* Week 9 — C64 / Synth mode (§3.8): in-car radio widget + pixel cluster. */
+  #hud .radio {
+    position: absolute; right: 26px; top: 40px; padding: 3px 9px;
+    color: #9aa4b5; font-size: 11px; letter-spacing: 0.22em;
+    border: 1px solid #3a4152; border-radius: 3px; cursor: pointer;
+    background: rgba(8, 10, 16, 0.55); user-select: none;
+    pointer-events: auto; /* #hud is pointer-events:none; the widget must click */
+    transition: color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+  }
+  #hud .radio.on {
+    color: #59ffc2; border-color: #59ffc2;
+    box-shadow: 0 0 8px rgba(89, 255, 194, 0.45);
+  }
+  /* Pixel cluster (§3.8 #2): bottom-centre, clear of countdown/banner/tree/split.
+     Responsive box (canvas intrinsic 256:224 ratio): never an absolute 512px —
+     on small viewports that swallowed half the screen and the results panel. */
+  #hud canvas {
+    position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px;
+    width: min(512px, 36vw, 40vh); height: auto;
+    image-rendering: pixelated; pointer-events: none;
+  }
+
+  /* Heat meter (§5.2) + pursuit result banner (Week 5) */
+  #hud .heat {
+    position: absolute; left: 26px; top: 18px;
+    display: flex; gap: 4px; align-items: center;
+    opacity: 0; transition: opacity 0.4s ease;
+  }
+  #hud .heat.show { opacity: 1; }
+  #hud .heat span { color: #9aa4b5; font-size: 10px; letter-spacing: 0.22em; margin-right: 6px; }
+  #hud .heat i { width: 16px; height: 7px; background: #232a36; transform: skewX(-18deg); }
+  #hud .heat i.on {
+    background: linear-gradient(90deg, #f7b733, #fc4a1a);
+    box-shadow: 0 0 8px rgba(252, 74, 26, 0.6);
+  }
+  #hud .banner {
+    position: absolute; left: 50%; top: 30%; transform: translate(-50%, -50%) scale(0.9);
+    color: #e8ecf3; font-size: 72px; font-weight: 700; letter-spacing: 0.25em;
+    opacity: 0; transition: opacity 0.5s ease, transform 0.5s ease;
+    text-shadow: 0 0 30px rgba(232, 236, 243, 0.4);
+  }
+  #hud .banner.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  #hud .banner.bad { color: #ff5566; text-shadow: 0 0 30px rgba(255, 68, 85, 0.5); }
+
+  /* Race cluster (Week 6, §6): position, countdown, results table */
+  #hud .raceinfo {
+    position: absolute; left: 50%; top: 16px; transform: translateX(-50%);
+    display: flex; align-items: baseline; gap: 10px;
+    opacity: 0; transition: opacity 0.4s ease;
+  }
+  #hud .raceinfo.show { opacity: 1; }
+  #hud .raceinfo b {
+    font-size: 40px; font-weight: 700; letter-spacing: 0.04em;
+    background: linear-gradient(92deg, #f7b733, #fc4a1a);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  #hud .raceinfo span { color: #9aa4b5; font-size: 12px; letter-spacing: 0.2em; }
+  #hud .countdown {
+    position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%) scale(0.8);
+    color: #e8ecf3; font-size: 120px; font-weight: 700; letter-spacing: 0.1em;
+    opacity: 0; transition: opacity 0.18s ease, transform 0.18s ease;
+    text-shadow: 0 0 40px rgba(247, 183, 51, 0.5);
+  }
+  #hud .countdown.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+
+  /* Drag staging tree + gear/RPM + TT splits line (Week 8, §6) */
+  #hud .tree {
+    position: absolute; left: 50%; top: 64px; transform: translateX(-50%);
+    display: flex; gap: 10px; align-items: center;
+    opacity: 0; transition: opacity 0.25s ease;
+  }
+  #hud .tree.show { opacity: 1; }
+  #hud .tree i {
+    width: 18px; height: 18px; border-radius: 50%;
+    background: #232a36; border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  #hud .tree i.on { background: #f7b733; box-shadow: 0 0 14px rgba(247, 183, 51, 0.8); }
+  #hud .tree b {
+    width: 46px; height: 18px; border-radius: 4px; margin-left: 6px;
+    background: #232a36;
+  }
+  #hud .tree b.on { background: #39ff6e; box-shadow: 0 0 16px rgba(57, 255, 110, 0.8); }
+  #hud .tree.foul b.on { background: #ff3344; box-shadow: 0 0 16px rgba(255, 51, 68, 0.9); }
+  #hud .draginfo {
+    position: absolute; left: 24px; bottom: 96px;
+    display: flex; align-items: center; gap: 10px;
+    opacity: 0; transition: opacity 0.25s ease;
+  }
+  #hud .draginfo.show { opacity: 1; }
+  #hud .draginfo b { color: #e8ecf3; font-size: 20px; letter-spacing: 0.12em; }
+  #hud .draginfo .rpm {
+    width: 140px; height: 8px; background: #232a36; border-radius: 4px; overflow: hidden;
+  }
+  #hud .draginfo .rpm i { display: block; height: 100%; background: linear-gradient(90deg, #39ff6e, #f7b733, #fc4a1a); }
+  #hud .split {
+    position: absolute; left: 50%; top: 64px; transform: translateX(-50%);
+    color: #9aa4b5; font-size: 13px; letter-spacing: 0.18em;
+    opacity: 0; transition: opacity 0.25s ease; white-space: nowrap;
+  }
+  #hud .split.show { opacity: 1; }
+  #hud .results {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(0.96);
+    min-width: 380px; padding: 22px 26px;
+    background: rgba(10, 13, 19, 0.82); border: 1px solid rgba(247, 183, 51, 0.25);
+    border-radius: 6px; opacity: 0; transition: opacity 0.4s ease, transform 0.4s ease;
+  }
+  #hud .results.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  #hud .res-row {
+    display: grid; grid-template-columns: 46px 1fr auto; gap: 14px; align-items: baseline;
+    padding: 7px 4px; font-size: 16px; letter-spacing: 0.12em; color: #c6ccd8;
+    border-bottom: 1px solid rgba(154, 164, 181, 0.12);
+  }
+  #hud .res-row:last-child { border-bottom: none; }
+  #hud .res-row.win .res-pos { color: #f7b733; }
+  #hud .res-row.you { color: #fff; }
+  #hud .res-row.you .res-name { color: #fc4a1a; font-weight: 700; }
+  #hud .res-pos { color: #9aa4b5; }
+  #hud .res-time { font-variant-numeric: tabular-nums; }
+
+  /* Title screen overlay (DOM per TDD §3.7 — built by src/ui/titleScreen.ts) */
+  .title-overlay {
+    position: fixed; inset: 0; z-index: 5; pointer-events: none;
+    display: flex; flex-direction: column; gap: 14px;
+    align-items: center; justify-content: center;
+    font-family: "Consolas", "SF Mono", "Cascadia Code", monospace;
+    opacity: 0; transition: opacity 0.6s ease;
+  }
+  .title-overlay.show { opacity: 1; }
+  .title-logo {
+    font-size: 84px; font-weight: 700; letter-spacing: 0.04em;
+    background: linear-gradient(92deg, #f7b733, #fc4a1a);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 26px rgba(252, 74, 26, 0.4));
+  }
+  .title-sub { color: #e8ecf3; letter-spacing: 0.5em; font-size: 15px; text-indent: 0.5em; }
+  .title-mode {
+    display: flex; align-items: center; gap: 18px; margin-top: 8px;
+    font-size: 26px; letter-spacing: 0.18em;
+  }
+  .title-mode .arrow { color: #9aa4b5; font-size: 18px; cursor: pointer; pointer-events: auto; user-select: none; }
+  .title-mode .arrow:hover { color: #f7b733; }
+  .title-mode .mode-name {
+    min-width: 320px; text-align: center; font-weight: 700;
+    background: linear-gradient(92deg, #f7b733, #fc4a1a);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .title-hint { color: #9aa4b5; font-size: 12px; letter-spacing: 0.22em; margin-top: -4px; }
+  .title-prompt {
+    color: #9aa4b5; letter-spacing: 0.3em; font-size: 13px; margin-top: 26px;
+    animation: titleBlink 1.6s ease-in-out infinite;
+  }
+  @keyframes titleBlink { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+
+  /* Loading shell (removed after the first rendered frame) */
+  #loading {
+    position: fixed; inset: 0; z-index: 10;
+    display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center;
+    background: #0a0d13; color: #e8ecf3;
+    font-family: "Consolas", monospace; letter-spacing: 0.35em; font-size: 24px;
+    transition: opacity 0.6s ease;
+  }
+  #loading small { color: #9aa4b5; letter-spacing: 0.22em; font-size: 11px; }
+  #loading.done { opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="hud"></div>
+  <div id="loading">OUTRUN&nbsp;//&nbsp;86<small>WEEK 4 · LOOK PASS</small></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

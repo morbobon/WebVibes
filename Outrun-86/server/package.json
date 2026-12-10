@@ -1,0 +1,14 @@
+{
+  "name": "outrun-86-mp-server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Week 7 MP spike: ws relay server + binary snapshot codec + link test harness.",
+  "scripts": {
+    "start": "node server.mjs",
+    "linktest": "node linktest.mjs"
+  },
+  "dependencies": {
+    "ws": "^8"
+  }
+}

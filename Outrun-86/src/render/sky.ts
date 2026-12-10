@@ -1,0 +1,344 @@
+import * as THREE from 'three';
+import { Sky } from 'three/addons/objects/Sky.js';
+
+// TDD §3.4 — mood presets. Sunset/day moods use the Sky addon tuned for the
+// red-pink OutRun look; night moods use the custom dome shader (§3.6 #1 — the
+// addon has no stars). §3.3: one PMREM bake per preset, cached, never per
+// frame. SkyRig also owns the two real lights (§3.2: moon/sun + hemisphere).
+export type MoodId = 'night' | 'sunset' | 'overcast' | 'twilight';
+
+export interface Mood {
+  sky: 'dome' | 'addon';
+  fog: { color: number; near: number; far: number };
+  background: number;
+  /** renderer.toneMappingExposure for this mood (the Sky addon runs hot). */
+  exposure: number;
+  hemi: { sky: number; ground: number; intensity: number };
+  /** Key light; elevation/azimuth (deg) drive the shadow direction. */
+  sun: { color: number; intensity: number; elevationDeg: number; azimuthDeg: number };
+  dome?: {
+    zenith: number; horizon: number; ground: number;
+    auroraColor: number; starAmount: number; auroraAmount: number;
+    /** xz direction the aurora curtain favours (default -Z). */
+    auroraDir?: [number, number];
+  };
+  addon?: {
+    elevation: number; azimuth: number; turbidity: number;
+    rayleigh: number; mieCoefficient: number; mieDirectionalG: number;
+  };
+}
+
+export const MOODS: Record<MoodId, Mood> = {
+  night: {
+    sky: 'dome',
+    fog: { color: 0x05070c, near: 180, far: 900 },
+    background: 0x05070c,
+    exposure: 1.15,
+    hemi: { sky: 0x35405e, ground: 0x0b0d12, intensity: 0.45 },
+    sun: { color: 0xcfd8ff, intensity: 1.2, elevationDeg: 58, azimuthDeg: 56 },
+    dome: {
+      zenith: 0x070b22, horizon: 0x1b2542, ground: 0x05070c,
+      auroraColor: 0x2effa2, starAmount: 1.0, auroraAmount: 0.45,
+    },
+  },
+  sunset: {
+    sky: 'addon',
+    fog: { color: 0x3d1e2a, near: 150, far: 850 },
+    background: 0x3d1e2a,
+    exposure: 0.55,
+    hemi: { sky: 0x8a5560, ground: 0x24161c, intensity: 0.5 },
+    // Light elevation is a deliberate compromise: the sky sun sits at 4°
+    // (OutRun horizon), the key light at 26° so shadows stay readable.
+    sun: { color: 0xffa263, intensity: 2.4, elevationDeg: 26, azimuthDeg: 205 },
+    addon: {
+      elevation: 4, azimuth: 205, turbidity: 6,
+      rayleigh: 2.2, mieCoefficient: 0.005, mieDirectionalG: 0.85,
+    },
+  },
+  // Week 8 — Highland Rally: overcast gold under a dust-haze fog (TDD §3.4).
+  // Dome, not the addon sky: the Sky addon at overcast turbidity renders a
+  // white haze that doubles as a white PMREM env and washes the frame out;
+  // the dome gradient is controllable and stays under the bloom threshold.
+  overcast: {
+    sky: 'dome',
+    fog: { color: 0x77694f, near: 50, far: 360 },
+    background: 0x77694f,
+    exposure: 0.8,
+    hemi: { sky: 0x8f8468, ground: 0x3a332a, intensity: 0.6 },
+    sun: { color: 0xffd9a0, intensity: 1.3, elevationDeg: 30, azimuthDeg: 230 },
+    dome: {
+      zenith: 0x4a4a52, horizon: 0x8f7f5e, ground: 0x3a332a,
+      auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,
+    },
+  },
+  // Week 8 — Nordic Winter Pass: polar twilight with a strong aurora band.
+  twilight: {
+    sky: 'dome',
+    fog: { color: 0x1a2438, near: 120, far: 650 },
+    background: 0x1a2438,
+    exposure: 1.05,
+    hemi: { sky: 0x5a6a92, ground: 0x2a3040, intensity: 0.55 },
+    sun: { color: 0x9fb8ff, intensity: 0.9, elevationDeg: 12, azimuthDeg: 300 },
+    dome: {
+      zenith: 0x101a3a, horizon: 0x40305e, ground: 0x1a2438,
+      auroraColor: 0x59ffc2, starAmount: 0.8, auroraAmount: 0.8,
+    },
+  },
+};
+
+// ── §3.6 #1 NightDome — gradient + hash stars + aurora band (qvox draft) ──
+// Aurora FBM is sampled on the 3D direction vector (seam-free at the azimuth
+// wrap) and the striation frequency 40·az is a multiple of 2π so even the
+// sin() term stays continuous across the atan() discontinuity.
+const DOME_VERT = /* glsl */ `
+varying vec3 vDir;
+void main() {
+  vec4 worldPos = modelMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vDir = normalize(worldPos.xyz - cameraPosition);
+}
+`;
+
+const DOME_FRAG = /* glsl */ `
+uniform float uTime;
+uniform vec3 uZenith;
+uniform vec3 uHorizon;
+uniform vec3 uGround;
+uniform vec3 uAuroraColor;
+uniform float uStarAmount;
+uniform float uAuroraAmount;
+uniform vec2 uAuroraDir; // sector the curtain favours (xz, normalised)
+varying vec3 vDir;
+
+float hash21(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float hash31(vec3 p) {
+  return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+float vnoise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float n000 = hash31(i);
+  float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+  float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+  float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+  float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+  float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+  float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+  float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+  float x0 = mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y);
+  float x1 = mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y);
+  return mix(x0, x1, f.z);
+}
+
+float fbm(vec3 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int k = 0; k < 3; k++) {
+    v += a * vnoise(p);
+    p = p * 2.02 + vec3(11.3);
+    a *= 0.5;
+  }
+  return v;
+}
+
+// Sparse twinkling stars in one cell layer; density in [0,1] thins the field.
+float starLayer(vec3 dir, float scale, float density) {
+  vec2 sp = vec2(atan(dir.z, dir.x), asin(clamp(dir.y, -1.0, 1.0)));
+  vec2 cell = floor(sp * scale);
+  vec2 f = fract(sp * scale);
+  float h = hash21(cell);
+  vec2 pt = vec2(hash21(cell + 17.13), hash21(cell + 31.71));
+  float d = length(f - pt);
+  float star = smoothstep(0.10, 0.0, d);
+  float twinkle = 0.75 + 0.25 * sin(uTime * (2.0 + 3.0 * hash21(cell + 3.7)) + h * 6.2831);
+  return star * smoothstep(density, density + 0.15, h) * twinkle;
+}
+
+void main() {
+  vec3 dir = normalize(vDir);
+  float t = dir.y;
+
+  // Gradient: horizon -> zenith above, ground fade below the horizon line.
+  vec3 color = mix(uHorizon, uZenith, pow(smoothstep(0.0, 1.0, t), 0.55));
+  color = mix(color, uGround, 1.0 - smoothstep(-0.12, 0.0, t));
+
+  // Stars: two cell scales, masked above the horizon, faded below ~5°.
+  float starMask = pow(max(t, 0.0), 0.7) * smoothstep(0.02, 0.09, t) * uStarAmount;
+  float stars = starLayer(dir, 14.3, 0.86) + 0.6 * starLayer(dir, 35.0, 0.90);
+  color += vec3(0.85, 0.90, 1.0) * stars * starMask;
+
+  // Aurora: curtain band ~8-45° elevation, favoured sector, 3D FBM folds.
+  float el = asin(clamp(t, -1.0, 1.0));
+  float band = smoothstep(0.14, 0.32, el) * (1.0 - smoothstep(0.55, 0.79, el));
+  float north = smoothstep(0.05, 0.85, dot(dir.xz, uAuroraDir));
+  float f = fbm(vec3(dir.x * 3.0 + uTime * 0.015, dir.y * 2.5, dir.z * 3.0));
+  float rays = 0.55 + 0.45 * sin(atan(dir.z, dir.x) * 40.0 + f * 6.0);
+  color += uAuroraColor * uAuroraAmount * band * north * f * rays;
+
+  gl_FragColor = vec4(color, 1.0); // linear; OutputPass tone-maps at the end
+}
+`;
+
+export function createNightDomeMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: DOME_VERT,
+    fragmentShader: DOME_FRAG,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uZenith: { value: new THREE.Color(0x070b22) },
+      uHorizon: { value: new THREE.Color(0x1b2542) },
+      uGround: { value: new THREE.Color(0x05070c) },
+      uAuroraColor: { value: new THREE.Color(0x2effa2) },
+      uStarAmount: { value: 1.0 },
+      uAuroraAmount: { value: 0.45 },
+      uAuroraDir: { value: new THREE.Vector2(0, -1) },
+    },
+  });
+}
+
+/** Push a mood's dome palette into the shared shader uniforms. */
+function applyDomeUniforms(mat: THREE.ShaderMaterial, d: NonNullable<Mood['dome']>): void {
+  (mat.uniforms.uZenith.value as THREE.Color).setHex(d.zenith);
+  (mat.uniforms.uHorizon.value as THREE.Color).setHex(d.horizon);
+  (mat.uniforms.uGround.value as THREE.Color).setHex(d.ground);
+  (mat.uniforms.uAuroraColor.value as THREE.Color).setHex(d.auroraColor);
+  mat.uniforms.uStarAmount.value = d.starAmount;
+  mat.uniforms.uAuroraAmount.value = d.auroraAmount;
+  (mat.uniforms.uAuroraDir.value as THREE.Vector2).set(
+    d.auroraDir?.[0] ?? 0, d.auroraDir?.[1] ?? -1,
+  );
+}
+
+/** Elevation/azimuth (deg) → unit direction, three's Sky-addon convention. */
+function sunDir(elevationDeg: number, azimuthDeg: number, out: THREE.Vector3): THREE.Vector3 {
+  const phi = THREE.MathUtils.degToRad(90 - elevationDeg);
+  const theta = THREE.MathUtils.degToRad(azimuthDeg);
+  return out.setFromSphericalCoords(1, phi, theta);
+}
+
+export class SkyRig {
+  readonly sun: THREE.DirectionalLight;
+  private readonly scene: THREE.Scene;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly hemi: THREE.HemisphereLight;
+  private readonly domeMat: THREE.ShaderMaterial;
+  private readonly dome: THREE.Mesh;
+  private readonly addon: Sky;
+  private readonly pmrem: THREE.PMREMGenerator;
+  private readonly envCache = new Map<MoodId, THREE.Texture>();
+  private readonly tmpDir = new THREE.Vector3();
+  private mood: Mood = MOODS.night;
+  private elapsed = 0;
+
+  constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+    this.scene = scene;
+    this.renderer = renderer;
+
+    // §3.2 light budget: one shadow-casting key + one hemisphere, nothing else.
+    this.hemi = new THREE.HemisphereLight(0x35405e, 0x0b0d12, 0.45);
+    this.sun = new THREE.DirectionalLight(0xcfd8ff, 1.2);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(1024, 1024);
+    const sc = this.sun.shadow.camera;
+    sc.left = -40; sc.right = 40; sc.top = 40; sc.bottom = -40;
+    sc.near = 1; sc.far = 400;
+    this.sun.shadow.normalBias = 0.025; // PCF acne guard (Week-4 look pass)
+    scene.add(this.hemi, this.sun, this.sun.target);
+
+    // Both skies are camera-centred each frame; exactly one is visible.
+    this.domeMat = createNightDomeMaterial();
+    this.dome = new THREE.Mesh(new THREE.SphereGeometry(1200, 32, 16), this.domeMat);
+    this.dome.renderOrder = -2;
+    this.dome.frustumCulled = false;
+    this.addon = new Sky();
+    this.addon.scale.setScalar(1600); // box corners stay inside the 1400 far plane
+    this.addon.renderOrder = -2;
+    this.addon.frustumCulled = false;
+    scene.add(this.dome, this.addon);
+
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+  }
+
+  /**
+   * Quality tier (§3.9 W10): shadow-map resolution — 1024² on Low, 2048² on
+   * Medium/High. Disposes the old map so three reallocates at the new size.
+   */
+  setShadowRes(size: number): void {
+    if (this.sun.shadow.mapSize.width === size) return;
+    this.sun.shadow.mapSize.set(size, size);
+    this.sun.shadow.map?.dispose();
+    this.sun.shadow.map = null;
+  }
+
+  /** Bake (once) and cache the PMREM env for a mood (§3.3 — never per frame). */
+  prewarm(id: MoodId): void {
+    if (this.envCache.has(id)) return;
+    const mood = MOODS[id];
+    const envScene = new THREE.Scene();
+    if (mood.sky === 'addon' && mood.addon) {
+      const s = new Sky();
+      s.scale.setScalar(600);
+      this.applyAddon(s, mood.addon);
+      envScene.add(s);
+    } else if (mood.dome) {
+      applyDomeUniforms(this.domeMat, mood.dome);
+      envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), this.domeMat));
+    }
+    const rt = this.pmrem.fromScene(envScene, 0, 0.1, 2000);
+    this.envCache.set(id, rt.texture);
+  }
+
+  setMood(id: MoodId): void {
+    const mood = MOODS[id];
+    this.mood = mood;
+    this.prewarm(id);
+
+    this.scene.background = new THREE.Color(mood.background);
+    const fog = new THREE.Fog(mood.fog.color, mood.fog.near, mood.fog.far);
+    this.scene.fog = fog;
+    this.renderer.toneMappingExposure = mood.exposure;
+
+    this.hemi.color.setHex(mood.hemi.sky);
+    this.hemi.groundColor.setHex(mood.hemi.ground);
+    this.hemi.intensity = mood.hemi.intensity;
+    this.sun.color.setHex(mood.sun.color);
+    this.sun.intensity = mood.sun.intensity;
+
+    this.dome.visible = mood.sky === 'dome';
+    this.addon.visible = mood.sky === 'addon';
+    if (mood.dome) applyDomeUniforms(this.domeMat, mood.dome);
+    if (mood.addon) this.applyAddon(this.addon, mood.addon);
+
+    this.scene.environment = this.envCache.get(id) ?? null;
+  }
+
+  /** Per-frame: camera-centre the skies, follow the car with the key light. */
+  update(dt: number, carPos: THREE.Vector3, cameraPos: THREE.Vector3): void {
+    this.elapsed += dt;
+    this.domeMat.uniforms.uTime.value = this.elapsed;
+    this.dome.position.copy(cameraPos);
+    this.addon.position.copy(cameraPos);
+    sunDir(this.mood.sun.elevationDeg, this.mood.sun.azimuthDeg, this.tmpDir);
+    this.sun.position.copy(carPos).addScaledVector(this.tmpDir, 200);
+    this.sun.target.position.copy(carPos);
+  }
+
+  private applyAddon(sky: Sky, a: NonNullable<Mood['addon']>): void {
+    const u = sky.material.uniforms;
+    u.turbidity.value = a.turbidity;
+    u.rayleigh.value = a.rayleigh;
+    u.mieCoefficient.value = a.mieCoefficient;
+    u.mieDirectionalG.value = a.mieDirectionalG;
+    const phi = THREE.MathUtils.degToRad(90 - a.elevation);
+    const theta = THREE.MathUtils.degToRad(a.azimuth);
+    (u.sunPosition.value as THREE.Vector3).setFromSphericalCoords(1, phi, theta);
+  }
+}

@@ -1,0 +1,592 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { TrackSpine, ChunkRing, buildRoadChunk } from './world/track';
+import type { ChunkBuilder } from './world/track';
+import { TRACKS, type TrackDef } from './world/trackDef';
+import { buildTerrainChunk } from './world/terrain';
+import { buildPropsChunk } from './world/props';
+import { buildCityPropsChunk } from './world/cityProps';
+import { buildBayPropsChunk } from './world/bayProps';
+import { buildHighlandPropsChunk } from './world/highlandProps';
+import { buildNordicPropsChunk } from './world/nordicProps';
+import { updateOcean } from './render/shaders/ocean';
+import { WeatherSystem } from './world/weather';
+import { addRidgeImpostor } from './render/effects/impostors';
+import { SkyRig, type MoodId } from './render/sky';
+import { RenderKit } from './render/renderer';
+import { ChaseCam } from './render/cameraRig';
+import { Loop, STEP } from './core/loop';
+import { Input } from './core/input';
+import { Hud } from './ui/hud';
+import { TitleScreen } from './ui/titleScreen';
+import { initRapier, PhysicsWorld } from './physics/world';
+import { RapierVehicle, KNOBS } from './physics/vehicle';
+import { Car } from './cars/controller';
+import { TrafficFleet } from './ai/traffic';
+import { RivalFleet } from './ai/rivals';
+import { MPClient, RemoteFleet, SEND_INTERVAL } from './net/client';
+import { MostWanted } from './modes/mostWanted';
+import { QuickRace } from './modes/quickRace';
+import { TimeTrial } from './modes/timeTrial';
+import { DragRace } from './modes/dragRace';
+import { modeInfo, type ModeId } from './modes/registry';
+import { Championship, standingsLine, CHAMP_ROUNDS } from './modes/championship';
+import { SPRINT_CONFIG } from './race/race';
+import { loadSave, patchSave, type SaveData, type TierPref } from './game/save';
+import { EngineSynth } from './audio/engine';
+import { SirenSynth } from './audio/siren';
+import { Chiptune } from './audio/chiptune';
+import { PixelGauges } from './ui/pixelGauges';
+import { createCRTPass } from './render/post/crtPass';
+
+// Prototype-only console handle; removed with the mode layer (Week 5).
+declare global {
+  interface Window { __outrun?: Record<string, unknown> }
+}
+
+async function boot(): Promise<void> {
+  await initRapier(); // WASM decode before the first frame (TDD §1)
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05070c);
+  scene.fog = new THREE.Fog(0x05070c, 180, 900);
+
+  const camera = new THREE.PerspectiveCamera(
+    62, window.innerWidth / window.innerHeight, 0.3, 1400,
+  );
+  const kit = new RenderKit(document.getElementById('app')!, scene, camera);
+  window.addEventListener('resize', () => kit.resize());
+
+  // ── world: spine + chunk ring (TDD §4) ────────────────────────────────────
+  let spine = new TrackSpine(TRACKS.mountains);
+  const physics = new PhysicsWorld();
+  const builder: ChunkBuilder = (def, sp, chunkIndex) => {
+    const road = buildRoadChunk(def, sp, chunkIndex);
+    const terrain = buildTerrainChunk(def, sp, chunkIndex);
+    // Per-track roadside dressing (TDD §4.2 track table).
+    const props = def.id === 'city' ? buildCityPropsChunk(def, sp, chunkIndex)
+      : def.id === 'bay' ? buildBayPropsChunk(def, sp, chunkIndex)
+      : def.id === 'highland' ? buildHighlandPropsChunk(def, sp, chunkIndex)
+      : def.id === 'nordic' ? buildNordicPropsChunk(def, sp, chunkIndex)
+      : def.id === 'drag' ? { group: new THREE.Group() } // bare strip, no scatter
+      : buildPropsChunk(def, sp, chunkIndex);
+    const group = new THREE.Group();
+    group.add(road.group, terrain.group, props.group);
+    return {
+      group,
+      colliders: [...road.colliders, ...terrain.colliders],
+      centerIndex: chunkIndex * sp.samplesPerChunk(),
+    };
+  };
+  let ring = new ChunkRing(
+    spine, scene, builder,
+    (specs) => physics.addColliderSpecs(specs),
+    (colliders) => physics.removeColliders(colliders),
+    camera,
+  );
+  const ridge = addRidgeImpostor(scene);
+  const weather = new WeatherSystem(scene);
+
+  // Signature title look (§3.7): sunset over the mountains. The flat, open
+  // city horizon puts the low sun in frame and blows out under bloom, so the
+  // downtown menu rides its night mood instead. The ridge ring stays on every
+  // track — it is the horizon filler behind the start-line void.
+  const titleMood = (def: TrackDef): MoodId => (def.id === 'mountains' ? 'sunset' : def.mood);
+
+  /** Week 8 weather particles per track (TDD §5): Nordic blizzard, city shower. */
+  const applyWeather = (trackId: string): void => {
+    if (trackId === 'nordic') weather.setWeather('snow', 1);
+    else if (trackId === 'city') weather.setWeather('rain', 0.5);
+    else weather.setWeather('none', 0);
+  };
+
+  // ── look pass (TDD §3.3/§3.4): mood presets + cached PMREM envs ───────────
+  const sky = new SkyRig(scene, kit.renderer);
+  sky.prewarm('night'); // bake both envs behind the loading screen
+  sky.prewarm('sunset');
+
+  const vehicle = new RapierVehicle(physics, spine);
+  const car = new Car(scene, vehicle);
+
+  const cam = new ChaseCam(camera);
+  const input = new Input();
+  // ── meta-save + C64 / Synth mode (§3.8 / §7 W9) ───────────────────────────
+  let saveData: SaveData = loadSave();
+  let chiptune: Chiptune | null = null;
+  const setC64 = (on: boolean): void => {
+    saveData = patchSave({ c64: on });
+    kit.setSynth(on);           // CRT pass appended after OutputPass (§3.8 #1)
+    hud.setPixelGauges(on);     // pixel cluster swaps in for the vector gauges
+    hud.setRadio(on);
+    if (chiptune) { if (on) chiptune.start(); else chiptune.stop(); }
+  };
+  const hud = new Hud(document.getElementById('hud')!, () => setC64(!saveData.c64));
+  hud.setGameplay(false); // title first (§3.7)
+  const gauges = new PixelGauges(document.getElementById('hud')!);
+  kit.setSynth(saveData.c64);   // persisted easter-egg state (§3.8)
+  hud.setPixelGauges(saveData.c64);
+  hud.setRadio(saveData.c64);
+
+  // ── quality tiers (§3.9, W10): shadow res · particle density · res baseline ─
+  // 'auto' probes the GL renderer string; Low halves weather particles and
+  // drops the dynamic-res baseline to the 0.75 floor. The Clouds column of the
+  // tier table has no target system in this build (sky dome + one ridge
+  // impostor), so tiers only touch the three knobs that exist.
+  let tierId: 'low' | 'medium' | 'high' = 'high';
+  const detectTier = (): 'low' | 'medium' | 'high' => {
+    try {
+      const gl = kit.renderer.getContext();
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+      if (/swiftshader|llvmpipe|software/i.test(name)) return 'low';
+      if (/intel|iris|uhd/i.test(name)) return 'medium';
+      return 'high';
+    } catch {
+      return 'high';
+    }
+  };
+  const applyTier = (pref: TierPref): void => {
+    tierId = pref === 'auto' ? detectTier() : pref;
+    if (tierId === 'low') { sky.setShadowRes(1024); weather.setDensity(0.5); kit.setResStart(2); }
+    else if (tierId === 'medium') { sky.setShadowRes(2048); weather.setDensity(1); kit.setResStart(1); }
+    else { sky.setShadowRes(2048); weather.setDensity(1); kit.setResStart(0); }
+  };
+  applyTier(saveData.tier);
+
+  // ── audio: 100 % Web Audio, created on the first user gesture (§5) ────────
+  let audioCtx: AudioContext | null = null;
+  let engine: EngineSynth | null = null;
+  let siren: SirenSynth | null = null;
+  const ensureAudio = (): void => {
+    if (audioCtx) return;
+    audioCtx = new AudioContext();
+    engine = new EngineSynth(audioCtx);
+    siren = new SirenSynth(audioCtx);
+    // §3.8 #3: music bed under the engine, ducked by engine level.
+    chiptune = new Chiptune(audioCtx, audioCtx.destination);
+    if (saveData.c64) chiptune.start();
+  };
+
+  // ── title ↔ mode state machine (§3.7 / §6) ────────────────────────────────
+  let mode: 'title' | 'drive' | 'result' = 'title';
+  let activeModeId: ModeId = 'mostWanted';
+  let mw: MostWanted | null = null;
+  let qr: QuickRace | null = null;
+  let traffic: TrafficFleet | null = null;
+  let mp: MPClient | null = null;
+  let tt: TimeTrial | null = null;
+  let drag: DragRace | null = null;
+  let champ: Championship | null = null;
+  let resultShown = false;
+  let sendAcc = 0; // 20 Hz snapshot accumulator (Week 7)
+  let oceanT = 0;  // ocean wave clock (Week 8)
+
+  /** Player's arc-length position (m) along the current spine. */
+  const playerArc = (): number => spine.samples[vehicle.sampleIndex].s;
+
+  const fmtClock = (t: number | null): string =>
+    t === null ? '—' : `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+
+  /** Time-trial HUD line: run clock, stored best, sector deltas. */
+  const ttLine = (run: TimeTrial): string => {
+    const splits = run.splits.map((sp, i) => {
+      if (sp === null) return `S${i + 1} —`;
+      const d = run.deltas[i];
+      return `S${i + 1} ${d === null ? fmtClock(sp) : `${d >= 0 ? '+' : ''}${d.toFixed(2)}`}`;
+    }).join(' ');
+    return `TT ${fmtClock(run.clock)} · BEST ${fmtClock(run.bestTime)} · ${splits}`;
+  };
+
+  const teardownModes = (): void => {
+    mw?.dispose(); mw = null;
+    qr?.dispose(); qr = null;
+    mp?.close(); mp = null;
+    tt?.dispose(); tt = null;
+    drag?.dispose(); drag = null;
+    traffic?.dispose(); traffic = null;
+  };
+
+  const startMode = (modeId: ModeId): void => {
+    ensureAudio();
+    engine?.resume();
+    siren?.resume();
+    activeModeId = modeId;
+    mode = 'drive';
+    sky.setMood(spine.def.mood);
+    hud.setGameplay(true);
+    hud.banner(null);
+    hud.hideResults();
+    car.idleBob(null);
+    cam.snap();
+    teardownModes();
+    resultShown = false;
+
+    const info = modeInfo(modeId);
+    if (modeId === 'mostWanted') {
+      hud.setHeat(1);
+      hud.setRace(null);
+      hud.setCountdown(null);
+      mw = new MostWanted(scene, physics, spine, vehicle);
+      mw.start(vehicle.sampleIndex);
+    } else if (modeId === 'multiplayer') {
+      hud.setHeat(null);
+      hud.setRace(1, 2);
+      hud.setCountdown(null);
+      mp = new MPClient(scene, spine);
+      qr = new QuickRace(spine, vehicle, new RemoteFleet(scene, spine, mp), SPRINT_CONFIG);
+      qr.start(playerArc());
+      mp.connect('default', 'RACER');
+    } else if (modeId === 'timeTrial') {
+      hud.setHeat(null);
+      hud.setRace(null);
+      hud.setCountdown(null);
+      tt = new TimeTrial(scene, spine, vehicle, spine.def.id);
+      tt.start();
+    } else if (modeId === 'drag') {
+      hud.setHeat(null);
+      hud.setRace(null);
+      hud.setCountdown(null);
+      hud.setSplit(null);
+      if (spine.def.id !== 'drag') rebuildWorld(TRACKS.drag);
+      drag = new DragRace(scene, spine, vehicle);
+      drag.start();
+    } else if (modeId === 'championship') {
+      hud.setHeat(null);
+      hud.setRace(null);
+      hud.setCountdown(null);
+      hud.setSplit(null);
+      // Resume an in-progress season, else open a fresh one (save keeps the
+      // completed-season count). (§6.2 five-event season.)
+      const saved = saveData.championship;
+      const resumed = saved !== null && saved.round > 0 && saved.round < CHAMP_ROUNDS.length;
+      champ = new Championship(resumed ? saved : {
+        round: 0, points: {}, fastestLap: {}, seasons: saved?.seasons ?? 0,
+      });
+      startRound();
+    } else {
+      hud.setHeat(null);
+      hud.setRace(1, info.rivals + 1);
+      qr = new QuickRace(spine, vehicle, new RivalFleet(scene, spine, info.rivals), SPRINT_CONFIG);
+      qr.start(playerArc());
+    }
+    // Week 6 — downtown civvies + light phases ride along on City Lights.
+    // (Championship rounds already line traffic up inside startRound.)
+    if (spine.def.id === 'city' && !traffic) traffic = new TrafficFleet(scene, spine);
+  };
+
+  /** Championship: line up round N's race on its venue track (§6.2). */
+  const startRound = (): void => {
+    if (!champ) return;
+    const trackId = champ.trackId;
+    if (spine.def.id !== trackId) rebuildWorld(TRACKS[trackId]);
+    qr?.dispose(); qr = null;
+    traffic?.dispose();
+    traffic = spine.def.id === 'city' ? new TrafficFleet(scene, spine) : null;
+    mode = 'drive';
+    activeModeId = 'championship';
+    sky.setMood(spine.def.mood);
+    hud.setGameplay(true);
+    hud.banner(null); // the previous round's DONE/CHAMPION banner must not linger
+    hud.hideResults();
+    hud.setSplit(null);
+    hud.setCountdown(null);
+    hud.setRace(1, 4);
+    car.idleBob(null);
+    cam.snap();
+    resultShown = false;
+    qr = new QuickRace(spine, vehicle, champ.makeFleet(scene, spine), champ.raceConfig(spine));
+    qr.start(playerArc());
+  };
+
+  const backToTitle = (): void => {
+    teardownModes();
+    engine?.stop();
+    siren?.stop();
+    mode = 'title';
+    hud.setGameplay(false);
+    hud.banner(null);
+    sky.setMood(titleMood(spine.def));
+    vehicle.reset(spine.def.spawnIndex);
+    for (let i = 0; i < 90; i++) {
+      vehicle.step(STEP, { throttle: 0, brake: 0, steer: 0, handbrake: false });
+    }
+    car.applyRenderPose(1);
+    title.enter(car.renderPos, car.renderYaw, spine.def.name);
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Digit9') { setC64(!saveData.c64); return; } // §3.8 easter egg
+    if (mode === 'result' && (e.code === 'Enter' || e.code === 'NumpadEnter')) {
+      // Mid-season the result screen's Enter advances to the next event.
+      if (activeModeId === 'championship' && champ && !champ.seasonOver) startRound();
+      else backToTitle();
+    }
+  });
+
+  /**
+   * Rebuild the world behind the menu for a newly-selected track (title only):
+   * tear the chunk ring down (chunks + colliders), swap the spine, re-seat the
+   * car, then repeat boot's pre-stream + settle ritual so the menu never shows
+   * pop-in or a car falling through an unbuilt world.
+   */
+  /**
+   * Tear the world down and rebuild it on `def`: chunk ring + colliders out,
+   * new spine in, car re-seated, then boot's pre-stream + settle ritual so
+   * nothing ever shows pop-in or a car falling through an unbuilt world.
+   */
+  const rebuildWorld = (def: TrackDef): void => {
+    ring.disposeAll();
+    traffic?.dispose(); traffic = null;
+    spine = new TrackSpine(def);
+    ring = new ChunkRing(
+      spine, scene, builder,
+      (specs) => physics.addColliderSpecs(specs),
+      (colliders) => physics.removeColliders(colliders),
+      camera,
+    );
+    vehicle.setTrack(spine);                // re-seat + standstill on new spawn
+    applyWeather(def.id);
+    ring.setCarIndex(vehicle.sampleIndex);
+    for (let k = 0; k < 12; k++) ring.update();
+    for (let i = 0; i < 90; i++) {
+      vehicle.step(STEP, { throttle: 0, brake: 0, steer: 0, handbrake: false });
+    }
+    car.applyRenderPose(1);
+  };
+
+  const loadTrack = (trackId: string): void => {
+    if (mode !== 'title') return;
+    const def = TRACKS[trackId];
+    if (!def || def.id === spine.def.id) return;
+    rebuildWorld(def);
+    sky.setMood(titleMood(def));
+    title.rebuildScene(car.renderPos, car.renderYaw);
+  };
+
+  const title = new TitleScreen(scene, camera, startMode, loadTrack);
+
+  let fps = 60;
+  let firstFrame = true;
+
+  // Pre-stream the spawn chunks FIRST (colliders land synchronously, ≤1 chunk
+  // per update), then settle the car on its suspension — the title scene must
+  // never show pop-in or a car falling through a not-yet-built world.
+  ring.setCarIndex(vehicle.sampleIndex);
+  for (let k = 0; k < 12; k++) ring.update();
+  vehicle.reset();
+  for (let i = 0; i < 90; i++) {
+    vehicle.step(STEP, { throttle: 0, brake: 0, steer: 0, handbrake: false });
+  }
+  car.applyRenderPose(1); // refresh renderPos/renderYaw off the settled pose
+  sky.setMood(titleMood(spine.def)); // the signature OutRun preset (§3.7)
+  applyWeather(spine.def.id);
+  title.enter(car.renderPos, car.renderYaw, spine.def.name);
+
+  const playerPos = new THREE.Vector3();
+
+  const loop = new Loop(
+    (dt) => {
+      if (mode === 'title') return; // parked: no sim while the menu orbits
+      if (input.consumeReset()) {
+        vehicle.reset();
+        cam.snap();
+        mw?.onPlayerReset(vehicle.sampleIndex);
+      }
+      // The player is held during the race countdown and coasts to a stop once
+      // they've crossed the line; otherwise Car.step owns steering smoothing.
+      const held = qr !== null && (qr.phase === 'countdown' || qr.playerFinished);
+      if (drag && mode === 'drive') {
+        // Drag shapes its own controls: launch gate, shift cut, torque curve.
+        drag.setThrottleHeld(input.throttle);
+        vehicle.step(dt, drag.controls(input, vehicle.forwardSpeed));
+      } else if (mode === 'result' || held) {
+        vehicle.step(dt, { throttle: 0, brake: 1, steer: 0, handbrake: false });
+      } else {
+        car.step(dt, input);
+      }
+      ring.setCarIndex(vehicle.sampleIndex);
+      if (mw) {
+        const t = vehicle.chassis.translation();
+        playerPos.set(t.x, t.y, t.z);
+        const s = spine.surfaceAt(t.x, t.z, vehicle.sampleIndex);
+        mw.update(dt, {
+          idx: vehicle.sampleIndex,
+          lateral: s.lateral,
+          speed: vehicle.forwardSpeed,
+          pos: playerPos,
+          throttle: input.throttle,
+        });
+      } else if (qr) {
+        qr.update(dt, playerArc(), vehicle.forwardSpeed);
+      } else if (tt && mode === 'drive') {
+        const t = vehicle.chassis.translation();
+        playerPos.set(t.x, t.y, t.z);
+        tt.update(dt, playerArc(), playerPos, car.renderYaw, vehicle.forwardSpeed);
+      }
+      if (drag) drag.update(dt, playerArc());
+      traffic?.update(dt);
+      // Week 7 — 20 Hz snapshot relay off the fixed sim clock (TDD §6): the
+      // accumulator keeps the send rate steady through frame hitches.
+      if (mp) {
+        sendAcc += dt;
+        if (sendAcc >= SEND_INTERVAL) {
+          sendAcc %= SEND_INTERVAL;
+          const t = vehicle.chassis.translation();
+          mp.send(t.x, t.y, t.z, car.renderYaw, vehicle.forwardSpeed,
+            input.throttle ? 1 : 0, input.brake ? 1 : 0, input.steer);
+        }
+      }
+    },
+    (alpha, frameDt) => {
+      kit.tick(frameDt);
+      fps += (1 / Math.max(frameDt, 1e-4) - fps) * 0.05;
+
+      car.applyRenderPose(alpha);
+      if (mode === 'title') {
+        car.idleBob(title.elapsed); // §3.7 suspension breathing
+        title.update(frameDt);      // owns the camera while active
+      } else {
+        cam.update(frameDt, car.renderPos, car.renderYaw, car.speed);
+      }
+
+      sky.update(frameDt, car.renderPos, camera.position);
+      ridge.position.set(camera.position.x, ridge.position.y, camera.position.z);
+      weather.update(frameDt, camera.position); // Week 8 particles follow the car
+      oceanT += frameDt;
+      updateOcean(oceanT);
+
+      // audio: engine RPM/load/wind; siren only in the pursuit (§5.2)
+      if (mode !== 'title' && engine) {
+        const rpm01 = THREE.MathUtils.clamp(Math.abs(car.speed) / 70, 0, 1);
+        engine.update(rpm01, input.throttle ? 1 : 0.35, rpm01);
+        chiptune?.setEngineLevel(rpm01); // music duck under the engine (§3.8 #3)
+        const dir = mw?.director;
+        siren?.update(
+          !!dir && mode === 'drive' && dir.result === null && dir.heat > 0,
+          dir?.nearestDist ?? 999,
+          dir?.approachRate ?? 0,
+        );
+      }
+
+      ring.update();
+
+      // HUD cluster per mode
+      if (mode !== 'title') {
+        if (mw) {
+          hud.setHeat(mw.result === null ? mw.heat : null);
+        } else if (qr) {
+          if (qr.phase === 'countdown') {
+            hud.setCountdown(String(Math.min(3, Math.ceil(qr.countdownLeft))));
+          } else if (qr.phase === 'racing' && qr.clock < 0.7) {
+            hud.setCountdown('GO');
+          } else {
+            hud.setCountdown(null);
+          }
+          hud.setRace(qr.position, activeModeId === 'multiplayer'
+            ? Math.max(2, qr.director.racers.length)
+            : modeInfo(activeModeId).rivals + 1);
+        } else if (tt && mode === 'drive') {
+          hud.setDrag(null);
+          hud.setSplit(ttLine(tt));
+        } else if (drag && mode === 'drive') {
+          hud.setDrag(drag.phase === 'matchOver' ? null : drag.hud);
+          hud.setSplit(drag.phase === 'matchOver' ? null : drag.splitText);
+        }
+      }
+
+      // result transitions
+      if (mode === 'drive') {
+        if (qr && qr.finished && !resultShown) {
+          resultShown = true;
+          mode = 'result';
+          hud.setCountdown(null);
+          if (qr.results) {
+            if (champ) {
+              const award = champ.award(qr.results, qr.director.racers);
+              saveData = patchSave({ championship: { ...champ.save } });
+              hud.setSplit(standingsLine(award));
+              hud.banner(champ.seasonOver ? 'CHAMPION' : `ROUND ${award.round + 1} DONE`, false);
+            } else {
+              const you = qr.results.find(r => r.isPlayer);
+              hud.banner(you && you.position === 1 ? 'WINNER' : 'FINISH', false);
+            }
+            hud.showResults(qr.results);
+          }
+        } else if (mw && mw.result && !resultShown) {
+          resultShown = true;
+          mode = 'result';
+          hud.banner(mw.result === 'escaped' ? 'ESCAPED' : 'BUSTED', mw.result === 'busted');
+        } else if (tt && tt.finished && !resultShown) {
+          resultShown = true;
+          mode = 'result';
+          hud.setSplit(null);
+          const rec = tt.bestTime !== null && tt.finishTime !== null
+            && Math.abs(tt.bestTime - tt.finishTime) < 1e-6;
+          hud.banner(rec ? 'NEW RECORD' : 'RUN COMPLETE', false);
+        } else if (drag && drag.phase === 'matchOver' && !resultShown) {
+          resultShown = true;
+          mode = 'result';
+          hud.setDrag(null);
+          hud.setSplit(null);
+          const won = drag.playerWins > drag.aiWins;
+          hud.banner(won ? 'WINNER' : 'RIVAL WINS', !won);
+          hud.showResults(drag.results.map((r, i) => ({
+            position: r.playerWon ? 1 : 2,
+            name: `RUN ${i + 1}`,
+            isPlayer: true,
+            time: r.playerTime,
+            gap: 0,
+            finished: r.playerTime !== null,
+          })));
+        }
+      }
+
+      // C64 cluster (TDD §3.8 #2): pixel gauges replace the vector ones.
+      gauges.setVisible(saveData.c64 && mode !== 'title');
+      if (saveData.c64 && mode !== 'title') {
+        const clock = qr ? qr.clock : tt && mode === 'drive' ? tt.clock : 0;
+        gauges.draw({
+          speedKmh: Math.round(Math.abs(car.speed) * 3.6),
+          position: qr ? `P${qr.position}/${modeInfo(activeModeId).rivals + 1}` : '',
+          time: fmtClock(clock),
+          heat: mw ? mw.heat : null,
+        });
+      }
+
+      hud.update(mode === 'drive' ? car.speed : 0, fps);
+      kit.render();
+
+      if (firstFrame) {
+        firstFrame = false;
+        const el = document.getElementById('loading');
+        if (el) {
+          el.classList.add('done');
+          setTimeout(() => el.remove(), 700);
+        }
+      }
+    },
+  );
+  loop.start();
+
+  // Expose internals for console poking during tuning weeks. spine/ring are
+  // getters: loadTrack reassigns them on a track switch.
+  window.__outrun = {
+    THREE, RAPIER, scene, camera, kit, car, vehicle, physics, input, KNOBS,
+    sky, title, get mode() { return mode; }, get police() { return mw?.director ?? null; },
+    get race() { return qr; }, get activeMode() { return activeModeId; },
+    get traffic() { return traffic; }, get mp() { return mp; },
+    get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },
+    get spine() { return spine; }, get ring() { return ring; },
+    get champ() { return champ; }, get save() { return saveData; },
+    get c64() { return saveData.c64; }, createCRTPass,
+    get tier() { return tierId; }, get resScale() { return kit.resScale; },
+  };
+}
+
+boot().catch((err) => {
+  console.error(err);
+  const el = document.createElement('pre');
+  el.style.cssText = 'position:fixed;inset:0;z-index:99;padding:2rem;color:#f66;background:#100;font:14px monospace;white-space:pre-wrap';
+  el.textContent = String((err && err.stack) || err);
+  document.body.appendChild(el);
+});

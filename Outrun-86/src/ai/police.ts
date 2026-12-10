@@ -1,0 +1,402 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import type { PhysicsWorld } from '../physics/world';
+import type { TrackSpine } from '../world/track';
+import type { RapierVehicle } from '../physics/vehicle';
+import { buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
+
+// TDD §5.2 — police pursuit. Cruisers are KINEMATIC bodies (§5.1: velocity +
+// spin knockback, never full rigid bodies): scripted along the spline, they
+// shove the dynamic player chassis on contact. The HeatDirector runs 1–5:
+// chase → tighter pursuit → pit attempts → roadblocks → spike strips, with
+// escape (evade 10 s at heat 1) and busted (pinned at standstill) as ends.
+export type PursuitResult = 'escaped' | 'busted' | null;
+
+export interface PlayerState {
+  idx: number;          // spine sample index
+  lateral: number;      // m, signed offset from centreline
+  speed: number;        // m/s signed forward
+  pos: THREE.Vector3;
+  throttle: boolean;
+}
+
+type Role = 'chase' | 'block';
+
+interface Unit {
+  body: RAPIER.RigidBody;
+  group: THREE.Group;
+  idx: number;
+  lateral: number;
+  speed: number;
+  role: Role;
+  contactCd: number;
+  /** Post-pit peel-off timer (s): back away instead of riding the chassis. */
+  peel: number;
+}
+
+interface Spike {
+  idx: number;
+  group: THREE.Group;
+  t: number;
+}
+
+/** Units per heat level (§5.2 table): 1 cruiser … max units. */
+const UNITS_PER_HEAT = [1, 2, 2, 3, 4];
+const CAR_MASS = 1400;          // kg — KNOBS.density chassis, for impulse maths
+const EVADE_DIST = 110;         // "no patrol in LOS" stand-in
+const EVADE_SECONDS = 10;
+const BUST_DIST = 5;
+const BUST_SECONDS = 2.5;
+const PIT_HEAT = 3;
+
+// Roadblock wall slots: 4 cruisers blanket the full 12 m road (outer units at
+// the shoulders) leaving exactly ONE avoidable gap, CENTRED on the racing line
+// (lateral 0) so it reads clearly at speed. 4.4 m gap − 1.9 m car = ±1.25 m of
+// slack per side, which absorbs the bank drift + steering error these
+// banked-curve spots impose (§5.2 heat 4).
+const BLOCK_SLOTS = [-5.05, -3.15, 3.15, 5.05];
+
+export class PoliceDirector {
+  heat = 0;
+  result: PursuitResult = null;
+  /** Nearest active cruiser distance (m) — drives the siren. */
+  nearestDist = 999;
+  /** Positive = closing on the player (m/s) — siren pitch bend. */
+  approachRate = 0;
+
+  private readonly units: Unit[] = [];
+  private readonly spikes: Spike[] = [];
+  private readonly mats: CruiserMats = createCruiserMats();
+  private readonly spikeMat = new THREE.MeshStandardMaterial({
+    color: 0x30343c, metalness: 0.8, roughness: 0.3,
+  });
+  private readonly blockSpots: number[] = [];
+  private strobePhase = 0;
+  private evadeT = 0;
+  private bustT = 0;
+  private hotT = 0;
+  private pursuitT = 0;
+  private prevNearest = 999;
+  private spikeCd = 0;
+  private running = false;
+
+  constructor(
+    private readonly scene: THREE.Scene,
+    private readonly physics: PhysicsWorld,
+    private readonly spine: TrackSpine,
+    private readonly vehicle: RapierVehicle,
+  ) {
+    this.precomputeBlockSpots();
+  }
+
+  /** Straight runs ≥120 m with curvature low enough to block safely (§5.2). */
+  private precomputeBlockSpots(): void {
+    const s = this.spine.samples;
+    const last = s.length - 1;
+    let runStart = -1;
+    for (let i = 0; i <= last; i++) {
+      const straight = Math.abs(s[i].curvature) < 1 / 150;
+      if (straight && runStart < 0) runStart = i;
+      if (!straight && runStart >= 0) {
+        if (i - runStart >= 60) {
+          const mid = Math.floor((runStart + i) / 2);
+          if (!this.blockSpots.some((b) => Math.abs(b - mid) < 150)) this.blockSpots.push(mid);
+        }
+        runStart = -1;
+      }
+    }
+  }
+
+  start(playerIdx: number): void {
+    this.dispose();
+    this.heat = 1;
+    this.result = null;
+    this.running = true;
+    this.evadeT = this.bustT = this.hotT = this.pursuitT = 0;
+    this.prevNearest = 999;
+    this.spikeCd = 0;
+    // Behind when there is road there; ahead near the track head (point-to-
+    // point spline has no geometry behind sample 0).
+    this.spawnChase(playerIdx > 60 ? playerIdx - 45 : playerIdx + 45);
+  }
+
+  /** Manual R respawn: re-stage units around the new position. */
+  onPlayerReset(playerIdx: number): void {
+    for (const u of this.units) {
+      if (u.role === 'chase') u.idx = playerIdx - 45;
+    }
+    for (const sp of this.spikes) this.scene.remove(sp.group);
+    this.spikes.length = 0;
+  }
+
+  get active(): boolean { return this.running; }
+
+  update(dt: number, p: PlayerState): void {
+    if (!this.running || this.result) return;
+    const spacing = this.spine.def.sampleSpacing;
+    this.pursuitT += dt;
+
+    // ── HeatDirector (§5.2) ───────────────────────────────────────────
+    let nearest = 999;
+    let close = 0;
+    for (const u of this.units) {
+      const d = this.unitPos(u, tmpV).distanceTo(p.pos);
+      if (d < nearest) nearest = d;
+      if (d < BUST_DIST) close++;
+    }
+    this.nearestDist = nearest;
+    this.approachRate = dt > 0
+      ? THREE.MathUtils.clamp((this.prevNearest - nearest) / dt, -40, 40) : 0;
+    this.prevNearest = nearest;
+
+    if (p.speed > 30 && nearest < 160) this.hotT += dt; else this.hotT = 0;
+    if (this.hotT > 6) { this.raiseHeat(); this.hotT = 0; }
+    if (this.pursuitT > 60) { this.raiseHeat(); this.pursuitT = 0; }
+
+    if (nearest > EVADE_DIST) this.evadeT += dt; else this.evadeT = 0;
+    if (this.evadeT > EVADE_SECONDS) {
+      this.evadeT = 0;
+      if (this.heat > 1) this.heat--; else this.result = 'escaped';
+    }
+
+    if (close >= 2 && Math.abs(p.speed) < 6) this.bustT += dt; else this.bustT = 0;
+    if (this.bustT > BUST_SECONDS) this.result = 'busted';
+
+    // ── unit population ───────────────────────────────────────────────
+    const want = UNITS_PER_HEAT[Math.min(4, this.heat - 1)];
+    let chase = 0;
+    for (const u of this.units) if (u.role === 'chase') chase++;
+    while (chase < want) {
+      this.spawnChase(chase % 2 === 0 && p.idx > 60 ? p.idx - 45 : p.idx + 50);
+      chase++;
+    }
+    while (chase > want) { // heat dropped: shed the newest unit
+      let i = -1;
+      for (let k = this.units.length - 1; k >= 0; k--) {
+        if (this.units[k].role === 'chase') { i = k; break; }
+      }
+      if (i < 0) break;
+      this.removeUnit(i);
+      chase--;
+    }
+    for (let i = this.units.length - 1; i >= 0; i--) {
+      const u = this.units[i];
+      if (u.role === 'chase' && Math.abs(u.idx - p.idx) * spacing > 400) this.removeUnit(i);
+    }
+
+    // ── per-unit AI ───────────────────────────────────────────────────
+    for (const u of this.units) {
+      if (u.role === 'block') { this.stepBlock(u, p); continue; }
+      this.stepChase(u, dt, p);
+    }
+
+    // ── roadblocks (heat ≥ 4) + spikes (heat 5) ───────────────────────
+    if (this.heat >= 4 && !this.units.some((u) => u.role === 'block')) {
+      this.spawnRoadblock(p.idx);
+    }
+    for (let i = this.units.length - 1; i >= 0; i--) {
+      if (this.units[i].role === 'block' && p.idx > this.units[i].idx + 40) this.removeUnit(i);
+    }
+    if (this.heat >= 5) {
+      this.spikeCd -= dt;
+      const live = this.spikes.filter((s) => s.t > 0 && s.idx < p.idx + 200).length;
+      if (this.spikeCd <= 0 && live < 2) {
+        this.spawnSpike(p.idx + 60);
+        this.spikeCd = 20;
+      }
+    }
+    for (let i = this.spikes.length - 1; i >= 0; i--) {
+      const s = this.spikes[i];
+      s.t -= dt;
+      if (s.t <= 0 || s.idx < p.idx - 10) {
+        this.scene.remove(s.group);
+        (s.group.children[0] as THREE.Mesh).geometry.dispose(); // slab geo is per-spike
+        this.spikes.splice(i, 1);
+        continue;
+      }
+      if (Math.abs(s.idx - p.idx) < 2 && Math.abs(p.lateral) < 6) {
+        this.vehicle.applySpike(Math.sign(this.signedLateral(p)) || 1, 4);
+      }
+    }
+
+    // ── shared strobe phase (§5.2: emissive flip on one phase) ─────────
+    this.strobePhase += dt * 6.5;
+    this.mats.red.emissiveIntensity = 1.2 + 5.5 * Math.max(0, Math.sin(this.strobePhase));
+    this.mats.blue.emissiveIntensity = 1.2 + 5.5 * Math.max(0, Math.sin(this.strobePhase + Math.PI));
+  }
+
+  private raiseHeat(): void {
+    if (this.heat < 5) this.heat++;
+  }
+
+  /** Chase unit: intercept lateral, rubber-banded speed, pit at heat ≥ 3. */
+  private stepChase(u: Unit, dt: number, p: PlayerState): void {
+    const spacing = this.spine.def.sampleSpacing;
+    const gap = p.idx - u.idx; // + = player ahead
+    const half = this.spine.def.roadWidth / 2 - 1;
+    const sLat = this.signedLateral(p); // surfaceAt is |·|; pit needs the sign
+
+    // Post-pit peel-off: a kinematic body parked on top of the chassis keeps
+    // shoving every step and stalls the player. Back away for a moment.
+    if (u.peel > 0) {
+      u.peel -= dt;
+      u.speed = Math.max(0, p.speed - 10);
+      u.idx += (u.speed / spacing) * dt;
+      u.lateral += THREE.MathUtils.clamp(-sLat - u.lateral, -3 * dt, 3 * dt);
+      this.placeUnit(u);
+      return;
+    }
+
+    // Rubber-band: tail the player. gap = p.idx − u.idx (+ = player ahead), so
+    // a POSITIVE gap means the unit has fallen BEHIND and must close; a
+    // NEGATIVE gap means it overshot ahead and eases off to re-form the tail.
+    let target = p.speed;
+    if (gap > 25) target += 8;         // dropped behind: close the gap
+    else if (gap < -20) target -= 6;   // overshot ahead: ease back
+    // Bust range: a slow or stopped player gets SURROUNDED, not tailed —
+    // trailing units drive in instead of holding the rubber-band distance.
+    if (p.speed < 10 && gap > 2) target = Math.max(target, 14);
+    u.speed = THREE.MathUtils.clamp(target, 0, 50);
+    // Stand-off AT SPEED ONLY: a kinematic body overlapping the chassis stalls
+    // it. At a standstill (bust range) closing in is exactly what we want.
+    if (p.speed >= 10 && Math.abs(gap) < 2.5) u.speed = Math.max(0, p.speed - 8);
+    u.idx += (u.speed / spacing) * dt;
+
+    // Roadblock moment belongs to the wall: chases phase through kinematic
+    // walls and would otherwise park nose-to-tail in the player's approach.
+    const wall = this.units.find((b) => b.role === 'block');
+    if (wall && wall.idx > p.idx - 10 && u.idx > p.idx - 8) u.idx = p.idx - 8;
+
+    // Pit attempts (§5.2 heat 3): close enough → match the player's line.
+    const pit = this.heat >= PIT_HEAT && Math.abs(gap) < 6;
+    const targetLat = pit
+      ? sLat
+      : THREE.MathUtils.clamp(sLat * 0.7, -half, half);
+    u.lateral += THREE.MathUtils.clamp(targetLat - u.lateral, -3 * dt, 3 * dt);
+
+    this.placeUnit(u);
+
+    // Contact knockback (§5.1): lateral impulse + spin + speed loss, cooldown.
+    // Impulses in N·s: −12 % of linear momentum + 1.8 m/s sideways (1.8 t car).
+    u.contactCd -= dt;
+    if (pit && Math.abs(gap) < 3 && Math.abs(sLat - u.lateral) < 1.4 && u.contactCd <= 0) {
+      u.contactCd = 2.5;
+      u.peel = 2.5;
+      const side = Math.sign(sLat - u.lateral) || 1;
+      const q = this.vehicle.chassis.rotation();
+      tmpQ.set(q.x, q.y, q.z, q.w);
+      tmpV.set(1, 0, 0).applyQuaternion(tmpQ); // player right
+      const lv = this.vehicle.chassis.linvel();
+      this.vehicle.chassis.applyImpulse({
+        x: lv.x * -0.12 * CAR_MASS + tmpV.x * side * 1.8 * CAR_MASS,
+        y: 0,
+        z: lv.z * -0.12 * CAR_MASS + tmpV.z * side * 1.8 * CAR_MASS,
+      }, true);
+      this.vehicle.chassis.applyTorqueImpulse({ x: 0, y: side * 0.4, z: 0 }, true);
+      this.raiseHeat();
+      this.evadeT = 0;
+    }
+  }
+
+  /**
+   * Signed lateral on the same side basis placeUnit uses (+side = +sx/+sz),
+   * rebuilt from the spine sample: surfaceAt() returns |offset| only.
+   */
+  private signedLateral(p: PlayerState): number {
+    const s = this.spine.samples[
+      THREE.MathUtils.clamp(Math.round(p.idx), 0, this.spine.samples.length - 1)
+    ];
+    return (p.pos.x - s.x) * s.sx + (p.pos.z - s.z) * s.sz;
+  }
+
+  /** Roadblock wall: parked across the road until the player commits. */
+  private stepBlock(u: Unit, p: PlayerState): void {
+    u.speed = 0;
+    this.placeUnit(u);
+    void p;
+  }
+
+  private placeUnit(u: Unit): void {
+    const idx = THREE.MathUtils.clamp(
+      Math.round(u.idx), 0, this.spine.samples.length - 1,
+    );
+    const s = this.spine.samples[idx];
+    const x = s.x + s.sx * u.lateral;
+    const z = s.z + s.sz * u.lateral;
+    u.body.setNextKinematicTranslation({ x, y: 0.55, z });
+    u.group.position.set(x, 0, z);
+    u.group.rotation.y = Math.atan2(-s.tx, -s.tz);
+  }
+
+  private unitPos(u: Unit, out: THREE.Vector3): THREE.Vector3 {
+    const t = u.body.translation();
+    return out.set(t.x, t.y, t.z);
+  }
+
+  private spawnChase(idx: number): void {
+    const clamped = THREE.MathUtils.clamp(idx, 4, this.spine.samples.length - 5);
+    const body = this.physics.world.createRigidBody(
+      RAPIER.RigidBodyDesc.kinematicPositionBased()
+        .setTranslation(this.spine.samples[clamped].x, 0.55, this.spine.samples[clamped].z),
+    );
+    this.physics.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(0.95, 0.4, 2.1), body,
+    );
+    const group = buildCruiserMesh(this.mats);
+    this.scene.add(group);
+    this.units.push({ body, group, idx: clamped, lateral: 0, speed: 0, role: 'chase', contactCd: 0, peel: 0 });
+  }
+
+  private spawnRoadblock(playerIdx: number): void {
+    const ahead = this.blockSpots.find((b) => b > playerIdx + 60);
+    const spot = ahead ?? this.blockSpots[this.blockSpots.length - 1];
+    if (spot === undefined) return;
+    for (const lat of BLOCK_SLOTS) {
+      const idx = spot;
+      const s = this.spine.samples[idx];
+      const body = this.physics.world.createRigidBody(
+        RAPIER.RigidBodyDesc.kinematicPositionBased()
+          .setTranslation(s.x + s.sx * lat, 0.55, s.z + s.sz * lat),
+      );
+      this.physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.95, 0.4, 2.1), body);
+      const group = buildCruiserMesh(this.mats);
+      this.scene.add(group);
+      this.units.push({ body, group, idx, lateral: lat, speed: 0, role: 'block', contactCd: 0, peel: 0 });
+    }
+  }
+
+  private spawnSpike(idx: number): void {
+    const clamped = THREE.MathUtils.clamp(idx, 4, this.spine.samples.length - 5);
+    const s = this.spine.samples[clamped];
+    const group = new THREE.Group();
+    const slab = new THREE.Mesh(
+      new THREE.BoxGeometry(this.spine.def.roadWidth - 1, 0.06, 0.8), this.spikeMat,
+    );
+    group.add(slab);
+    group.position.set(s.x, 0.06, s.z);
+    group.rotation.y = Math.atan2(-s.tx, -s.tz);
+    this.scene.add(group);
+    this.spikes.push({ idx: clamped, group, t: 40 });
+  }
+
+  private removeUnit(i: number): void {
+    const u = this.units[i];
+    this.physics.world.removeRigidBody(u.body);
+    this.scene.remove(u.group); // meshes are module-shared — no dispose
+    this.units.splice(i, 1);
+  }
+
+  dispose(): void {
+    this.running = false;
+    for (let i = this.units.length - 1; i >= 0; i--) this.removeUnit(i);
+    for (const s of this.spikes) this.scene.remove(s.group);
+    this.spikes.length = 0;
+    this.heat = 0;
+    this.result = null;
+    this.nearestDist = 999;
+    this.approachRate = 0;
+  }
+}
+
+const tmpV = new THREE.Vector3();
+const tmpQ = new THREE.Quaternion();

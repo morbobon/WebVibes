@@ -1,0 +1,240 @@
+import * as THREE from 'three';
+import type { TrackDef } from './trackDef';
+import type { TrackSpine } from './track';
+import { heightAt, mulberry32 } from './terrain';
+
+// Night-city roadside dressing for the "City Lights" track (TDD §4.2):
+// skyscrapers with emissive window grids, street lamps along both road edges,
+// and neon signs facing the road. Parallels props.ts: seeded mulberry32 per
+// chunk, scatter in (along, lateral) spline space, rejection sampling outside
+// the road corridor, module-level shared geometries/materials flagged
+// userData.shared so chunk teardown never disposes them. Emissive intensities
+// stay > 1 (windows ~2.5, lamps ~3, neon ~4) so they catch the bloom pass
+// (TDD §3.1); everything else stays ≤ 1.
+
+// ── shared window-grid texture (ONE canvas for every façade) ────────────────
+let windowTex: THREE.CanvasTexture | null = null;
+function getWindowTexture(): THREE.CanvasTexture {
+  if (windowTex) return windowTex;
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#05070c'; // unlit façade between cells
+  ctx.fillRect(0, 0, 64, 128);
+  const rnd = mulberry32(4242); // fixed seed: the grid is identical everywhere
+  const cols = 8, rows = 16;
+  const cw = 64 / cols, ch = 128 / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let col = 0; col < cols; col++) {
+      if (rnd() < 0.45) { // many dark cells, some lit
+        const warm = rnd() < 0.6;
+        ctx.fillStyle = warm ? '#ffd27a' : '#cfe4ff';
+        ctx.globalAlpha = 0.55 + rnd() * 0.45; // per-window brightness
+        ctx.fillRect(col * cw + 1, r * ch + 1, cw - 2, ch - 2);
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+  windowTex = new THREE.CanvasTexture(c);
+  windowTex.wrapS = windowTex.wrapT = THREE.RepeatWrapping;
+  windowTex.colorSpace = THREE.SRGBColorSpace;
+  windowTex.magFilter = THREE.NearestFilter; // crisp window cells
+  windowTex.userData.shared = true; // module-level: chunk teardown must not dispose
+  return windowTex;
+}
+
+// ── shared façade materials (dark near-black blue-grey + emissive windows) ──
+function makeFacadeMaterial(color: number): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color,
+    roughness: 0.9,
+    emissiveMap: getWindowTexture(),
+    emissive: 0xffffff,
+    emissiveIntensity: 2.5, // > 1 → windows bloom (TDD §3.1)
+  });
+  mat.userData.shared = true;
+  return mat;
+}
+let facadeMats: THREE.MeshStandardMaterial[] | null = null;
+function getFacadeMaterials(): THREE.MeshStandardMaterial[] {
+  if (facadeMats) return facadeMats;
+  // created lazily: the window texture needs a canvas (browser only)
+  facadeMats = [makeFacadeMaterial(0x0c1018), makeFacadeMaterial(0x12161f)];
+  return facadeMats;
+}
+
+let buildingGeo: THREE.BufferGeometry | null = null;
+function getBuildingGeometry(): THREE.BufferGeometry {
+  if (buildingGeo) return buildingGeo;
+  buildingGeo = new THREE.BoxGeometry(1, 1, 1);
+  buildingGeo.translate(0, 0.5, 0); // base at y = 0, scale = (w, h, d)
+  buildingGeo.userData.shared = true;
+  return buildingGeo;
+}
+
+// ── shared street-lamp assets ────────────────────────────────────────────────
+let poleGeo: THREE.BufferGeometry | null = null;
+function getPoleGeometry(): THREE.BufferGeometry {
+  if (poleGeo) return poleGeo;
+  poleGeo = new THREE.CylinderGeometry(0.12, 0.15, 7, 6);
+  poleGeo.translate(0, 3.5, 0); // base at y = 0
+  poleGeo.userData.shared = true;
+  return poleGeo;
+}
+
+let headGeo: THREE.BufferGeometry | null = null;
+function getHeadGeometry(): THREE.BufferGeometry {
+  if (headGeo) return headGeo;
+  headGeo = new THREE.BoxGeometry(0.7, 0.25, 0.25); // centred; instanced at pole top
+  headGeo.userData.shared = true;
+  return headGeo;
+}
+
+const poleMat = new THREE.MeshStandardMaterial({ color: 0x1a1d22, roughness: 0.8 });
+const lampMat = new THREE.MeshStandardMaterial({
+  color: 0x222222,
+  emissive: 0xffd9a0,
+  emissiveIntensity: 3, // warm lamp heads bloom (TDD §3.1)
+});
+poleMat.userData.shared = true;
+lampMat.userData.shared = true;
+
+// ── shared neon-sign assets ──────────────────────────────────────────────────
+const NEON_COLORS = [0xff2d95, 0x00e5ff, 0xff6b00, 0x39ff14];
+let neonMats: THREE.MeshStandardMaterial[] | null = null;
+function getNeonMaterials(): THREE.MeshStandardMaterial[] {
+  if (neonMats) return neonMats;
+  neonMats = NEON_COLORS.map((c) => {
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x0a0a0a,
+      emissive: c,
+      emissiveIntensity: 4, // neon blooms hard (TDD §3.1)
+    });
+    mat.userData.shared = true;
+    return mat;
+  });
+  return neonMats;
+}
+
+let signGeo: THREE.BufferGeometry | null = null;
+function getSignGeometry(): THREE.BufferGeometry {
+  if (signGeo) return signGeo;
+  signGeo = new THREE.BoxGeometry(1, 1, 1); // scaled to (width, height, 0.25)
+  signGeo.userData.shared = true;
+  return signGeo;
+}
+
+interface Building {
+  x: number; z: number; y: number;   // world base position
+  sx: number; sz: number;            // spline side vector at the building
+  lat: number; side: number;         // signed lateral + road side
+  w: number; d: number; h: number;
+}
+
+/**
+ * One 256 m chunk of night-city roadside dressing in (along, lateral) spline
+ * space: skyscrapers flanking the road (outside the corridor), street lamps on
+ * both edges, neon signs on a subset of buildings (TDD §4.2). Build-time only;
+ * zero per-frame cost.
+ */
+export function buildCityPropsChunk(
+  def: TrackDef, spine: TrackSpine, chunkIndex: number,
+): { group: THREE.Group } {
+  const group = new THREE.Group();
+  const per = spine.samplesPerChunk();
+  const i0 = chunkIndex * per;
+  const i1 = Math.min(spine.samples.length - 1, i0 + per);
+  if (i1 <= i0) return { group };
+
+  const rnd = mulberry32(def.seed + chunkIndex * 7919);
+  const facades = getFacadeMaterials();
+  const neons = getNeonMaterials();
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const pos = new THREE.Vector3();
+  const scl = new THREE.Vector3();
+
+  // ── skyscrapers: tall boxes flanking both sides, outside the corridor ─────
+  const BUILDINGS = 16;
+  const byMat: THREE.Matrix4[][] = facades.map(() => []);
+  const buildings: Building[] = [];
+  for (let k = 0; k < BUILDINGS; k++) {
+    const side = k % 2 === 0 ? 1 : -1;
+    const w = THREE.MathUtils.lerp(8, 16, rnd());
+    const d = THREE.MathUtils.lerp(8, 16, rnd());
+    const h = THREE.MathUtils.lerp(25, 70, rnd());
+    // keep the rotated footprint clear of the drivable corridor
+    const halfDiag = Math.hypot(w, d) / 2;
+    const minLat = def.corridorHalf + 6 + halfDiag;
+    const maxLat = Math.max(minLat + 1, def.terrainHalfWidth - 10);
+    const lat = side * THREE.MathUtils.lerp(minLat, maxLat, rnd());
+    const idx = Math.floor(THREE.MathUtils.lerp(i0, i1, rnd()));
+    const sm = spine.samples[idx];
+    const x = sm.x + sm.sx * lat;
+    const z = sm.z + sm.sz * lat;
+    const yaw = Math.atan2(sm.tx, sm.tz) + (rnd() - 0.5) * 0.3; // slight random yaw
+    const y = heightAt(x, z, def, lat, sm.bank) - 0.3; // sink slightly into ground
+    pos.set(x, y, z);
+    q.setFromAxisAngle(up, yaw);
+    scl.set(w, h, d);
+    byMat[k % facades.length].push(m.clone().compose(pos, q, scl));
+    buildings.push({ x, z, y, sx: sm.sx, sz: sm.sz, lat, side, w, d, h });
+  }
+
+  const instanced = (
+    geo: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[],
+    castShadow: boolean,
+  ): void => {
+    if (mats.length === 0) return;
+    const inst = new THREE.InstancedMesh(geo, mat, mats.length);
+    mats.forEach((mm, i) => inst.setMatrixAt(i, mm));
+    inst.castShadow = castShadow;
+    inst.instanceMatrix.needsUpdate = true;
+    group.add(inst);
+  };
+  facades.forEach((mat, i) => instanced(getBuildingGeometry(), mat, byMat[i], true));
+
+  // ── street lamps: both road edges, ~22–28 m spacing ───────────────────────
+  const lampStep = Math.max(1, Math.round(THREE.MathUtils.lerp(22, 28, rnd()) / def.sampleSpacing));
+  const lampLat = def.roadWidth / 2 + 1.5;
+  const poles: THREE.Matrix4[] = [];
+  const heads: THREE.Matrix4[] = [];
+  for (let i = i0; i <= i1; i += lampStep) {
+    const sm = spine.samples[i];
+    for (const side of [1, -1]) {
+      const lat = side * lampLat;
+      const x = sm.x + sm.sx * lat;
+      const z = sm.z + sm.sz * lat;
+      const y = heightAt(x, z, def, lat, sm.bank);
+      q.setFromAxisAngle(up, Math.atan2(sm.tx, sm.tz));
+      scl.set(1, 1, 1);
+      pos.set(x, y, z);
+      poles.push(m.clone().compose(pos, q, scl));
+      pos.set(x, y + 7, z);
+      heads.push(m.clone().compose(pos, q, scl));
+    }
+  }
+  instanced(getPoleGeometry(), poleMat, poles, false);
+  instanced(getHeadGeometry(), lampMat, heads, false);
+
+  // ── neon signs: a handful, on road-facing building sides ──────────────────
+  let signs = 0;
+  for (const b of buildings) {
+    if (signs >= 6) break;
+    if (rnd() > 0.4) continue;
+    const sw = THREE.MathUtils.lerp(3, 8, rnd());
+    const sh = THREE.MathUtils.lerp(1.2, 2.4, rnd());
+    const sy = THREE.MathUtils.lerp(6, Math.max(7, b.h - 3), rnd());
+    const off = b.d / 2 + 0.35; // just proud of the façade, toward the road
+    pos.set(b.x - b.side * b.sx * off, b.y + sy, b.z - b.side * b.sz * off);
+    q.setFromAxisAngle(up, Math.atan2(b.sx, b.sz) + (rnd() - 0.5) * 0.15);
+    scl.set(sw, sh, 0.25);
+    const mesh = new THREE.Mesh(getSignGeometry(), neons[Math.floor(rnd() * neons.length)]);
+    mesh.applyMatrix4(m.clone().compose(pos, q, scl));
+    group.add(mesh);
+    signs++;
+  }
+
+  return { group };
+}
