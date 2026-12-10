@@ -531,10 +531,14 @@
       var size = (o.size || 0.4) * (0.75 + Math.random() * 0.6) *
         (settings.pSize || 1) * (0.7 + 0.3 * fs);
       var speed = (o.speed || 2.0) * fs * (0.7 + Math.random() * 0.7);
-      var spread = o.spread === undefined ? 0.35 : o.spread;
+      /* the spread slider biases the whole column: spawn ring and lateral
+         kick scale together, so low values stack the flames tight at the
+         fire axis instead of splaying over the pile */
+      var spr = settings.spread === undefined ? 1 : settings.spread;
+      var spread = (o.spread === undefined ? 0.35 : o.spread) * spr;
       var ttl = (o.ttl || 0.9) * (0.7 + Math.random() * 0.7) * (settings.pLife || 1);
       var a = Math.random() * 6.283;
-      var r = Math.random() * (o.radius || 0.25) * (0.7 + 0.3 * fs);
+      var r = Math.random() * (o.radius || 0.25) * (0.7 + 0.3 * fs) * spr;
       this.flame.spawn(
         x + Math.cos(a) * r, y + Math.random() * (o.yJitter || 0.12), z + Math.sin(a) * r,
         Math.cos(a) * spread * Math.random(), speed, Math.sin(a) * spread * Math.random(),
@@ -663,13 +667,19 @@
         if (f.life[i] <= 0) { f.alive[i] = 0; f.life[i] = 0; f.count--; continue; }
         i3 = i * 3; x = f.pos[i3]; y = f.pos[i3 + 1]; z = f.pos[i3 + 2];
         s = f.seed[i] * 6.283;
-        f.vel[i3] += (Math.sin(time * 2.3 + s + y * 1.9) * 0.9 +
-          Math.sin(time * 5.9 + s * 2.7 + y * 3.1) * 0.45) * dt + fw * dt;
-        f.vel[i3 + 2] += (Math.cos(time * 1.9 + s * 1.31 + y * 1.4) * 0.9 +
-          Math.cos(time * 4.7 + s * 3.3 + y * 2.3) * 0.45) * dt;
-        /* gentle convergence near the base so tongues rise along the stack
-           silhouette instead of being sucked into one column */
-        var pull = y < 0.8 ? 0.30 : (y < 1.6 ? 0.55 : 0.25);
+        /* turbulence calms with height: low licks wrap and lick around the
+           wood, the column tightens as it climbs instead of spraying
+           outward into loose blobs */
+        var tb = y < 0.7 ? 0.4 : 0.62;
+        f.vel[i3] += (Math.sin(time * 2.3 + s + y * 1.9) * 0.55 +
+          Math.sin(time * 5.9 + s * 2.7 + y * 3.1) * 0.28) * tb * dt + fw * dt;
+        f.vel[i3 + 2] += (Math.cos(time * 1.9 + s * 1.31 + y * 1.4) * 0.55 +
+          Math.cos(time * 4.7 + s * 3.3 + y * 2.3) * 0.28) * tb * dt;
+        /* convergence ramps up toward the stack apex — tongues seek the
+           topmost point of the pile instead of flaring open at the top */
+        var pt = (y - 0.3) / 1.3;
+        if (pt < 0) pt = 0; else if (pt > 1) pt = 1;
+        var pull = 0.12 + 0.85 * pt;
         f.vel[i3] -= x * pull * dt;
         f.vel[i3 + 2] -= z * pull * dt;
         f.vel[i3 + 1] += 1.6 * dt;

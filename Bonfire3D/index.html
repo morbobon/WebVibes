@@ -299,6 +299,39 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
+  /* settings panel: collapsible sections */
+  .set-sec { margin-top: 7px; }
+  .set-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 3px 2px 5px;
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
+    user-select: none;
+  }
+  .set-head span {
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ember);
+    font-weight: 600;
+  }
+  .set-toggle {
+    width: 18px;
+    height: 15px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--muted);
+    font-size: 9px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .set-toggle:hover { color: var(--text); border-color: rgba(251, 146, 60, 0.45); }
+  .set-sec.closed .set-body { display: none; }
+  .set-sec.closed .set-head { border-bottom: none; padding-bottom: 3px; }
 
   #hint {
     left: 50%;
@@ -349,113 +382,143 @@
     <span>Settings</span>
     <button class="panel-x" id="panel-close" title="Close">&#10005;</button>
   </div>
-  <div class="srow">
-    <label for="s-count">Flame count</label>
-    <input id="s-count" type="range" min="1" max="1000" step="1" value="10">
-    <b id="v-count">10&times;</b>
+  <div class="set-sec" id="sec-flames">
+    <div class="set-head"><span>Flames</span><button class="set-toggle" title="Collapse / expand">&#9662;</button></div>
+    <div class="set-body">
+      <div class="srow">
+        <label for="s-count">Flame count</label>
+        <input id="s-count" type="range" min="1" max="1000" step="1" value="10">
+        <b id="v-count">10&times;</b>
+      </div>
+      <div class="srow">
+        <label for="s-opacity">Flame opacity</label>
+        <input id="s-opacity" type="range" min="20" max="100" step="1" value="70">
+        <b id="v-opacity">70%</b>
+      </div>
+      <div class="srow">
+        <label for="s-size">Flame size</label>
+        <input id="s-size" type="range" min="50" max="1000" step="5" value="100">
+        <b id="v-size">100%</b>
+      </div>
+      <div class="srow">
+        <label for="s-flameh">Flame height</label>
+        <input id="s-flameh" type="range" min="25" max="1000" step="25" value="100">
+        <b id="v-flameh">1&times;</b>
+      </div>
+      <div class="srow">
+        <label for="s-power">Fire power</label>
+        <input id="s-power" type="range" min="50" max="200" step="5" value="100">
+        <b id="v-power">100%</b>
+      </div>
+      <div class="srow">
+        <label for="s-temp">Flame temperature</label>
+        <input id="s-temp" type="range" min="0" max="200" step="5" value="100">
+        <b id="v-temp">100%</b>
+      </div>
+      <div class="srow">
+        <label for="s-burnt">Burn time</label>
+        <input id="s-burnt" type="range" min="0" max="100" step="1" value="43">
+        <b id="v-burnt">2.1&times;</b>
+      </div>
+      <div class="srow">
+        <label for="s-plife">Particle life</label>
+        <input id="s-plife" type="range" min="25" max="300" step="5" value="100">
+        <b id="v-plife">1.0&times;</b>
+      </div>
+      <div class="srow">
+        <label for="s-sparks">Spark amount</label>
+        <input id="s-sparks" type="range" min="0" max="250" step="5" value="100">
+        <b id="v-sparks">100%</b>
+      </div>
+      <div class="srow">
+        <label for="s-core">Core particles</label>
+        <input id="s-core" type="range" min="0" max="2000" step="50" value="400">
+        <b id="v-core">400</b>
+      </div>
+      <div class="srow">
+        <label for="s-spread">Spread</label>
+        <input id="s-spread" type="range" min="20" max="150" step="5" value="70">
+        <b id="v-spread">70%</b>
+      </div>
+      <div class="srow">
+        <label for="s-evap">Fuel fluctuation</label>
+        <input id="s-evap" type="range" min="0" max="1000" step="5" value="50">
+        <b id="v-evap">50%</b>
+      </div>
+      <div class="srow">
+        <label for="s-evapt">Variation time</label>
+        <input id="s-evapt" type="range" min="5" max="100" step="5" value="25">
+        <b id="v-evapt">2.5s</b>
+      </div>
+    </div>
   </div>
-  <div class="srow">
-    <label for="s-opacity">Flame opacity</label>
-    <input id="s-opacity" type="range" min="20" max="100" step="1" value="70">
-    <b id="v-opacity">70%</b>
+  <div class="set-sec" id="sec-smoke">
+    <div class="set-head"><span>Smoke</span><button class="set-toggle" title="Collapse / expand">&#9662;</button></div>
+    <div class="set-body">
+      <div class="srow">
+        <label for="s-smoke">Smoke particles</label>
+        <input id="s-smoke" type="range" min="0" max="24000" step="200" value="2400">
+        <b id="v-smoke">100%</b>
+      </div>
+      <div class="srow">
+        <label for="s-smokesize">Smoke size</label>
+        <input id="s-smokesize" type="range" min="50" max="1000" step="5" value="100">
+        <b id="v-smokesize">100%</b>
+      </div>
+      <div class="srow">
+        <label for="s-smokeop">Smoke opacity</label>
+        <input id="s-smokeop" type="range" min="20" max="100" step="5" value="80">
+        <b id="v-smokeop">80%</b>
+      </div>
+      <div class="srow">
+        <label for="s-smlife">Smoke life</label>
+        <input id="s-smlife" type="range" min="25" max="400" step="5" value="100">
+        <b id="v-smlife">1.0&times;</b>
+      </div>
+      <div class="srow">
+        <label for="s-smoket">Smoke tone</label>
+        <input id="s-smoket" type="range" min="0" max="100" step="5" value="35">
+        <b id="v-smoket">35%</b>
+      </div>
+    </div>
   </div>
-  <div class="srow">
-    <label for="s-size">Flame size</label>
-    <input id="s-size" type="range" min="50" max="1000" step="5" value="100">
-    <b id="v-size">100%</b>
+  <div class="set-sec" id="sec-env">
+    <div class="set-head"><span>Environment</span><button class="set-toggle" title="Collapse / expand">&#9662;</button></div>
+    <div class="set-body">
+      <div class="srow">
+        <label for="s-wind">Wind</label>
+        <input id="s-wind" type="range" min="-100" max="100" step="5" value="0">
+        <b id="v-wind">0</b>
+      </div>
+      <div class="srow">
+        <label for="s-expo">Exposure</label>
+        <input id="s-expo" type="range" min="30" max="200" step="5" value="100">
+        <b id="v-expo">100%</b>
+      </div>
+      <div class="srow check">
+        <label for="s-rotate">Auto-rotate camera</label>
+        <input id="s-rotate" type="checkbox" checked>
+      </div>
+    </div>
   </div>
-  <div class="srow">
-    <label for="s-flameh">Flame height</label>
-    <input id="s-flameh" type="range" min="25" max="1000" step="25" value="100">
-    <b id="v-flameh">1&times;</b>
-  </div>
-  <div class="srow">
-    <label for="s-power">Fire power</label>
-    <input id="s-power" type="range" min="50" max="200" step="5" value="100">
-    <b id="v-power">100%</b>
-  </div>
-  <div class="srow">
-    <label for="s-temp">Flame temperature</label>
-    <input id="s-temp" type="range" min="0" max="200" step="5" value="100">
-    <b id="v-temp">100%</b>
-  </div>
-  <div class="srow">
-    <label for="s-burnt">Burn time</label>
-    <input id="s-burnt" type="range" min="0" max="100" step="1" value="43">
-    <b id="v-burnt">2.1&times;</b>
-  </div>
-  <div class="srow">
-    <label for="s-smoke">Smoke particles</label>
-    <input id="s-smoke" type="range" min="0" max="24000" step="200" value="2400">
-    <b id="v-smoke">100%</b>
-  </div>
-  <div class="srow">
-    <label for="s-smokesize">Smoke size</label>
-    <input id="s-smokesize" type="range" min="50" max="1000" step="5" value="100">
-    <b id="v-smokesize">100%</b>
-  </div>
-  <div class="srow">
-    <label for="s-smokeop">Smoke opacity</label>
-    <input id="s-smokeop" type="range" min="20" max="100" step="5" value="80">
-    <b id="v-smokeop">80%</b>
-  </div>
-  <div class="srow">
-    <label for="s-plife">Particle life</label>
-    <input id="s-plife" type="range" min="25" max="300" step="5" value="100">
-    <b id="v-plife">1.0&times;</b>
-  </div>
-  <div class="srow">
-    <label for="s-smlife">Smoke life</label>
-    <input id="s-smlife" type="range" min="25" max="400" step="5" value="100">
-    <b id="v-smlife">1.0&times;</b>
-  </div>
-  <div class="srow">
-    <label for="s-smoket">Smoke tone</label>
-    <input id="s-smoket" type="range" min="0" max="100" step="5" value="35">
-    <b id="v-smoket">35%</b>
-  </div>
-  <div class="srow">
-    <label for="s-evap">Fuel fluctuation</label>
-    <input id="s-evap" type="range" min="0" max="1000" step="5" value="50">
-    <b id="v-evap">50%</b>
-  </div>
-  <div class="srow">
-    <label for="s-evapt">Variation time</label>
-    <input id="s-evapt" type="range" min="5" max="100" step="5" value="25">
-    <b id="v-evapt">2.5s</b>
-  </div>
-  <div class="srow">
-    <label for="s-sparks">Spark amount</label>
-    <input id="s-sparks" type="range" min="0" max="250" step="5" value="100">
-    <b id="v-sparks">100%</b>
-  </div>
-  <div class="srow">
-    <label for="s-wind">Wind</label>
-    <input id="s-wind" type="range" min="-100" max="100" step="5" value="0">
-    <b id="v-wind">0</b>
-  </div>
-  <div class="srow">
-    <label for="s-glow">Glow / bloom</label>
-    <input id="s-glow" type="range" min="0" max="200" step="5" value="100">
-    <b id="v-glow">100%</b>
-  </div>
-  <div class="srow">
-    <label for="s-expo">Exposure</label>
-    <input id="s-expo" type="range" min="30" max="200" step="5" value="100">
-    <b id="v-expo">100%</b>
-  </div>
-  <div class="srow check">
-    <label for="s-rotate">Auto-rotate camera</label>
-    <input id="s-rotate" type="checkbox" checked>
-  </div>
-  <div class="srow">
-    <label for="s-aos">AO strength</label>
-    <input id="s-aos" type="range" min="0" max="300" step="10" value="160">
-    <b id="v-aos">160%</b>
-  </div>
-  <div class="srow check">
-    <label for="s-ao">Ambient occlusion (SSAO)</label>
-    <input id="s-ao" type="checkbox" checked>
+  <div class="set-sec" id="sec-fx">
+    <div class="set-head"><span>Effects</span><button class="set-toggle" title="Collapse / expand">&#9662;</button></div>
+    <div class="set-body">
+      <div class="srow">
+        <label for="s-glow">Glow / bloom</label>
+        <input id="s-glow" type="range" min="0" max="200" step="5" value="100">
+        <b id="v-glow">100%</b>
+      </div>
+      <div class="srow">
+        <label for="s-aos">AO strength</label>
+        <input id="s-aos" type="range" min="0" max="300" step="10" value="160">
+        <b id="v-aos">160%</b>
+      </div>
+      <div class="srow check">
+        <label for="s-ao">Ambient occlusion (SSAO)</label>
+        <input id="s-ao" type="checkbox" checked>
+      </div>
+    </div>
   </div>
 </div>
 

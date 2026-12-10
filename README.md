@@ -160,12 +160,12 @@ branches, logs and boulders carry procedural detail maps — domain-warped fBm a
 vertically stretched Worley fissures for bark, weathered pebble-and-crack relief
 for rock — and screen-space ambient occlusion grounds every stone in its contact
 shadow without ever darkening the fire, while the fogged near-black backdrop
-hides the edge of the ground mesh. A settings panel tunes flame
-count/size/opacity and, independently, a capped smoke-particle count,
-smoke size/opacity/tone, plus
-particle and smoke lifespan, fuel-fluctuation amplitude and period, fire
-power, sparks, wind, glow, SSAO
-strength and the AO toggle live;
+hides the edge of the ground mesh. A settings panel with collapsible
+sections — Flames, Smoke, Environment, Effects — tunes flame
+count/size/opacity, core licks and column spread and, independently, a
+capped smoke-particle count, smoke size/opacity/tone, plus particle and
+smoke lifespan, fuel-fluctuation amplitude and period, fire power,
+sparks, wind, glow, SSAO strength and the AO toggle live;
 every fuel also evaporates — fluctuating vapour rises off it and ignites in
 mid-air where a flame reaches it — and scene presets stage a gasoline pile,
 a bonfire in four sizes (S/M/L/XL) or a gunpowder mound, lit by the Light;
@@ -238,7 +238,10 @@ ring of stones around the pit; the fire is the only strong light source.
   at preset time by a layer of twigs; its glow climbs with heat, then
   flattens, greys and fades as the fire dies, while a red ember light
   lifts with it and an additive ring decal pools warm light bleed on the
-  surrounding ground.
+  surrounding ground. A near-black scorch spot under the pile deepens with
+   every fire that burns here (R resets the history), while a red-hot core
+   glow and a tight core light keep the pit floor and log ends between the
+   logs red-hot.
 - Fuels (fuel panel + keys 1-0): kindling, split log, oak beam, gasoline, oil,
   firecrackers, gunpowder, paper, charcoal and spirit.
   Each has an ignition delay (gasoline and gunpowder ~instant, oil 2-3 s,
@@ -319,10 +322,13 @@ ring of stones around the pit; the fire is the only strong light source.
 - Audio: fully synthesized Web Audio (filtered-noise roar tracking intensity,
   random crackle/pop bursts, bangs, whooshes, pours, landing thuds) with a mute
   toggle, initialized on the first user gesture.
-- Settings panel (gear button): live sliders for flame count (1-1000x,
+- Settings panel (gear button), grouped into collapsible sections (Flames,
+  Smoke, Environment, Effects): live sliders for flame count (1-1000x,
   default 10x — the spawn-rate multiplier), flame opacity (20-100%,
   default 70% — per-sprite alpha thinning so stacked additive colour never
-  clips to white) and flame size (50-1000%); smoke has fully independent
+  clips to white), flame size (50-1000%), core particles (0-2000, low licks
+  hugging the ground at the pile centre) and spread (20-150%, how centred
+  the column stacks); smoke has fully independent
   controls — smoke particles (0-24 000, an absolute cap on alive puffs:
   spawns wait for old ones to die), smoke size (50-1000%), smoke opacity
   (20-100%) and smoke tone (0-100%, default 35% — drives the in-smoke fire

@@ -48,24 +48,34 @@
   bleed.layers.set(1);
   scene.add(bleed);
 
-  /* Static darkened ash spot under the fire: a fixed-size patch of dark
-     charcoal-grey dust with pale ash speckle, inside the stone ring.
-     Deliberately static — growing decals stretched past the stones and
-     read as junk on the ground */
-  /* Static darkened ash spot under the fire: one near-black basic-material
-     decal (the standard-material variant silently never draws over the
-     ground), patchy alpha from the ash map, fixed size inside the stone
-     ring. Single decal — a pale fleck layer on top washed it out instead */
+  /* Dark history scorch: the shadow spot under the fire — near-black
+     charcoal dust that deepens with every fire that burns here (driven in
+     updateFire, capped inside the stone ring). Basic material — the
+     standard variant silently never draws over the ground */
   var ashPile = new THREE.Mesh(
-    new THREE.CircleGeometry(1.35, 28),
+    new THREE.CircleGeometry(1, 32),
     new THREE.MeshBasicMaterial({
-      map: TEX.ash(), color: 0x17130f, transparent: true, opacity: 0.9,
+      map: TEX.ash(), color: 0x0c0906, transparent: true, opacity: 0.6,
       depthWrite: false
     }));
   ashPile.rotation.x = -Math.PI / 2;
-  ashPile.position.y = 0.05;
+  ashPile.position.set(0.08, 0.045, 0.05);
   ashPile.renderOrder = 4;
   scene.add(ashPile);
+
+  /* Red-hot ground core: additive glow hugging the coal bed while wood
+     burns, like the reference pile's glowing ground between the logs */
+  var coreGlow = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.4, 2.4),
+    new THREE.MeshBasicMaterial({
+      map: TEX.glow(), color: 0xff2600, transparent: true,
+      blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0
+    }));
+  coreGlow.rotation.x = -Math.PI / 2;
+  coreGlow.position.y = 0.035;
+  coreGlow.renderOrder = 6;
+  coreGlow.layers.set(1);
+  scene.add(coreGlow);
 
   /* char-coal bed under the fire: a dense crust of rounded char chunks —
      dark crust crossed by glowing fissures — sitting in a continuous ember
@@ -109,6 +119,11 @@
     scene.add(bed);
   })();
   var bedGlow = 0;
+  var lastWoodHeat = 0;   /* wood-only heat, set by updateBed each frame */
+  var coreAcc = 0;
+  /* scorch history starts pre-used — the pit has seen fires before — and
+     deepens with every burn (R resets it back to this baseline) */
+  var scorchAmount = 0.55;
 
   /* lights */
   scene.add(new THREE.HemisphereLight(0x1c2a40, 0x05060a, 0.34));
@@ -126,6 +141,12 @@
   var emberLight = new THREE.PointLight(0xff2e06, 0, 4.0, 2);
   emberLight.position.set(0, 0.24, 0);
   scene.add(emberLight);
+  /* tight red core light: the pit floor and the log ends nearest the
+     ground read red-hot while wood burns (driven by wood heat, not the
+     global fire intensity) */
+  var coreLight = new THREE.PointLight(0xff2200, 0, 2.8, 2);
+  coreLight.position.set(0, 0.13, 0);
+  scene.add(coreLight);
   var _tint = new THREE.Color();
   var _FIRE_COOL = new THREE.Color(1.0, 0.34, 0.08),
       _FIRE_HOT = new THREE.Color(0.72, 0.84, 1.0);
@@ -136,6 +157,7 @@
   var SETTINGS = {
     count: 10, opacity: 0.7,   /* particle-count multiplier, sprite opacity */
     pSize: 1, power: 1, smokeCount: 2400, sparks: 1,
+    coreCount: 400, spread: 0.7,  /* low core licks; column centre bias */
     smokeSize: 1, smokeOpacity: 0.8,  /* smoke size/opacity, independent of flame */
     pLife: 1, smokeLife: 1,           /* particle lifespan multipliers */
     evapFluct: 0.5, evapPeriod: 2.5,  /* fuel-fluctuation amplitude + period */
@@ -837,8 +859,9 @@
               SETTINGS.sparks * headroom(fx.spark) * dt;
             while (item.sparkAcc >= 1) {
               item.sparkAcc -= 1;
+              /* sparks seek up off the fuel, not sideways along the ground */
               fx.sparkBurst(gx + rnd(-0.14, 0.14), gy + 0.05, gz + rnd(-0.14, 0.14),
-                { count: 1, speed: 1.7, ttl: rnd(0.25, 0.5), size: 0.028, tilt: 1, up: 0.85 });
+                { count: 1, speed: 1.7, ttl: rnd(0.25, 0.5), size: 0.028, tilt: 0.45, up: 1.1 });
             }
             item.flameAcc += 7 * SETTINGS.count * headroom(fx.flame) * dt;
             while (item.flameAcc >= 1) {
@@ -1116,15 +1139,21 @@
     var rate = target > intensity ? 1.7 : 0.55; /* fast attack, slow decay */
     intensity += (target - intensity) * (1 - Math.exp(-dt * rate));
 
-    /* coal-bed flames */
-    var bedScale = 0.25 + Math.min(1, coals.length / 8) * 0.75;
+    /* coal-bed flames — only while the bed is actually alive (coals present
+       or a wood fire waking it); ungated, the embers popped on bare ground
+       after a Clear and read as stray glowing dots */
+    var bedScale = (coals.length || bedGlow > 0.02)
+      ? 0.25 + Math.min(1, coals.length / 8) * 0.75 : 0;
     bedAcc += (12 + 52 * intensity) * bedScale * dt;
     while (bedAcc >= 1) {
       bedAcc -= 1;
       /* bed flames sit on the coals themselves when there are any, so every
          particle starts at fuel; the origin ring is only the fallback */
       var bc = coals.length ? coals[(Math.random() * coals.length) | 0] : null;
-      var a = rnd(0, Math.PI * 2), d = 0.2 + Math.sqrt(Math.random()) * 0.55;
+      var a = rnd(0, Math.PI * 2);
+      /* the fallback ring tracks the spread slider so licks stay on the
+         bed footprint instead of popping out beside it */
+      var d = (0.2 + Math.sqrt(Math.random()) * 0.55) * (SETTINGS.spread || 0.7);
       fx.flamePuff(
         bc ? bc.mesh.position.x + rnd(-0.1, 0.1) : Math.cos(a) * d,
         bc ? bc.mesh.position.y + rnd(0.02, 0.14) : rnd(0.08, 0.28),
@@ -1144,6 +1173,33 @@
         var c = coals[(Math.random() * coals.length) | 0];
         fx.sparkBurst(c.mesh.position.x, c.mesh.position.y + 0.06, c.mesh.position.z,
           { count: 1, speed: 2.4 + 2 * intensity, ttl: rnd(1, 2.4), up: 1.15, size: 0.045 });
+      }
+    }
+
+    /* core licks: small low flames hugging the ground at the pile centre
+       while the fire runs — the Core particles slider sets the budget and
+       the spread slider keeps them stacked tight at the axis. Gated on
+       actual burning fuel: the ambient intensity floor must not keep
+       licks popping on an empty pit after a Clear */
+    var anyBurn = 0;
+    for (var bi = 0; bi < items.length; bi++) {
+      if (items[bi].state === 'burn') { anyBurn = 1; break; }
+    }
+    if (anyBurn && intensity > 0.03) {
+      var csprd = SETTINGS.spread || 0.7;
+      coreAcc += SETTINGS.coreCount * (0.3 + 0.7 * intensity) *
+        headroom(fx.flame) * dt;
+      while (coreAcc >= 1) {
+        coreAcc -= 1;
+        var ca = rnd(0, Math.PI * 2);
+        var cd = Math.sqrt(Math.random()) * 0.42 * csprd;
+        fx.flamePuff(Math.cos(ca) * cd, rnd(0.03, 0.14), Math.sin(ca) * cd, {
+          size: 0.06 + 0.07 * intensity,
+          speed: 0.8 + 0.7 * intensity,
+          radius: 0.12 * csprd,
+          ttl: 0.28 + 0.25 * intensity,
+          spread: 0.16
+        });
       }
     }
 
@@ -1197,9 +1253,28 @@
       (coals.length ? 1 : 0.55) + bedGlow * 1.1 * flick;
     var bs = 0.8 + 0.25 * (SETTINGS.flameScale || 1);
     bleed.scale.set(bs, bs, 1);
-    bleed.material.opacity = (0.05 + 0.13 * intensity +
-      0.03 * Math.min(1, coals.length / 6) + bedGlow * 0.02) * (0.85 + 0.15 * flick);
+    bleed.material.opacity = (0.03 + 0.07 * intensity +
+      0.02 * Math.min(1, coals.length / 6) + bedGlow * 0.015) * (0.85 + 0.15 * flick);
     bleed.material.color.copy(_tint);
+
+    /* dark scorch history: the shadow spot under the fire deepens while
+       wood burns and keeps the mark between fires; the spot stays well
+       inside the stone ring (single basic-material decal — a pale fleck
+       layer stacked on top washed the darkening out) */
+    if (lastWoodHeat > 0.02) {
+      scorchAmount = Math.min(1, scorchAmount +
+        dt * 0.045 * clamp(lastWoodHeat, 0, 1.6));
+    }
+    ashPile.material.opacity = 0.8 + 0.2 * scorchAmount;
+    /* radius covers the pit floor out to just inside the stone ring */
+    var asc = 1.45 + 0.25 * scorchAmount;
+    ashPile.scale.set(asc, asc, 1);
+
+    /* red-hot ground core: the pit floor glows between the logs while wood
+       burns, and the tight core light lifts the log ends near the ground */
+    coreGlow.material.opacity = clamp(lastWoodHeat * 0.42, 0, 0.42) *
+      (0.85 + 0.15 * flick);
+    coreLight.intensity = clamp(lastWoodHeat * 0.85, 0, 1.15) * flick;
 
     /* in-smoke lighting: the fire's power drives the warm light and
        forward-scatter glow the smoke shader applies to each puff */
@@ -1225,6 +1300,7 @@
       woodHeat += it.def.flameMul * 0.3 *
         (0.4 + 0.6 * clamp(it.fuel / it.def.fuel, 0, 1));
     }
+    lastWoodHeat = woodHeat;
     var target = clamp(woodHeat * 1.5, 0, 1);
     if (woodHeat > 0.001) {
       bedGlow += (target - bedGlow) * (1 - Math.exp(-dt * 0.7));
@@ -1337,6 +1413,15 @@
     panel.hidden = true;
   });
 
+  /* settings panel: collapsible sections (Flames / Smoke / Environment /
+     Effects) — clicking a section header folds its rows away */
+  Array.prototype.forEach.call(document.querySelectorAll('.set-head'),
+    function (head) {
+      head.addEventListener('click', function () {
+        head.parentNode.classList.toggle('closed');
+      });
+    });
+
   function bindSlider(id, labelId, apply, fmt) {
     var el = document.getElementById(id);
     var lbl = document.getElementById(labelId);
@@ -1382,6 +1467,9 @@
   bindSlider('s-smoke', 'v-smoke', function (v) { SETTINGS.smokeCount = v; },
     function (v) { return v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(v); });
   bindSlider('s-sparks', 'v-sparks', function (v) { SETTINGS.sparks = v / 100; });
+  bindSlider('s-core', 'v-core', function (v) { SETTINGS.coreCount = v; },
+    function (v) { return v; });
+  bindSlider('s-spread', 'v-spread', function (v) { SETTINGS.spread = v / 100; });
   bindSlider('s-wind', 'v-wind', function (v) { SETTINGS.wind = v / 100; },
     function (v) { return (v > 0 ? '+' : '') + v; });
   bindSlider('s-glow', 'v-glow', function (v) { SETTINGS.glow = v / 100; });
@@ -1417,11 +1505,18 @@
       c.mesh.material.dispose();
     }
     surges.length = 0;
-    flashes.length = 0;
+    /* drop the flash sprites from the scene as well — emptying the array
+       alone stranded their additive glow dots on the ground forever */
+    while (flashes.length) {
+      var fls = flashes.pop();
+      scene.remove(fls.sprite);
+      fls.sprite.material.dispose();
+    }
     fx.clear();
     field.clear();
     intensity = 0.3;
     bedGlow = 0;
+    scorchAmount = 0.55;
     bed.visible = false;
     if (noSeed) return;
     seedInitial(true);
