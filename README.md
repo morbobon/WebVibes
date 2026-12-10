@@ -14,6 +14,12 @@ powered by [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) — all lo
 
 ### Ralley3D — Rally Legends
 
+**Screenshots**
+
+![Rally Legends — racing the Finnish gravel forest at sunset](Ralley3D/screenshot.png)
+
+![Rally Legends — stage select](Ralley3D/screenshot-menu.png)
+
 A realistic 3D rally racing game that runs entirely in the browser — plain HTML,
 CSS and JavaScript (Three.js r128), no build step, no external assets: every
 mesh, texture and sound is generated procedurally at runtime. Four stages grown
@@ -60,13 +66,11 @@ procedurally at runtime.
   P/Esc pause, M mute.
 ```
 
+### FallingSand — Sand, Fire & Lava
+
 **Screenshots**
 
-![Rally Legends — racing the Finnish gravel forest at sunset](Ralley3D/screenshot.png)
-
-![Rally Legends — stage select](Ralley3D/screenshot-menu.png)
-
-### FallingSand — Sand, Fire & Lava
+![FallingSand — a sand cone and water pool on a stone floor beside a glowing lava flow, under the expanded toolbar with scene presets, gravity and speed controls](FallingSand/screenshot.png)
 
 A falling-sand cellular automaton in a single self-contained HTML file — no
 dependencies, no build step, 60 fps on a pixel grid. Paint sand, water, oil,
@@ -130,11 +134,11 @@ requestAnimationFrame loop on a dark slate page with a clean toolbar.
   brush size, C clears, Space pauses.
 ```
 
+### Bonfire3D — Realtime Fire
+
 **Screenshots**
 
-![FallingSand — a sand cone and water pool on a stone floor beside a glowing lava flow, under the expanded toolbar with scene presets, gravity and speed controls](FallingSand/screenshot.png)
-
-### Bonfire3D — Realtime Fire
+![Bonfire3D — a roaring nighttime bonfire: golden flame column with rising sparks and a smoke plume over a stone-ringed pit](Bonfire3D/screenshot.png)
 
 A web-based, realistic realtime 3D bonfire simulation — plain HTML, CSS and
 JavaScript (Three.js r128), no build step, no external assets: every texture,
@@ -353,7 +357,3 @@ ring of stones around the pit; the fire is the only strong light source.
   toast messages and sound + settings + reset buttons; if the fire dies out
   completely, a fresh pile relights itself.
 ```
-
-**Screenshots**
-
-![Bonfire3D — a roaring nighttime bonfire: golden flame column with rising sparks and a smoke plume over a stone-ringed pit](Bonfire3D/screenshot.png)
