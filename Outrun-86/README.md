@@ -2,9 +2,10 @@
 
 ![OUTRUN // 86 — Week 9-10, City Lights under C64/Synth mode: CRT scanlines and barrel vignette over a rain-soaked neon skyline, chunky pixel gauge cluster, instanced traffic ahead](screenshot.jpeg)
 
-**Status: Week 11 of 14 — pause/settings menu, shared audio mix, accessibility
-toggles and a green payload audit; Weeks 1–10 (championship season, meta-save,
-C64/Synth mode, perf pass) stand.** **Championship** runs a five-event season over the five title
+**Status: Week 13 of 14 — sixth track (Desert Highway), in-game credits /
+attribution screen and the soak burn-down; Weeks 1–11 (championship season,
+meta-save, C64/Synth mode, perf pass, pause/settings menu, shared audio mix,
+accessibility) stand.** **Championship** runs a five-event season over the five title
 tracks (sprints on open routes, two laps on loops), points 10-8-6-4-2 plus a
 +1 fastest-lap bonus, three rival personalities (aggressive / steady / erratic)
 and a per-round difficulty ramp; season state lives in the **meta-save**
@@ -44,7 +45,23 @@ BlendSwap hero-car GLB swap is deliberately deferred to Week 13: TDD risk §4
 requires every non-original asset to carry its uploader-declared license
 in-game, and the credits/attribution screen lands with W13; until then the
 grid stays 100 % procedural clearcoat paint and the budget headroom stays
-open.
+open. **Week 12 — soak + burn-down:** the production bundle (`vite preview`)
+soaked clean — 0 console errors over a sustained drive, 60 FPS HUD, dynamic
+resolution holding 0.75; the link-test caught one real interpolation
+discontinuity under timer throttling (1.245 m/render) and a span guard in
+`server/linktest.mjs` now holds micro-span arrivals (PASS, max jump 0.700 m of
+the 1.0 m budget); the post-launch backlog is filed in `BACKLOG.md`.
+**Week 13 — desert + credits:** **Desert Highway**, the sixth procedural
+track, runs at noon under a new clear-sky dome mood — sand-flat vertex
+palette, saguaro / red-rock / dry-brush instanced scatter, asphalt→sandy
+shoulder split; the championship season stays the classic five events (the
+desert is a standalone stage, saved seasons keep their round indices). The
+**credits / attribution screen** (C on the title, or the CREDITS link) is
+manifest-driven: `public/manifest.json` carries every asset license (TDD risk
+§4) plus library and original-work attributions, and the overlay swallows all
+input while open so no keypress leaks to the title or pause menus behind it.
+The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest
+shipped.
 Everything else from Weeks 1-8 stands: Most Wanted pursuit (HeatDirector 1-5),
 Quick Race, **WebSocket multiplayer** (20 Hz snapshots, 120 ms interpolation),
 **Time Trial** ghosts (top-5 localStorage board) and **Drag Race** (staging

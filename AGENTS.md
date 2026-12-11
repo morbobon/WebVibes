@@ -10,3 +10,8 @@ Every folder in this repo is a subproject, and every subproject must include:
 
 When adding a subproject, also add a card for it to the root `index.html`
 (linking to the subfolder's main HTML file, using its main screenshot).
+
+Gitignored infrastructure folders are exempt: `.assets/` is the local asset
+cache for downloaded binaries (3D models, textures, ...) - too large for git
+history, and not a subproject, so it needs no description, prompt, or
+screenshot.

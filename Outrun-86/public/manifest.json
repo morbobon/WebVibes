@@ -1,0 +1,15 @@
+{
+  "note": "OUTRUN // 86 asset provenance (TDD risk §4): every non-original asset must list its uploader-declared license here and be credited in-game. Licenses are uploader-declared and unverified by BlendSwap.",
+  "assets": [],
+  "libraries": [
+    { "name": "three.js", "version": "r187", "license": "MIT", "source": "https://github.com/mrdoob/three.js" },
+    { "name": "@dimforge/rapier3d-compat", "license": "Apache-2.0", "source": "https://github.com/dimforge/rapier" },
+    { "name": "Vite", "license": "MIT", "source": "https://vite.dev" },
+    { "name": "ws", "license": "MIT", "source": "https://github.com/websockets/ws" }
+  ],
+  "original": [
+    "roads, terrain, foliage, sky domes, clouds, particles, light pools, impostors: 100% procedural",
+    "audio: 100% Web Audio synthesis (engine, siren, chiptune/synthwave sequencer)",
+    "HUD, pixel gauge cluster, chiptune sequencer, CRT pass: original code and palette work"
+  ]
+}

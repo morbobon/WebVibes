@@ -5,7 +5,7 @@ import { Sky } from 'three/addons/objects/Sky.js';
 // red-pink OutRun look; night moods use the custom dome shader (§3.6 #1 — the
 // addon has no stars). §3.3: one PMREM bake per preset, cached, never per
 // frame. SkyRig also owns the two real lights (§3.2: moon/sun + hemisphere).
-export type MoodId = 'night' | 'sunset' | 'overcast' | 'twilight';
+export type MoodId = 'night' | 'sunset' | 'overcast' | 'twilight' | 'day';
 
 export interface Mood {
   sky: 'dome' | 'addon';
@@ -82,6 +82,19 @@ export const MOODS: Record<MoodId, Mood> = {
     dome: {
       zenith: 0x101a3a, horizon: 0x40305e, ground: 0x1a2438,
       auroraColor: 0x59ffc2, starAmount: 0.8, auroraAmount: 0.8,
+    },
+  },
+  // Week 13 — Desert Highway: clear noon, hazy warm horizon, high white sun.
+  day: {
+    sky: 'dome',
+    fog: { color: 0xd9c9a6, near: 220, far: 1300 },
+    background: 0xd9c9a6,
+    exposure: 0.72,
+    hemi: { sky: 0xbfd4e6, ground: 0xc9b489, intensity: 0.7 },
+    sun: { color: 0xfff2d0, intensity: 2.6, elevationDeg: 62, azimuthDeg: 140 },
+    dome: {
+      zenith: 0x1e5fa8, horizon: 0xd9c9a6, ground: 0xc9b489,
+      auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,
     },
   },
 };

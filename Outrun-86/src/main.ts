@@ -9,6 +9,7 @@ import { buildCityPropsChunk } from './world/cityProps';
 import { buildBayPropsChunk } from './world/bayProps';
 import { buildHighlandPropsChunk } from './world/highlandProps';
 import { buildNordicPropsChunk } from './world/nordicProps';
+import { buildDesertPropsChunk } from './world/desertProps';
 import { updateOcean } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
 import { addRidgeImpostor } from './render/effects/impostors';
@@ -38,6 +39,7 @@ import { SirenSynth } from './audio/siren';
 import { Chiptune } from './audio/chiptune';
 import { AudioMix } from './audio/mix';
 import { PauseMenu } from './ui/pauseMenu';
+import { Credits } from './ui/credits';
 import { PixelGauges } from './ui/pixelGauges';
 import { createCRTPass } from './render/post/crtPass';
 
@@ -70,6 +72,7 @@ async function boot(): Promise<void> {
       : def.id === 'bay' ? buildBayPropsChunk(def, sp, chunkIndex)
       : def.id === 'highland' ? buildHighlandPropsChunk(def, sp, chunkIndex)
       : def.id === 'nordic' ? buildNordicPropsChunk(def, sp, chunkIndex)
+      : def.id === 'desert' ? buildDesertPropsChunk(def, sp, chunkIndex)
       : def.id === 'drag' ? { group: new THREE.Group() } // bare strip, no scatter
       : buildPropsChunk(def, sp, chunkIndex);
     const group = new THREE.Group();
@@ -352,6 +355,7 @@ async function boot(): Promise<void> {
   });
 
   window.addEventListener('keydown', (e) => {
+    if (credits.isOpen) return; // Week 13: the credits overlay owns the keyboard
     if (e.code === 'Escape' || e.code === 'KeyP') { // Week 11 pause / settings
       paused = !paused; // on the title the sim is parked anyway: pure menu access
       if (paused) pauseMenu.show(); else pauseMenu.hide();
@@ -405,7 +409,11 @@ async function boot(): Promise<void> {
     title.rebuildScene(car.renderPos, car.renderYaw);
   };
 
-  const title = new TitleScreen(scene, camera, startMode, loadTrack);
+  // Week 13 — credits / attribution screen (TDD risk §4): manifest-driven,
+  // opened from the title (C key or the CREDITS link).
+  const credits = new Credits();
+  const title = new TitleScreen(scene, camera, startMode, loadTrack, () => { void credits.open(); });
+  credits.setOpenListener((open) => { title.blocked = open; });
 
   let fps = 60;
   let firstFrame = true;

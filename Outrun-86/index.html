@@ -56,6 +56,29 @@
     image-rendering: pixelated; pointer-events: none;
   }
 
+  /* Week 13 — credits / attribution overlay (§7 W13, risk §4). */
+  .credits-overlay {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(5, 7, 12, 0.82); z-index: 60;
+  }
+  .credits-overlay.show { display: flex; }
+  .credits-panel {
+    max-width: 620px; max-height: 80vh; overflow: auto; padding: 22px 26px;
+    background: rgba(10, 13, 20, 0.97); border: 1px solid #3a4152; border-radius: 6px;
+    color: #cfd6e4; font: 12px/1.7 ui-monospace, monospace; letter-spacing: 0.08em;
+  }
+  .credits-title { font-size: 18px; letter-spacing: 0.3em; color: #e8ecf3; margin-bottom: 12px; }
+  .c-head { color: #59ffc2; letter-spacing: 0.22em; margin: 10px 0 4px; }
+  .c-line { color: #9aa4b5; }
+  .c-line b { color: #cfd6e4; }
+  .c-src { color: #6b7487; }
+  .credits-close { margin-top: 14px; color: #59ffc2; cursor: pointer; letter-spacing: 0.22em; }
+  .title-credits {
+    margin-top: 10px; color: #6b7487; font-size: 11px; letter-spacing: 0.22em;
+    cursor: pointer; pointer-events: auto;
+  }
+  .title-credits:hover { color: #59ffc2; }
+
   /* Week 11 — pause + settings overlay (§7 W11): Escape in drive freezes sim. */
   .pause-overlay {
     position: fixed; inset: 0; display: none; align-items: center; justify-content: center;

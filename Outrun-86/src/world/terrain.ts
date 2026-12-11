@@ -137,6 +137,18 @@ export function buildTerrainChunk(
     // valley scrub → rock → snow, modulated by slope (steep = rock)
     const t = THREE.MathUtils.clamp(h / 70, 0, 1);
     const steep = THREE.MathUtils.clamp(slope * 1.6, 0, 1);
+    if (def.id === 'desert') {
+      // Week 13 — sand flats grading into red-rock mesas; no snow line here.
+      const sr = THREE.MathUtils.lerp(0.72, 0.56, t);
+      const sg = THREE.MathUtils.lerp(0.62, 0.4, t);
+      const sb = THREE.MathUtils.lerp(0.42, 0.28, t);
+      colors.push(
+        THREE.MathUtils.lerp(sr, 0.48, steep),
+        THREE.MathUtils.lerp(sg, 0.34, steep),
+        THREE.MathUtils.lerp(sb, 0.26, steep),
+      );
+      return;
+    }
     let r = THREE.MathUtils.lerp(0.16, 0.34, t);
     let g = THREE.MathUtils.lerp(0.22, 0.34, t);
     let b = THREE.MathUtils.lerp(0.14, 0.36, t);

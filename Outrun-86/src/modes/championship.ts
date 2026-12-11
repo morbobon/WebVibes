@@ -6,7 +6,7 @@ import {
   LAP_CONFIG, SPRINT_CONFIG, spineIsClosed,
   type RaceConfig, type RaceResultRow, type RacerState,
 } from '../race/race';
-import { TRACKS } from '../world/trackDef';
+
 import type { ChampionshipSave } from '../game/save';
 
 // TDD §6.2 — Championship: a five-event season over the five title tracks (the
@@ -18,7 +18,10 @@ import type { ChampionshipSave } from '../game/save';
 
 export const CHAMP_POINTS = [10, 8, 6, 4, 2];
 /** Season venues: title track order, drag strip excluded (same rule as §3.7). */
-export const CHAMP_ROUNDS = Object.keys(TRACKS).filter((id) => id !== 'drag');
+// Week 13 decision: the classic five-event season stays as it is — the new
+// Desert Highway is a standalone stage (quick race / time trial / pursuit),
+// not a championship round, so saved seasons keep their round indices.
+export const CHAMP_ROUNDS: string[] = ['mountains', 'city', 'bay', 'highland', 'nordic'];
 const PERSONALITIES: RivalPersonality[] = ['aggressive', 'steady', 'erratic'];
 
 export interface RoundAward {

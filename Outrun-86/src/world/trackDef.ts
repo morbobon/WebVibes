@@ -174,6 +174,35 @@ export const NORDIC: TrackDef = {
   ],
 };
 
+// Week 13 — Desert Highway: fast noon sweepers over red-rock mesas with dirt
+// shoulders under a clear dome. Wide radii keep the ±110 m terrain strips
+// clear of each other; point-to-point start → finish.
+export const DESERT: TrackDef = {
+  id: 'desert',
+  name: 'DESERT HIGHWAY',
+  seed: 8607,
+  mood: 'day',
+  points: [
+    [0, 0], [280, 30], [560, 140], [760, 340], [740, 580],
+    [540, 720], [280, 700], [90, 540], [40, 300], [120, 120],
+  ],
+  sampleSpacing: 2,
+  chunkLength: 256,
+  spawnIndex: 10,
+  roadWidth: 13,
+  terrainHalfWidth: 110,
+  corridorHalf: 16,
+  bankK: 18,
+  maxBank: (8 * Math.PI) / 180,
+  pinesPerChunk: 0,
+  rocksPerChunk: 0,
+  terrainAmp: 0.45,              // mesas and dunes, not ranges
+  surfaces: [
+    { t0: 0, t1: 0.82, surface: 'asphalt' },
+    { t0: 0.82, t1: 1, surface: 'dirt' },  // sandy shoulder
+  ],
+};
+
 // Week 8 — Drag Race: a flat 450 m straight (≈400 m running from the grid).
 // Not offered in the title track selector — drag is a mode with its own strip.
 export const DRAG_STRIP: TrackDef = {
@@ -202,5 +231,6 @@ export const TRACKS: Record<string, TrackDef> = {
   bay: THE_BAY,
   highland: HIGHLAND,
   nordic: NORDIC,
+  desert: DESERT,
   drag: DRAG_STRIP,
 };

@@ -21,6 +21,8 @@ interface Cruiser {
 export class TitleScreen {
   /** Elapsed title time in seconds (drives the idle bob + strobes). */
   elapsed = 0;
+  /** Set while the credits overlay is up: swallow every key/click. */
+  blocked = false;
   private active = false;
   /** When enter() last ran — swallows the result-screen Enter that re-activates us. */
   private enteredAt = 0;
@@ -38,6 +40,7 @@ export class TitleScreen {
     scene: THREE.Scene, camera: THREE.PerspectiveCamera,
     private readonly onStart: (mode: ModeId) => void,
     private readonly onTrackChange: (trackId: string) => void,
+    private readonly onCredits?: () => void,
   ) {
     this.scene = scene;
     this.camera = camera;
@@ -50,7 +53,8 @@ export class TitleScreen {
         <div class="sel-row"><span class="sel-label">TRACK</span><span class="arrow" data-act="t-1">&#9666;</span><span class="sel-val" id="track-name"></span><span class="arrow" data-act="t1">&#9656;</span></div>
       </div>
       <div class="title-hint" id="mode-hint"></div>
-      <div class="title-prompt">A/D mode &nbsp;·&nbsp; W/S track &nbsp;·&nbsp; ENTER</div>`;
+      <div class="title-prompt">A/D mode &nbsp;·&nbsp; W/S track &nbsp;·&nbsp; ENTER</div>
+      <div class="title-credits" data-act="credits">CREDITS &nbsp;·&nbsp; C</div>`;
     document.body.appendChild(this.overlay);
 
     window.addEventListener('keydown', this.onKey);
@@ -62,24 +66,26 @@ export class TitleScreen {
     bind('m1', () => this.cycleMode(1));
     bind('t-1', () => this.cycleTrack(-1));
     bind('t1', () => this.cycleTrack(1));
+    bind('credits', () => this.onCredits?.());
   }
 
   /** Week 11 accessibility: CVD-safe strobe hues on the title cruisers too. */
   setStrobePalette(colorblind: boolean): void { applyStrobePalette(this.mats, colorblind); }
 
   private readonly onKey = (e: KeyboardEvent): void => {
-    if (!this.active || this.reactivated()) return;
+    if (!this.active || this.blocked || this.reactivated()) return;
     switch (e.code) {
       case 'Enter': case 'NumpadEnter': case 'Space': this.begin(); break;
       case 'KeyA': case 'ArrowLeft': this.cycleMode(-1); e.preventDefault(); break;
       case 'KeyD': case 'ArrowRight': this.cycleMode(1); e.preventDefault(); break;
       case 'KeyW': case 'ArrowUp': this.cycleTrack(-1); e.preventDefault(); break;
       case 'KeyS': case 'ArrowDown': this.cycleTrack(1); e.preventDefault(); break;
+      case 'KeyC': this.onCredits?.(); break;
     }
   };
 
   private readonly onPointer = (): void => {
-    if (this.active && !this.reactivated()) this.begin();
+    if (this.active && !this.blocked && !this.reactivated()) this.begin();
   };
 
   /**
