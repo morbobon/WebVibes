@@ -337,59 +337,6 @@ texture, so visual differentiation stays subtle until the phase-5 PBR pass
 gives surfaces real materials. Draw-call cost: ≤1 extra mesh per chunk
 containing a zone boundary (nordic: 2 boundaries total) — audit is phase 5.
 
-## Phase 5 — world pass: audit, surface bases, selector, moods
-(2026-12-12, bundle index-Cdhia812.js)
-
-The PBR/atmosphere stack turned out structurally complete — verified, not
-rebuilt: per-mood PMREM env baked once and cached → `scene.environment`
-(sky.ts:333) so every MeshStandardMaterial gets IBL; ACES tone mapping +
-per-mood exposure (renderer.ts:38-39); per-mood fog + hemi + single
-shadow-casting key; vertex-colored terrain; all textures procedural
-(0 bytes downloaded). What was missing and landed this phase:
-
-1. **Surface base textures (closes BACKLOG #12)** — phase 3's per-surface
-   TINTS multiplied over the dark #3f4551 asphalt base, so snow/ice/dirt
-   read as asphalt in-game. Replaced with per-surface BASE colours in the
-   procedural strip (snow #c9d3dd packed + light speckle, ice #a9c8da +
-   gloss roughness 0.3, dirt/gravel warm, wet darker), cached per surface
-   alongside the materials. Screenshots: nordic spawn = pale snow road,
-   nordic t 0.62 = pale-blue glossy frozen lake, highland = warm dirt,
-   city = dark wet asphalt. Draw calls unchanged (same mesh count).
-2. **Per-track payload / draw-call audit** (composer frame, all passes,
-   `info.autoReset=false` + manual reset around one `composer.render()`):
-
-   | track | calls | tris/frame | scene meshes | GPU geo/tex |
-   |---|---|---|---|---|
-   | mountains | 27 | 17 114 | 61 | 32/25 |
-   | city | 39 | 7 214 | 103 | 38/26 |
-   | bay | 44 | 16 206 | 80 | 51/27 |
-   | highland | 22 | 5 034 | 128 (instanced props) | 44/28 |
-   | nordic | 33 | 9 600 | 85 | 45/28 |
-   | desert | 34 | 13 558 | 67 | 51/29 |
-   | drag | 17 | 1 166 | 42 | 46/29 |
-
-   Budget ≤90 calls: max 44 (bay) — 51 % headroom. Payload: dist 5.27 MB
-   raw / 7 files; bundle 5,256 kB raw, **1,915 kB gzip** → first-load
-   transfer ≈1.9 MB vs the 25 MB budget; public/ = 7.7 kB (manifest, sw,
-   icons — no GLB, no texture downloads; hero-car swap still BACKLOG #2).
-   Per-track delta over the shared bundle = procedural geometry only.
-3. **Discoverable selector verified** — title arrows are real pointer
-   targets: synthetic `pointerdown` on `[data-act=t1]` / `[data-act=m1]`
-   cycled TRACK (THE MOUNTAINS → CITY LIGHTS) and MODE (MOST WANTED →
-   QUICK RACE) with the live world rebuilding behind the menu; keyboard
-   hints line present; cycleMode skips host-disabled modes.
-4. **Mood distinctness** — seven drive-mode screenshots (timeTrial, after
-   the dev-hook fix below): mountains aurora night, city rain-slick neon
-   downtown, bay coastal dusk, highland overcast-gold dust haze, nordic
-   polar twilight, desert hazy noon, drag flat night strip. Each reads
-   unmistakably distinct.
-5. **Dev-hook fix** — `__outrun.start()` bypassed `TitleScreen.begin()`,
-   so harness-launched modes kept the title overlay on screen (the real
-   keyboard/pointer path hides it via `begin() → exit()`). Hook now calls
-   `title.exit()` first; harness screenshots are clean.
-
-0 console errors across all seven tracks + teleports.
-
 ## Phase 4 — rival humanization (2026-12-12, ladder on bundle
 index-LSDKXfy7.js; world-revert Dxh87ieU touches no fleet code — the
 kinematic fleet has no physics coupling, numbers carry over)
@@ -452,6 +399,105 @@ ladder now steps until the phase flips.
 DoD "rivals make logged pace mistakes; a clean drive wins; band ≤ ±5 %":
 **all three met** — mistakes logged per rival; clean drive 7/7; band used
 range [−5 %, 0].
+
+## Phase 5 — world pass: audit, surface bases, selector, moods
+(2026-12-12, bundle index-Cdhia812.js)
+
+The PBR/atmosphere stack turned out structurally complete — verified, not
+rebuilt: per-mood PMREM env baked once and cached → `scene.environment`
+(sky.ts:333) so every MeshStandardMaterial gets IBL; ACES tone mapping +
+per-mood exposure (renderer.ts:38-39); per-mood fog + hemi + single
+shadow-casting key; vertex-colored terrain; all textures procedural
+(0 bytes downloaded). What was missing and landed this phase:
+
+1. **Surface base textures (closes BACKLOG #12)** — phase 3's per-surface
+   TINTS multiplied over the dark #3f4551 asphalt base, so snow/ice/dirt
+   read as asphalt in-game. Replaced with per-surface BASE colours in the
+   procedural strip (snow #c9d3dd packed + light speckle, ice #a9c8da +
+   gloss roughness 0.3, dirt/gravel warm, wet darker), cached per surface
+   alongside the materials. Screenshots: nordic spawn = pale snow road,
+   nordic t 0.62 = pale-blue glossy frozen lake, highland = warm dirt,
+   city = dark wet asphalt. Draw calls unchanged (same mesh count).
+2. **Per-track payload / draw-call audit** (composer frame, all passes,
+   `info.autoReset=false` + manual reset around one `composer.render()`):
+
+   | track | calls | tris/frame | scene meshes | GPU geo/tex |
+   |---|---|---|---|---|
+   | mountains | 27 | 17 114 | 61 | 32/25 |
+   | city | 39 | 7 214 | 103 | 38/26 |
+   | bay | 44 | 16 206 | 80 | 51/27 |
+   | highland | 22 | 5 034 | 128 (instanced props) | 44/28 |
+   | nordic | 33 | 9 600 | 85 | 45/28 |
+   | desert | 34 | 13 558 | 67 | 51/29 |
+   | drag | 17 | 1 166 | 42 | 46/29 |
+
+   Budget ≤90 calls: max 44 (bay) — 51 % headroom. Payload: dist 5.27 MB
+   raw / 7 files; bundle 5,256 kB raw, **1,915 kB gzip** → first-load
+   transfer ≈1.9 MB vs the 25 MB budget; public/ = 7.7 kB (manifest, sw,
+   icons — no GLB, no texture downloads; hero-car swap still BACKLOG #2).
+   Per-track delta over the shared bundle = procedural geometry only.
+3. **Discoverable selector verified** — title arrows are real pointer
+   targets: synthetic `pointerdown` on `[data-act=t1]` / `[data-act=m1]`
+   cycled TRACK (THE MOUNTAINS → CITY LIGHTS) and MODE (MOST WANTED →
+   QUICK RACE) with the live world rebuilding behind the menu; keyboard
+   hints line present; cycleMode skips host-disabled modes.
+4. **Mood distinctness** — seven drive-mode screenshots (timeTrial, after
+   the dev-hook fix below): mountains aurora night, city rain-slick neon
+   downtown, bay coastal dusk, highland overcast-gold dust haze, nordic
+   polar twilight, desert hazy noon, drag flat night strip. Each reads
+   unmistakably distinct.
+5. **Dev-hook fix** — `__outrun.start()` bypassed `TitleScreen.begin()`,
+   so harness-launched modes kept the title overlay on screen (the real
+   keyboard/pointer path hides it via `begin() → exit()`). Hook now calls
+   `title.exit()` first; harness screenshots are clean.
+
+0 console errors across all seven tracks + teleports.
+
+## Phase 6 — feel-polish pass + full-mode soak (2026-12-12, bundle
+index-8RLHoiKu.js)
+
+**Camera pass** — `cameraRig.ts` audited against TDD §3.5 and found
+complete: FOV speed curve (62 + 20·clamp(|v|/70)), frame-rate-independent
+exponential damping on position + look target, 8 m look-ahead, hard snap on
+reset, reduced-motion pins the FOV. A velocity-direction look blend (drift
+readability) was considered and NOT shipped: it is an unverifiable feel
+change in this harness (house rule = visible evidence), and heading-chase
+is the designed retro look. One real defect fixed: `save.ts`'s
+reducedMotion comment promised "camera shake" that was never implemented —
+comment corrected; the flag stays as the gate a future shake pass honours.
+
+**Audio pass** — mix graph verified: engine/siren → sfxBus, chiptune's
+engine-duck rides upstream of musicBus, master → −8 dB 12:1 limiter
+(never clips stacked sources), slider writes deduped with
+setTargetAtTime. Engine synth builds nodes once and only nudges params
+per frame (no audio-thread hitches). Chiptune ear-check stays BACKLOG #7.
+
+**HUD pass** — all gameplay setters verified wired (heat / race position /
+countdown / banner / results / drag / splits / gameplay cluster); the
+drive-mode screenshots (phase 5) show the cluster clean over all moods.
+
+**Full-mode soak** — synchronous fast-forward at dt 1/60 replicating the
+main loop's exact calls (`car.step` / `drag.setThrottleHeld +
+drag.controls`, `ring.setCarIndex`, `qr/tt/drag/mw.update`, `playerArc`):
+- quickRace (bay, 45 s): phase racing; rivals VIPSER/HORNET/KESTREL logged
+  2/3/3 mistakes, bandPeak −0.05 — the one-sided band live under load.
+- mostWanted (mountains, 30 s): heat meter active (heat 1), pursuit logic
+  ran the full window.
+- timeTrial (desert, 45 s): 3 checkpoint splits recorded; maxSpeed 27.7.
+- drag (20 s): maxSpeed **61 m/s**, run 2 in progress toward the 444 m
+  finish arc (launch gate + gear shifts via queued shift-ups).
+- championship (city, 45 s): round 0 racing, season not over.
+- multiplayer: reaches `drive` on a relay host (mpOnline true on :4173
+  because the dev relay on :8787 is up; the static host auto-disables,
+  Week 14). Smoke only — 4-player MP stays Week-14-verified.
+- **0 console errors and 0 NaN telemetry across the whole soak.**
+
+Harness notes for future soaks: rAF throttles to ~1.3 FPS when the app
+window is occluded, so real-time soaks are invalid here — synchronous
+fast-forward is the pattern (phase 4 onward). `Input`'s drive fields are
+getters: assigning them silently no-ops in non-strict evaluate scripts, so
+the soak passes a literal input object and delegates `consumeShiftUp/Down`
+to the real `Input` (`drag.controls` requires that Input-like shape).
 
 ## Known caveats (filed in BACKLOG.md)
 

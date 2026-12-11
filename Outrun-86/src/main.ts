@@ -701,6 +701,7 @@ async function boot(): Promise<void> {
     get paused() { return paused; }, get pauseMenuOpen() { return pauseMenu.open; },
     get race() { return qr; }, get activeMode() { return activeModeId; },
     get traffic() { return traffic; }, get mp() { return mp; },
+    get mw() { return mw; },
     get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },
     get spine() { return spine; }, get ring() { return ring; },
     get champ() { return champ; }, get save() { return saveData; },

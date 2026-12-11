@@ -24,7 +24,9 @@ export interface SettingsSave {
   master: number;
   music: number;
   sfx: number;
-  /** Accessibility: kills the speed FOV pump + camera shake (Week 11). */
+  /** Accessibility: pins the chase-cam FOV instead of speed-pumping it
+   *  (Week 11). Camera shake was never implemented; this flag is the gate
+   *  a future shake pass would honour (phase-6 audit, SOAK.md). */
   reducedMotion: boolean;
   /** Accessibility: blue/orange strobes instead of red/blue (Week 11). */
   colorblind: boolean;
