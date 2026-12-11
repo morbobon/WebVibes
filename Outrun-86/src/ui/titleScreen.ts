@@ -28,6 +28,8 @@ export class TitleScreen {
   private enteredAt = 0;
   private modeIndex = 0;
   private trackIndex = 0;
+  /** Host-dependent mode filter — e.g. an unreachable MP relay hides its entry. */
+  private modeOk: (id: ModeId) => boolean = () => true;
   private readonly overlay: HTMLElement;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
@@ -97,8 +99,29 @@ export class TitleScreen {
     return performance.now() - this.enteredAt < 400;
   }
 
+  /**
+   * Single-build hosting contract: main.ts probes the derived relay endpoint
+   * once and disables MULTIPLAYER on hosts without it (static GitHub Pages
+   * serves no /ws). Re-clamps the selection so a just-disabled mode can't
+   * stay highlighted; cycleMode skips disabled entries entirely.
+   */
+  setModeOk(fn: (id: ModeId) => boolean): void {
+    this.modeOk = fn;
+    if (!this.modeOk(MODES[this.modeIndex].id)) {
+      for (let step = 1; step < MODES.length; step++) {
+        const j = (this.modeIndex + step) % MODES.length;
+        if (this.modeOk(MODES[j].id)) { this.modeIndex = j; break; }
+      }
+    }
+    if (this.active) this.refresh();
+  }
+
   private cycleMode(delta: number): void {
-    this.modeIndex = (this.modeIndex + delta + MODES.length) % MODES.length;
+    // Skip host-disabled modes — the selector must never land on one.
+    for (let step = 0; step < MODES.length; step++) {
+      this.modeIndex = (this.modeIndex + delta + MODES.length) % MODES.length;
+      if (this.modeOk(MODES[this.modeIndex].id)) break;
+    }
     this.refresh();
   }
 
@@ -179,7 +202,7 @@ export class TitleScreen {
   }
 
   private begin(): void {
-    if (!this.active) return;
+    if (!this.active || !this.modeOk(MODES[this.modeIndex].id)) return;
     this.exit();
     this.onStart(MODES[this.modeIndex].id);
   }

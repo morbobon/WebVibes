@@ -21,6 +21,48 @@ const RING = 32;                      // 1.6 s of history at 20 Hz
 
 const REMOTE_COLORS = [0x2e86de, 0xf6b93b, 0x00cec9, 0xe17055, 0xa29bfe];
 
+/**
+ * Relay endpoint derivation — ONE build, every host (Pages ⇄ Cloudflare ⇄ dev):
+ *   ?ws=…    explicit override (self-hosted relay, tests, `wrangler dev`)
+ *   https    same-origin wss://host/ws — the Cloudflare Worker routes /ws to
+ *            the Durable Object relay; a static host (GitHub Pages) simply
+ *            404s, which probeRelay() turns into "MP unavailable".
+ *   http     the dev convention: the node relay on :8787 (server/server.mjs).
+ */
+export function relayUrl(): string {
+  const override = new URLSearchParams(location.search).get('ws');
+  if (override) return override;
+  if (location.protocol === 'https:') return `wss://${location.host}/ws`;
+  return `ws://${location.hostname}:8787`;
+}
+
+/**
+ * One-shot availability probe for the auto-disable contract: a throwaway
+ * socket that never joins a room. Resolves true on open; false on ANY failure
+ * (static-host 404 on the upgrade, refused connection, black-hole timeout).
+ */
+export function probeRelay(url: string = relayUrl(), timeoutMs = 3000): Promise<boolean> {
+  return new Promise((resolve) => {
+    let ws: WebSocket;
+    try { ws = new WebSocket(url); } catch { resolve(false); return; }
+    let settled = false;
+    const finish = (ok: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.onopen = ws.onerror = ws.onclose = null;
+      try {
+        if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) ws.close();
+      } catch { /* ignore */ }
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    ws.onopen = (): void => finish(true);
+    ws.onerror = (): void => finish(false);
+    ws.onclose = (): void => finish(false);
+  });
+}
+
 interface RemoteSlot {
   id: number;
   // snapshot history (ring; head = next write slot)
@@ -129,7 +171,7 @@ export class MPClient {
   }
 
   private open(): void {
-    const ws = new WebSocket(`ws://${location.hostname}:8787`);
+    const ws = new WebSocket(relayUrl());
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     ws.onopen = (): void => {

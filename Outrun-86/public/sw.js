@@ -4,8 +4,18 @@
 // cache-first with a runtime fill (Vite asset hashes make this safe).
 // Registered from main.ts in production builds only — the dev server's HMR
 // modules must never be cached.
-const CACHE = 'outrun86-v2';
-const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
+const CACHE = 'outrun86-v3';
+// All paths relative to the SW's own location: the game runs at the origin
+// root (Cloudflare) AND under a GitHub Pages subpath (/WebVibes/Outrun-86/),
+// where absolute '/…' keys would hit the hub instead of the shell.
+const BASE = new URL('./', self.location);
+const INDEX = new URL('index.html', BASE);
+const SHELL = [
+  BASE, INDEX,
+  new URL('manifest.webmanifest', BASE),
+  new URL('icons/icon-192.png', BASE),
+  new URL('icons/icon-512.png', BASE),
+];
 
 self.addEventListener('install', (e) => {
   // Per-entry add with a catch: one missing shell file must not kill the
@@ -36,10 +46,10 @@ self.addEventListener('fetch', (e) => {
       fetch(req)
         .then((res) => {
           const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put('/index.html', copy));
+          caches.open(CACHE).then((c) => c.put(INDEX, copy));
           return res;
         })
-        .catch(() => caches.match('/index.html')
+        .catch(() => caches.match(INDEX)
           .then((r) => r || new Response('offline — shell not cached', { status: 504 }))),
     );
     return;

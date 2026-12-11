@@ -25,7 +25,7 @@ import { RapierVehicle, KNOBS } from './physics/vehicle';
 import { Car } from './cars/controller';
 import { TrafficFleet } from './ai/traffic';
 import { RivalFleet } from './ai/rivals';
-import { MPClient, RemoteFleet, SEND_INTERVAL } from './net/client';
+import { MPClient, probeRelay, RemoteFleet, SEND_INTERVAL } from './net/client';
 import { MostWanted } from './modes/mostWanted';
 import { QuickRace } from './modes/quickRace';
 import { TimeTrial } from './modes/timeTrial';
@@ -233,7 +233,14 @@ async function boot(): Promise<void> {
     traffic?.dispose(); traffic = null;
   };
 
+  // One build on every host: multiplayer is offered only where a relay
+  // actually answers (probe below). Static hosting (GitHub Pages) serves no
+  // /ws → the probe fails → the MP entry disappears. ?mp=0/1 forces either
+  // state; local dev skips the probe (the relay is optional there).
+  let mpOnline = true;
+
   const startMode = (modeId: ModeId): void => {
+    if (modeId === 'multiplayer' && !mpOnline) return; // host has no relay
     ensureAudio();
     engine?.resume();
     siren?.resume();
@@ -436,6 +443,19 @@ async function boot(): Promise<void> {
   // audit #3: Enter would otherwise launch a race behind the open menu).
   const syncTitleBlocked = (): void => { title.blocked = paused || credits.isOpen; };
   credits.setOpenListener(() => syncTitleBlocked());
+
+  // Single-build hosting: probe the derived relay endpoint once and hide
+  // MULTIPLAYER where it doesn't answer (see relayUrl() in net/client.ts).
+  const setMpOnline = (online: boolean): void => {
+    mpOnline = online;
+    title.setModeOk((id) => id !== 'multiplayer' || online);
+  };
+  const mpParam = new URLSearchParams(location.search).get('mp');
+  const localHost = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  if (mpParam === '0') setMpOnline(false);
+  else if (mpParam === '1') setMpOnline(true);
+  else if (localHost) setMpOnline(true);
+  else void probeRelay().then(setMpOnline);
 
   let fps = 60;
   let firstFrame = true;
@@ -669,12 +689,17 @@ async function boot(): Promise<void> {
     get audioLevels() { return mix?.levels ?? null; },
     /** Week 14 test hook: launch a mode directly (multi-tab MP evidence). */
     start(modeId: ModeId): void { startMode(modeId); },
+    /** Single-build hosting: is MP offered on this host (relay reachable)? */
+    get mpOnline() { return mpOnline; },
+    probeRelay,
   };
 
   // Week 14 — PWA: cache the shell for offline play. Production only; the
   // dev server's HMR modules must never be cached (see public/sw.js).
   if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {
+    // Relative to the document: works at the origin root AND under a Pages
+    // subpath (/WebVibes/Outrun-86/) — the SW scope follows its own URL.
+    navigator.serviceWorker.register(new URL('sw.js', location.href)).catch(() => {
       /* installability is a bonus, never a boot blocker */
     });
   }
