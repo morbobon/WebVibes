@@ -25,6 +25,9 @@ export interface ChunkAssets {
 
 export type ChunkBuilder = (def: TrackDef, spine: TrackSpine, chunkIndex: number) => ChunkAssets;
 
+// Module scratch for ChunkRing.update's cull test (zero per-frame allocations).
+const ringFwd = new THREE.Vector3();
+
 /**
  * The spline spine: resampled Catmull-Rom with arc-length table, frames and
  * curvature-driven banking (TDD §4.1). Owns surface lookup + poses; geometry
@@ -299,14 +302,13 @@ export class ChunkRing<A = unknown> {
     //    ribbon whose far edge wraps behind the camera plane on a hairpin
     //    can't blank out while still in view. Only the trailing chunk culls.
     const camPos = this.camera.position;
-    const fwd = new THREE.Vector3();
-    this.camera.getWorldDirection(fwd);
+    this.camera.getWorldDirection(ringFwd);
     for (const [c, group] of this.groups) {
       if (c >= this.carChunk) { group.visible = true; continue; }
       const endIdx = Math.min(this.spine.samples.length - 1, (c + 1) * this.spine.samplesPerChunk());
       const s = this.spine.samples[endIdx];
       const dx = s.x - camPos.x, dz = s.z - camPos.z;
-      group.visible = dx * fwd.x + dz * fwd.z > -40;
+      group.visible = dx * ringFwd.x + dz * ringFwd.z > -40;
     }
   }
 

@@ -23,6 +23,7 @@ import { TitleScreen } from './ui/titleScreen';
 import { initRapier, PhysicsWorld } from './physics/world';
 import { RapierVehicle, KNOBS } from './physics/vehicle';
 import { Car } from './cars/controller';
+import { HandlingLab } from './dev/lab';
 import { TrafficFleet } from './ai/traffic';
 import { RivalFleet } from './ai/rivals';
 import { MPClient, probeRelay, RemoteFleet, SEND_INTERVAL } from './net/client';
@@ -93,6 +94,12 @@ async function boot(): Promise<void> {
   const ridge = addRidgeImpostor(scene);
   const weather = new WeatherSystem(scene);
 
+  // Live document title: the hardcoded "— The Mountains" in index.html fed
+  // the "only one track is playable" illusion (operator feedback, 2026-12-11).
+  const setDocTitle = (): void => {
+    document.title = `OUTRUN // 86 — ${spine.def.name}`;
+  };
+
   // Signature title look (§3.7): sunset over the mountains. The flat, open
   // city horizon puts the low sun in frame and blows out under bloom, so the
   // downtown menu rides its night mood instead. The ridge ring stays on every
@@ -113,6 +120,9 @@ async function boot(): Promise<void> {
 
   const vehicle = new RapierVehicle(physics, spine);
   const car = new Car(scene, vehicle);
+  // Handling lab (AAA_PLAN phase 0): inert tuning harness — the sim loop only
+  // reads `hold`. Poked via window.__outrun.lab.
+  const lab = new HandlingLab({ vehicle, getSpine: () => spine, getRing: () => ring });
 
   const cam = new ChaseCam(camera);
   const input = new Input();
@@ -247,6 +257,7 @@ async function boot(): Promise<void> {
     activeModeId = modeId;
     mode = 'drive';
     sky.setMood(spine.def.mood);
+    setDocTitle();
     hud.setGameplay(true);
     hud.banner(null);
     hud.hideResults();
@@ -424,6 +435,7 @@ async function boot(): Promise<void> {
       vehicle.step(STEP, { throttle: 0, brake: 0, steer: 0, handbrake: false });
     }
     car.applyRenderPose(1);
+    setDocTitle();
   };
 
   const loadTrack = (trackId: string): void => {
@@ -474,12 +486,14 @@ async function boot(): Promise<void> {
   sky.setMood(titleMood(spine.def)); // the signature OutRun preset (§3.7)
   applyWeather(spine.def.id);
   title.enter(car.renderPos, car.renderYaw, spine.def.name);
+  setDocTitle();
   applyAccessibility(); // Week 11: meta-save toggles live from the first frame
 
   const playerPos = new THREE.Vector3();
 
   const loop = new Loop(
     (dt) => {
+      if (lab.hold) return; // the handling lab owns the sim during manual runs
       if (mode === 'title') return; // parked: no sim while the menu orbits
       if (paused) return; // Week 11: sim frozen behind the pause panel
       if (input.consumeReset()) {
@@ -670,7 +684,7 @@ async function boot(): Promise<void> {
   // Expose internals for console poking during tuning weeks. spine/ring are
   // getters: loadTrack reassigns them on a track switch.
   window.__outrun = {
-    THREE, RAPIER, scene, camera, kit, car, vehicle, physics, input, KNOBS,
+    THREE, RAPIER, scene, camera, kit, car, vehicle, physics, input, lab, KNOBS,
     sky, title, get mode() { return mode; }, get police() { return mw?.director ?? null; },
     get paused() { return paused; }, get pauseMenuOpen() { return pauseMenu.open; },
     get race() { return qr; }, get activeMode() { return activeModeId; },
@@ -689,6 +703,8 @@ async function boot(): Promise<void> {
     get audioLevels() { return mix?.levels ?? null; },
     /** Week 14 test hook: launch a mode directly (multi-tab MP evidence). */
     start(modeId: ModeId): void { startMode(modeId); },
+    /** Dev hook: swap the title track (lab scenarios use it for flat arenas). */
+    loadTrack,
     /** Single-build hosting: is MP offered on this host (relay reachable)? */
     get mpOnline() { return mpOnline; },
     probeRelay,

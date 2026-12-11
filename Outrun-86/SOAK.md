@@ -55,6 +55,60 @@ A second reviewer reproduced the dynamic checks without seeing my runs:
 - Stream-rate note: ~18–20 Hz arrivals under this box's timer throttling;
   the linktest threshold accounts for it (filed in BACKLOG #6).
 
+## Feel-lab baseline (2026-12-11 — AAA_PLAN phase 0, bundle index-DtjjeaZG.js)
+
+Operator feedback ("steering horrible, car jumps and rolls at speed, no
+drifting, opponents unnatural, world looks like a joke") triggered the Road
+to AAA milestone (AAA_PLAN.md). Phase 0 lands the handling lab
+(`src/dev/lab.ts`): deterministic synchronous stepping outside the rAF loop
+(`hold` flag), pure-pursuit follow steer, per-step telemetry (slip β, latG,
+vyAcc, roll/pitch, per-wheel suspension/contact/surface, line offset), event
+logging (reset/kick/flip/boundary), KNOBS A/B patching, preset scenarios.
+Numbers below are the baseline every phase must beat. All runs: Mountains
+unless noted; tsc clean; 0 console errors across the suite + quickRace smoke.
+
+- **Powertrain (clean)**: 0–100 km/h = **6.08 s** (both tracks agree);
+  0–187 km/h ≈ 24 s with corner scrub on the winding pass. Braking is solid:
+  107.4→0 km/h in **41.4 m (1.09 g)**, zero vertical kicks.
+- **Road vertical quality**: cruising 34–52 m/s on-road produces **20–24 kick
+  events per run** (> 1.2 g vertical), vyAcc peaks **29.1 m/s² (~3 g)**,
+  suspension compressing to 0.175 m (50 % of rest) and chassis y dipping to
+  −0.06 m. Chunk-boundary crossings are benign (−5.5…+0.3 m/s²) — **seams are
+  innocent**; the 2 m-chord ribbon + bank kinks + 8 m terrain grid are the
+  kickers. Line-keeping oscillates (latMean 1.16 m, correction latG spikes
+  to 6.8).
+- **Grip**: the car **never slides** — β peaks 4.8 ° cruising, 2.8 ° while
+  pulling an 8 g sweep. μ_eff ≈ 4–7 on asphalt; surfaces scale an already
+  enormous grip (gravel ladder peak 2.36 g at β 0.6 °). No slip regime
+  exists, so there is no drift and no grip communication.
+- **Limit failure (drag strip, flat, asphalt, 45 m/s full-lock 0.5 Hz sweep)**:
+  demanded latG ~8 g → no slide → **trip**: roll spikes 27.5 °, contacts 4→2,
+  off-ribbon auto-reset at 20.7 m lateral. This is the "turn a bit too hard
+  → jumps and rolls" mechanism — trip dynamics, not a seam launch.
+- **Handbrake @ 40 m/s**: instant spin — yaw −7.6 rad/s (435 °/s) within
+  0.3 s, β 88 °, forward speed reverses (−24.9 m/s), off-ribbon reset.
+  hb = rear lock + snap, not drift.
+- **Off-road (unassisted run)**: corridor blend + coarse terrain trimesh act
+  as a launch ramp — vyAcc 20–38 g, chassis y flung to 4.4 m, 2.2 s flights,
+  4–5 flips + 1–2 resets per 20 s run. Every excursion at speed is pinball.
+- **Invalid scenarios (noted, re-run later on wider arenas)**: stepsteer@50
+  on the 450 m strip (target unreachable — car leaves the strip before the
+  input lands); skidpad on a 12 m ribbon (circle diameter > ribbon).
+- **Drive-by fixes**: dynamic `document.title` per track (the hardcoded
+  "— The Mountains" fed the "only one track" illusion — verified live:
+  title flips THE MOUNTAINS ↔ DRAG STRIP on loadTrack); hoisted the
+  per-frame Vector3 out of `ChunkRing.update` (house zero-alloc rule).
+
+**Root causes → phase mapping**: (1) μ_eff far too high + no slip model →
+phases 1+3 (real tire model, μ ~1.6–2.2 dry); (2) steering demand unbounded
+(full lock @ 45+ m/s demands 8–10 g) → phase 1 (latG-capped speed-sensitive
+steer); (3) CoM ~0.9 m + soft springs (stiffness 60) + no anti-roll → trip
+at the limit → phase 2; (4) road-surface kicks 1.2–3 g at speed → phase 2
+(smoother ribbon + suspension absorption); (5) off-road blend = ramp →
+phase 2 (gravel-trap behavior, no launches); (6) hb locks rears → phase 3
+(progressive rear μ reduction + angle allowance); (7) rivals: perfect line +
+±10–17 % rubber band (code read) → phase 4.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)
