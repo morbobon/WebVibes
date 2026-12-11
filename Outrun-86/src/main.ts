@@ -371,6 +371,7 @@ async function boot(): Promise<void> {
   const togglePause = (): void => {
     paused = !paused; // on the title the sim is parked anyway: pure menu access
     if (paused) pauseMenu.show(); else pauseMenu.hide();
+    syncTitleBlocked();
   };
 
   /** Mid-season the result screen advances to the next event, else title. */
@@ -431,7 +432,10 @@ async function boot(): Promise<void> {
   // opened from the title (C key or the CREDITS link).
   const credits = new Credits();
   const title = new TitleScreen(scene, camera, startMode, loadTrack, () => { void credits.open(); });
-  credits.setOpenListener((open) => { title.blocked = open; });
+  // The title ignores input while the pause menu OR credits covers it (qlex
+  // audit #3: Enter would otherwise launch a race behind the open menu).
+  const syncTitleBlocked = (): void => { title.blocked = paused || credits.isOpen; };
+  credits.setOpenListener(() => syncTitleBlocked());
 
   let fps = 60;
   let firstFrame = true;

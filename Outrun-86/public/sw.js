@@ -4,13 +4,15 @@
 // cache-first with a runtime fill (Vite asset hashes make this safe).
 // Registered from main.ts in production builds only — the dev server's HMR
 // modules must never be cached.
-const CACHE = 'outrun86-v1';
+const CACHE = 'outrun86-v2';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
+  // Per-entry add with a catch: one missing shell file must not kill the
+  // whole precache (qlex audit #5).
   e.waitUntil(
     caches.open(CACHE)
-      .then((c) => c.addAll(SHELL))
+      .then((c) => Promise.all(SHELL.map((p) => c.add(p).catch(() => undefined))))
       .then(() => self.skipWaiting()),
   );
 });
@@ -25,7 +27,10 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const req = e.request;
-  if (req.method !== 'GET' || !req.url.startsWith(self.location.origin)) return;
+  if (req.method !== 'GET') return;
+  // Origin equality, not string prefix: `https://app.com` must not match
+  // `https://app.com.evil.tld/…` (qlex audit #5).
+  if (new URL(req.url).origin !== self.location.origin) return;
   if (req.mode === 'navigate') {
     e.respondWith(
       fetch(req)
@@ -34,7 +39,8 @@ self.addEventListener('fetch', (e) => {
           caches.open(CACHE).then((c) => c.put('/index.html', copy));
           return res;
         })
-        .catch(() => caches.match('/index.html').then((r) => r || caches.match('/'))),
+        .catch(() => caches.match('/index.html')
+          .then((r) => r || new Response('offline — shell not cached', { status: 504 }))),
     );
     return;
   }

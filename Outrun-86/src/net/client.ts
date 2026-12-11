@@ -97,6 +97,8 @@ export class MPClient {
   reconnects = 0;
   /** Week 14 — wall ms from socket close to the next successful open (-1 n/a). */
   lastReconnectMs = -1;
+  /** Week 14 — true once the attempt cap is hit without a successful rejoin. */
+  reconnectGaveUp = false;
 
   private readonly scene: THREE.Scene;
   private readonly spine: TrackSpine;
@@ -139,6 +141,7 @@ export class MPClient {
         this.reconnects += 1;
       }
       this.attempt = 0;
+      this.reconnectGaveUp = false;
       ws.send(JSON.stringify({ t: 'join', room: this.lastRoom, name: this.lastName }));
     };
     ws.onclose = (): void => {
@@ -168,6 +171,9 @@ export class MPClient {
    */
   private scheduleReconnect(): void {
     if (this.reconnectTimer !== null) return;
+    // Give-up cap (qlex audit #6): a dead relay must not pin a retry socket
+    // forever. 10 attempts ≈ 31 s of waiting before we surface failure.
+    if (this.attempt >= 10) { this.reconnectGaveUp = true; return; }
     const delay = Math.min(4000, 500 * 2 ** this.attempt);
     this.attempt += 1;
     this.reconnectTimer = setTimeout(() => {
@@ -183,10 +189,37 @@ export class MPClient {
       this.myId = msg.id;
     } else if (msg.t === 'roster' && Array.isArray(msg.players)) {
       this.lastRoster = msg.players;
+      this.pruneSlots(msg.players);
     } else {
       return;
     }
     this.onRoster?.(this.lastRoster);
+  }
+
+  /**
+   * Drop slots for players no longer in the room (disconnect, or a rejoin
+   * under a fresh id — the server hands out the lowest free one). Without
+   * this their mesh keeps `visible = true` at the last position forever: a
+   * ghost car parked on track (qlex audit, Week 14 major #1).
+   */
+  private pruneSlots(players: RosterPlayer[]): void {
+    const alive = new Set(players.map((p) => p.id));
+    for (const [id, slot] of this.slots) {
+      if (alive.has(id)) continue;
+      this.slots.delete(id);
+      this.disposeSlot(slot);
+    }
+  }
+
+  private disposeSlot(slot: RemoteSlot): void {
+    this.scene.remove(slot.mesh);
+    slot.mesh.traverse((o) => {
+      const m = o as THREE.Mesh;
+      const mat = m.material;
+      const kill = (mm: THREE.Material): void => { if (!mm.userData.shared) mm.dispose(); };
+      if (Array.isArray(mat)) mat.forEach(kill);
+      else if (mat) kill(mat);
+    });
   }
 
   private push(id: number, st: NetState): void {
@@ -287,16 +320,7 @@ export class MPClient {
     this.ws = null;
     this.connected = false;
     this.myId = 0;
-    for (const slot of this.slots.values()) {
-      this.scene.remove(slot.mesh);
-      slot.mesh.traverse((o) => {
-        const m = o as THREE.Mesh;
-        const mat = m.material;
-        const kill = (mm: THREE.Material): void => { if (!mm.userData.shared) mm.dispose(); };
-        if (Array.isArray(mat)) mat.forEach(kill);
-        else if (mat) kill(mat);
-      });
-    }
+    for (const slot of this.slots.values()) this.disposeSlot(slot);
     this.slots.clear();
     this.lastRoster = [];
   }
