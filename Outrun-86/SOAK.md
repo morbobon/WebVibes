@@ -124,7 +124,8 @@ the limit failure mode is progressive understeer push, not a trip.
 A/B against the baseline (handling lab):
 
 - **Steering ladder @ 20 m/s** (`stepsteer`, hold 0.3 — clean zone; the
-  baseline's @50 run was invalid): peak |latG| = **0.380 / 0.756 / 1.133 /
+  baseline's @50 run was invalid; track: mountains valley straight —
+  attribution corrected in the audit note below): peak |latG| = **0.380 / 0.756 / 1.133 /
   1.540 g** for steer 0.25/0.5/0.75/1.0 — **linear in input** (ratios
   1 : 2.0 : 3.0 : 4.1), full lock lands exactly on the 1.53 g design cap;
   β 0.6→2.2° linear, roll ≤ 2.9°, **0 resets / 0 flips / 0 kicks** across
@@ -145,14 +146,19 @@ A/B against the baseline (handling lab):
   kicks persist (21/run; off-road excursion peaks vyAcc 376 m/s², y 6.9 m)
   = phase 2.
 
-**New world finding (handed to phase 2, agent qlex)**: the flat drag strip
-(terrainAmp 0, bankK 0) kicks at the SAME absolute positions as the banked
-mountains (chunkOff 86–93 ≈ 172–188 m at t≈8.0–8.5 s) → the baseline's
-"ribbon chords + bank kinks" theory is FALSIFIED; chunk-lifecycle suspected.
-And drag chunk 1 (samples 128–255) overruns the spine end (226 samples at
-450 m) → garbage geometry launches the car to y 5.3 m at 268–310 m (vyAcc
-20–37 g) on a flat strip. The baseline's "stepsteer@50 invalid" and part of
-its sweep "trip" likely hit the same feature — re-measure after phase 2.
+**Correction (2026-12-12, post-hoc audit)**: the "new world finding"
+originally logged here was MISATTRIBUTED — the `loadTrack` mode-guard bug
+(fixed in 687a62a) had those runs silently replaying on mountains, not the
+drag strip. The chunkOff 86-93 / 21-27 kick clusters are mountains data
+(qlex's phase-2 diagnosis: the 8 m-grid terrain plane crossing the 2 m
+ribbon chords at bank kinks — the ribbon-chord theory was NOT falsified),
+and the 268-310 m launches were mountains hairpin terrain, not drag-strip
+garbage geometry. Re-verified on the actual drag strip: accel run 0 kicks,
+vyAcc peak 9.8 m/s² only when airborne past the 450 m strip end (track
+end, expected); drag partial-chunk builders verified clamp-safe (no spine
+overrun). The 20 m/s steering ladder above also ran on the mountains
+valley straight — the numbers stand (flat valley section; steering
+linearity is track-independent) but the attribution is corrected here.
 
 Evidence hygiene: tsc clean; build green; 0 console errors; quickRace smoke
 (drive mode, lab hold released, dynamic title); build snapshot proven pure
@@ -204,6 +210,139 @@ reach the physics — `buildRoadChunk` hardcodes the ribbon collider spec
 surface table is decorative in-road). Fix = per-zone collider sub-geometries
 in track.ts — queued behind the phase-2 track.ts handoff (qlex), then mine.
 Nordic ice-ceiling measurement waits on it.
+
+## Phase 2 — world-side stability (2026-12-12, bundle index-Dxh87ieU.js;
+fix authored by subagent qlex from its own code-read diagnosis, skin-depth
+A/B + all verification by orchestrator)
+
+Operator complaint: "car jumps at speed." Mountains baseline (phase 1):
+20-24 kick samples/run (|vyAcc| > 12 m/s²), peaks ~29 m/s² (~3 g),
+repeatable clusters at chunkOff 86-94 and 21-27; off-ribbon departures
+launched the car at 20-38 g, y 5-7 m, with flips.
+
+Diagnosis (qlex): (1) the terrain strip samples the corridor plane every
+8 m (chunk-aligned rows) while the ribbon is 2 m chords — at bank kinks
+(curvature saturating maxBank) the terrain's linear row interpolation
+crosses ABOVE the ribbon chords and the wheel ray hits a terrain-trimesh
+crease → ~3 g kick at fixed chunk offsets (rows at 48/176/184 m match
+clusters 21-27/86-94). (2) the off-road blend `lerp(plane, h,
+smoothstep(|lat|, 14, 60))` built a ~45° ramp wherever (h − plane) spans
+tens of metres → departure = launch.
+
+Fixes landed (world files):
+- track.ts curvature box filter ±3 → ±8 samples (16 m window) before the
+  bank computation; normalization sum/(hi−lo+1) unchanged. **This was the
+  cluster fix.**
+- terrain.ts blend zone corridorHalf+46 → +100 with factor flat → flat²:
+  the near-roadside apron stays flat (gradient concentrated far out, past
+  the off-road reset boundary) → departures meet a shallow gravel trap.
+- terrain.ts corridor skin −0.05 → −0.25 ("terrain never pokes above the
+  ribbon between rows"): **REVERTED by orchestrator after A/B** — at −0.25
+  the drag sweep@45 (the recorded phase-1/3 run) regressed to rollPeak
+  44.3° + 1 flip (deeper near-road terrain changed slide-out dynamics);
+  at −0.05 it reproduces the recorded numbers exactly (roll 19.4°, β 12.0°,
+  ceiling 1.49 g). Mountains clusters were 0/0 WITHOUT the deepening
+  (1/1 with it) — the ±8 filter did the work; the deep skin was
+  unnecessary and harmful. Kept: filter + blend zone; skin stays −0.05.
+
+Verification (lab, bundle Dxh87ieU):
+- Mountains hold@55 dur 30 + seam@30 dur 40 (follow cruise): kicks
+  20-24 → **6-7 samples**, peak 29 → **18.6 m/s²** (1.9 g), clusters
+  86-94/21-27 dense → **0/0**. Residual kicks all on-ribbon (lat ≤ 2.6),
+  single-frame chord jolts at y 0.5-1.1 m (suspension compression, no
+  flight). Kicks are position-locked and speed-independent (hold@55 and
+  seam@30 produce identical lists — both converge to the same trajectory;
+  the mountains hairpins need ~2.0 g at 30 m/s vs the 1.5 g cap, so
+  follow-steer pushes wide identically).
+- **DoD seam test** — mountains seam@60 (vMax 47.4, the car's top-speed
+  bound): >1.5 g kicks at chunk-boundary crossings **0**; boundary
+  |vyAcc| max 8.8 m/s² (0.9 g). Internal >1.5 g: 3 (residual above).
+  flips 0, resets 2 (off-course boundary).
+- Off-road departure (stepsteer@45 steer 1): launch y 5-7 m → **2.3-2.5 m**,
+  flips → **0**, sample vyAcc ~2.4 g. Resets 2-3 = designed off-course
+  boundary. Gravel-trap behavior: **met**.
+- Highland hold@45 dur 25: kicks **0**, >1.5 g **0**, roll 9.6°, flips 0.
+- Nordic seam@30 dur 40 regression: completes clean (0 TypeErrors — the
+  nordicProps clamp holds), resets 2 = phase-1 parity, flips 0, vyAcc peak
+  23.6 (blend-zone change touches the amp-0.3 dunes: no regression).
+- Drag hold@30 dur 8 (stays on the strip): kicks **0** — no regression.
+- Drag sweep@45: the open-loop sine leaves the 12 m ribbon at 45 m/s
+  (phase 1: "geometric — communicated limit") and the run continues past
+  the 450 m strip end into the void beyond the last chunk (pre-existing —
+  phase-1/3 runs fell too; they recorded cap/β/roll only). Filed BACKLOG
+  #11. On-ribbon contact: all on-road sweep samples held 4/4 wheels;
+  0-2-contact samples occur only after the geometric departure/reset.
+
+DoD status: **zero >1.5 g vertical kicks over seams at speed ✓** (0 at
+boundaries; residual internal chord jolts 1.5-1.9 g single-frame — filed
+BACKLOG #10 as a sample-density/suspension candidate). **sweep: no
+roll-over on-ribbon ✓** (roll 19.4° recorded-parity, 0 flips on-road).
+**CoM/suspension/anti-roll retune: not needed** — roll peaks 9.6-15.5°,
+0 flips in every on-road run; the geometry fixes removed the kicks the
+retune was meant to absorb.
+
+## Phase 4 — rival humanization (2026-12-12, ladder on bundle
+index-LSDKXfy7.js; world-revert Dxh87ieU touches no fleet code — the
+kinematic fleet has no physics coupling, numbers carry over)
+
+Operator complaint: "opponents are very unnatural and uncatchable." Code-
+read root causes: rubber band ±10% with an aggressive ×1.7 press-from-
+behind multiplier (= +17% snap-back), zero mistake behavior, perfect
+lines, synchronized launches, unseeded lane wander.
+
+Changes (`src/ai/rivals.ts`, `src/modes/quickRace.ts`, `src/main.ts`):
+- Per-rival seeded RNG (mulberry32 of spine seed + slot): mistakes and
+  lane changes are deterministic → replayable evidence.
+- PERSONALITY skill table (aggressive 1.005 / steady 0.99 / erratic 0.955
+  × ±1.5% seeded jitter), **capped at 1.0** — the clean-ideal reference is
+  the pace ceiling. Uncapped, jitter reached 1.016-1.020 and the top rival
+  beat a mistake-free drive by 0.42 s (bay). main.ts quickRace now rotates
+  personalities through the grid (was: every rival default 'steady').
+- Logged pace mistakes: `brakeLate` two-phase (0.4 s entry carry + lateral
+  push-out, then 1.0 s correction scrub — net NEGATIVE: the one-phase +mag
+  version was a pure gain and let mistake-logged rivals win) and `wide`
+  (line push-out + 0.85·mag scrub). Cooldown-gated Poisson rolls, logged
+  to `errors[]` {t, kind, mag}; `RivalFleet.evidence()` + QuickRace
+  `rivalEvidence` passthrough expose it (RemoteFleet → null).
+- Staggered launch reactions 0.12-0.67 s (seeded).
+- **One-sided rubber band**: RUBBER 0.10 → 0.05, press multiplier removed,
+  band now negative-only — a rival AHEAD of the player holds back (the
+  catchable field the complaint asked for); a rival BEHIND gets no boost
+  (the symmetric band let a trailing rival run at ~0.99×1.05 ≈ clean+5%
+  and out-finish a clean drive — bay/city lab losses). bandPeak logged
+  per rival for the ≤±5% proof.
+- **Race-infra bug found while smoking**: `spineIsClosed`'s 12%-of-length
+  heuristic flagged highland (8.0%), desert (7.3%) and bay (9.9%) — all
+  point-to-point courses whose ends merely pass near each other — as
+  closed loops. On a closed spine the director's finish rule is
+  `lap >= laps`, and QuickRace hardcoded SPRINT_CONFIG (laps 0) → every
+  racer "finished" instantly at the grid in Quick Race AND Championship on
+  those three tracks. Fixed: threshold now max(4 m, 0.5%·length) (a
+  genuinely closed spline closes within ~a sample spacing); QuickRace
+  mirrors Championship's config choice. All seven shipped tracks are
+  sprints; the lap machinery stays for any true loop.
+
+Verification (synchronous fast-forward of the REAL QuickRace.update +
+director + fleet in-page at dt 1/60 — rAF throttles to ~1.3 Hz in this
+harness window, so real-time observation isn't viable here; a real-time
+countdown smoke ran 0-error). Harness bug #1 fixed en route: an
+over-run countdown loop fed a stationary player while rivals moved,
+handing them a 3.5 m head start (bay/city "losses" that weren't) — the
+ladder now steps until the phase flips.
+- Clean-ideal driver (rivals' own speed law, skill 1.0, zero mistakes, no
+  reaction lag): **wins 7/7 tracks**, margins over the best rival
+  +0.35…+0.73 s — drag 10.40 vs 10.82 · highland 42.98 vs 43.42 ·
+  bay 58.05 vs 58.40 · desert 54.42 vs 54.85 · mountains 48.43 vs 49.15 ·
+  city 42.12 vs 42.57 · nordic 38.07 vs 38.80.
+- Logged mistakes: 3-14 per race, both kinds, timestamps + mags.
+- Band: clean runs use 0 (the leader never triggers the brake); slow-player
+  probe (0.72 pace): bandPeak saturates at **−0.05** (≤ ±5% DoD), field
+  stays 13-19 s ahead and catchable, DNF 0.
+- Skills observed ≤ 1.000 (cap holds); 0 console errors across all runs.
+
+DoD "rivals make logged pace mistakes; a clean drive wins; band ≤ ±5 %":
+**all three met** — mistakes logged per rival; clean drive 7/7; band used
+range [−5 %, 0].
 
 ## Known caveats (filed in BACKLOG.md)
 

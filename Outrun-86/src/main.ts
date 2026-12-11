@@ -25,7 +25,7 @@ import { RapierVehicle, KNOBS } from './physics/vehicle';
 import { Car } from './cars/controller';
 import { HandlingLab } from './dev/lab';
 import { TrafficFleet } from './ai/traffic';
-import { RivalFleet } from './ai/rivals';
+import { RivalFleet, type RivalPersonality } from './ai/rivals';
 import { MPClient, probeRelay, RemoteFleet, SEND_INTERVAL } from './net/client';
 import { MostWanted } from './modes/mostWanted';
 import { QuickRace } from './modes/quickRace';
@@ -33,7 +33,7 @@ import { TimeTrial } from './modes/timeTrial';
 import { DragRace } from './modes/dragRace';
 import { modeInfo, type ModeId } from './modes/registry';
 import { Championship, standingsLine, CHAMP_ROUNDS } from './modes/championship';
-import { SPRINT_CONFIG } from './race/race';
+import { LAP_CONFIG, SPRINT_CONFIG, spineIsClosed } from './race/race';
 import { loadSave, patchSave, type SaveData, type SettingsSave, type TierPref } from './game/save';
 import { EngineSynth } from './audio/engine';
 import { SirenSynth } from './audio/siren';
@@ -312,7 +312,15 @@ async function boot(): Promise<void> {
     } else {
       hud.setHeat(null);
       hud.setRace(1, info.rivals + 1);
-      qr = new QuickRace(spine, vehicle, new RivalFleet(scene, spine, info.rivals), SPRINT_CONFIG);
+      // Laps on genuinely closed circuits, sprint on point-to-point — mirrors
+      // Championship.raceConfig (2026-12-12: was hardcoded SPRINT_CONFIG).
+      // Phase 4: rotate personalities through the field — four identical
+      // 'steady' rivals read as clones; the rotation (quick / reference×2 /
+      // mistake-prone) gives each grid slot a character.
+      const persona = (['aggressive', 'steady', 'steady', 'erratic'] as RivalPersonality[])
+        .slice(0, info.rivals);
+      qr = new QuickRace(spine, vehicle, new RivalFleet(scene, spine, info.rivals, persona),
+        spineIsClosed(spine) ? LAP_CONFIG(2) : SPRINT_CONFIG);
       qr.start(playerArc());
     }
     // Week 6 — downtown civvies + light phases ride along on City Lights.

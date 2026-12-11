@@ -74,7 +74,7 @@ export class TrackSpine {
       k[i] = Math.atan2(cross, dot) / seg;
     }
     for (let i = 0; i < n; i++) {
-      const lo = Math.max(0, i - 3), hi = Math.min(n - 1, i + 3);
+      const lo = Math.max(0, i - 8), hi = Math.min(n - 1, i + 8);
       let sum = 0;
       for (let j = lo; j <= hi; j++) sum += k[j];
       const curv = sum / (hi - lo + 1);

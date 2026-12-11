@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TrackSpine } from '../world/track';
+import { mulberry32 } from '../world/terrain';
 
 // TDD §5.2 / §6 — Quick Race AI rivals. Kinematic cars that ride the spline at
 // a curvature-scaled target speed with ±rubber-banding toward the player, so a
@@ -24,14 +25,38 @@ export const RIVAL_NAMES = ['VIPSER', 'HORNET', 'KESTREL', 'BANSHI', 'RAZOR'];
 export type RivalPersonality = 'aggressive' | 'steady' | 'erratic';
 
 // Feel: rivals corner-brake to ~half pace and stretch on straights; the
-// rubber band (±RUBBER) keeps a 3–7 car field within a couple of seconds.
+// rubber band keeps a 3–7 car field within a couple of seconds.
+//
+// Phase 4 (Road to AAA): humanization — operator feedback "opponents are
+// very unnatural and impossible to catch". Per-rival skill (personality +
+// seeded jitter), logged pace mistakes (late brakes / wide lines), staggered
+// launch reactions, back-off when the player closes, and an honest ±5% band
+// (was ±10% with an aggressive ×1.7 = +17% snap-back: uncatchable and
+// teleport-y). All randomness is seeded per rival → deterministic replays.
 const BASE_SPEED = 46;      // m/s target on the straight (~165 km/h)
 const MIN_SPEED = 20;       // m/s through the tightest corner
 const CURV_K = 900;         // speed loss per |curvature|
 const LOOKAHEAD = 26;       // m of spline scanned for the binding curvature
 const ACCEL = 14;           // m/s² toward target
-const RUBBER = 0.10;        // ±10% speed band vs the player gap
+const RUBBER = 0.05;        // one-sided: ≤0, brake-side only (DoD ceiling ±5%)
 const RUBBER_RANGE = 120;   // m over which the band saturates
+
+/** Personality → pace + mistake profile (per-rival seeded jitter on top). */
+const PERSONALITY: Record<RivalPersonality, { skill: number; errRate: number; errMag: number }> = {
+  // Aggressive: fastest personality, but lab-tuned ≤ clean-ideal pace — at
+  // 1.045 the top rival beat a mistake-free ideal drive by 0.07-0.13 s on
+  // bay/desert/highland (DoD "a clean drive wins" failed; the old
+  // uncatchable-feel complaint reborn). Even 1.015 left bay +0.12 / city
+  // +0.02 against the clean reference (1.5% ≈ 0.9 s over 58 s outruns the
+  // mistake+reaction payback). 1.005 keeps it quickest-per-personality with
+  // its high errRate (0.18) paying the difference back.
+  aggressive: { skill: 1.005, errRate: 0.18, errMag: 0.1 },
+  steady: { skill: 0.99, errRate: 0.10, errMag: 0.07 },      // the reference pace
+  erratic: { skill: 0.955, errRate: 0.26, errMag: 0.13 },     // slow, mistake-prone
+};
+
+/** An active human mistake (phase 4): scrubs pace for its duration. */
+interface Mistake { kind: 'brakeLate' | 'wide'; t: number; mag: number; dir: number }
 
 interface Rival {
   name: string;
@@ -46,6 +71,15 @@ interface Rival {
   /** Accumulated wheel rotation (rad); baked into the wheel instance matrices. */
   wheelSpin: number;
   finished: boolean;
+  // ── phase 4: humanization ──
+  rnd: () => number;  // seeded per rival: mistakes + lane changes, replayable
+  skill: number;      // pace multiplier (personality × seeded jitter)
+  mistake: Mistake | null;
+  mistakeCd: number;  // s until the next mistake roll is allowed
+  reaction: number;   // launch reaction delay (s) — staggered off the line
+  band: number;       // last applied band factor (evidence stats)
+  bandPeak: number;   // most-negative band seen this race (DoD proof)
+  errors: { t: number; kind: string; mag: number }[]; // logged pace mistakes (DoD)
 }
 
 // ── shared geometry + material (module-level, teardown-safe) ────────────────
@@ -85,6 +119,10 @@ export class RivalFleet {
   private readonly spine: TrackSpine;
   /** Season difficulty multiplier (TDD §6.2): scales target pace + accel. */
   private readonly difficulty: number;
+  /** Race clock (s) — timestamps the mistake log. */
+  private clock = 0;
+  /** First racing frame seen → seed the launch reactions (phase 4). */
+  private started = false;
   private readonly bodyMat: THREE.MeshStandardMaterial;
   private readonly bodyInst: THREE.InstancedMesh;
   private readonly cabinInst: THREE.InstancedMesh;
@@ -115,13 +153,26 @@ export class RivalFleet {
     scene.add(this.bodyInst, this.cabinInst, this.wheelInst);
 
     for (let i = 0; i < count; i++) {
+      const personality = personalities?.[i % personalities.length] ?? 'steady';
+      const rnd = mulberry32(this.spine.def.seed + i * 7919 + 104729);
       this.rivals.push({
         name: RIVAL_NAMES[i % RIVAL_NAMES.length],
         color: RIVAL_COLORS[i % RIVAL_COLORS.length],
-        personality: personalities?.[i % personalities.length] ?? 'steady',
+        personality,
         phase: i * 2.13,
         s: 0, lateral: 0, lateralTarget: 0, speed: 0, wheelSpin: 0,
         finished: false,
+        rnd,
+        // Phase 4: skill capped at 1.0 — the clean-ideal drive is the pace
+        // CEILING. Uncapped, jitter could push a rival to 1.020 (lab: bay
+        // VIPSER 1.016 won by 0.42 s against a mistake-free reference). With
+        // the cap no rival can out-pace a clean drive, so a clean drive wins
+        // by at least the rivals' launch-reaction deficit (0.12-0.67 s),
+        // whatever the mistake rolls do. Personality still differentiates
+        // below the cap (aggressive rides it, erratic sits far under).
+        skill: Math.min(1, PERSONALITY[personality].skill * (0.985 + rnd() * 0.03)),
+        mistake: null, mistakeCd: 2 + rnd() * 4,
+        reaction: 0, band: 0, bandPeak: 0, errors: [],
       });
     }
   }
@@ -129,6 +180,8 @@ export class RivalFleet {
   /** Standing grid: everyone on the start line, lateral stagger (fair sprint). */
   reset(startArc: number): void {
     const stagger = [2.6, -2.6, 4.8, -4.8, 6.0];
+    this.started = false;
+    this.clock = 0;
     this.rivals.forEach((r, i) => {
       r.s = startArc;
       r.lateral = stagger[i % stagger.length];
@@ -136,6 +189,12 @@ export class RivalFleet {
       r.speed = 0;
       r.wheelSpin = 0;
       r.finished = false;
+      r.mistake = null;
+      r.mistakeCd = 2 + r.rnd() * 4;
+      r.reaction = 0;
+      r.band = 0;
+      r.bandPeak = 0;
+      r.errors.length = 0;
       this.place(r, i);
     });
     this.flush();
@@ -161,37 +220,94 @@ export class RivalFleet {
 
   update(dt: number, playerArc: number, playerSpeed: number, racing: boolean): void {
     if (!racing) return; // standing grid until GO (reset() already placed us)
+    if (!this.started) {
+      // Phase 4: staggered launch reactions — humans don't all hit GO together.
+      this.started = true;
+      for (const r of this.rivals) r.reaction = 0.12 + r.rnd() * 0.55;
+    }
+    this.clock += dt;
     const trackLength = this.spine.length;
     const accel = ACCEL * this.difficulty;
     for (let idx = 0; idx < this.rivals.length; idx++) {
       const r = this.rivals[idx];
       if (r.finished) { r.speed *= 0.96; r.s = Math.min(trackLength, r.s + r.speed * dt); this.place(r, idx); continue; }
 
+      // Phase 4: launch-reaction countdown — the rival sits on the tacho.
+      if (r.reaction > 0) { r.reaction -= dt; this.place(r, idx); continue; }
+
       // Target speed from the corner ahead, rubber-banded toward the player.
       const k = this.curvatureAhead(r.s);
       let target = THREE.MathUtils.clamp(BASE_SPEED - k * CURV_K, MIN_SPEED, BASE_SPEED);
       const gap = playerArc - r.s; // + = rival behind the player
-      let band = THREE.MathUtils.clamp(gap / RUBBER_RANGE, -1, 1) * RUBBER;
-      // Personalities (TDD §6.2): aggressive presses the band hard from behind;
-      // erratic adds a deterministic speed wobble and wanders wider; steady is
-      // the plain rubber band.
-      if (r.personality === 'aggressive') {
-        if (gap > 0) band *= 1.7;
-        target *= 1.05;
-      } else if (r.personality === 'erratic') {
+      // Phase 4: ONE-SIDED band. Rivals AHEAD of the player hold back
+      // (negative band → the field stays catchable — the operator's
+      // "impossible to catch" complaint). Rivals behind get NO boost: the
+      // old symmetric ±band let a trailing rival run at ~0.99×1.05 ≈
+      // clean-pace +5% and out-finish a clean drive (lab: bay/city losses
+      // with the band as the only difference). DoD: "a clean drive wins;
+      // band ≤ ±5%" — used range [−5%, 0].
+      const band = -THREE.MathUtils.clamp(-gap / RUBBER_RANGE, 0, 1) * RUBBER;
+      r.band = band;
+      if (band < r.bandPeak) r.bandPeak = band;
+      target *= r.skill;
+      // Personalities (TDD §6.2): erratic adds a deterministic speed wobble
+      // and wanders wider (zero-mean sine — averages out to its skill pace).
+      if (r.personality === 'erratic') {
         r.phase += dt * 1.9;
         target *= 1 + 0.13 * Math.sin(r.phase * 2.3);
       }
+
+      // Phase 4: mistakes. Cooldown-gated Poisson roll (seeded, replayable);
+      // the active mistake scrubs pace for its duration and lands in the
+      // evidence log (DoD: "rivals make logged pace mistakes").
+      if (r.mistake) {
+        const m = r.mistake;
+        m.t -= dt;
+        if (m.kind === 'brakeLate') {
+          // Two phases: carries entry speed too high for 0.4 s (and drifts
+          // wide), then pays for it with a correction scrub. A mistake must
+          // COST pace (DoD) — the one-phase +mag version was a pure gain
+          // (+mag·v·1.2 s ≈ +3.7 m) and let mistake-logged rivals
+          // out-finish a clean drive (bay/city/desert/highland lab runs).
+          target *= m.t > 1.0 ? 1 + m.mag : 1 - m.mag * 1.6;
+          if (m.t <= 1.0 && m.dir !== 0) {
+            r.lateralTarget = THREE.MathUtils.clamp(
+              r.lateralTarget + m.dir * (1.2 + m.mag * 6), -3.6, 3.6);
+            m.dir = 0; // push once
+          }
+        }
+        if (m.t <= 0) { r.mistake = null; r.mistakeCd = 3 + r.rnd() * 5; }
+      } else if ((r.mistakeCd -= dt) <= 0 && r.rnd() < PERSONALITY[r.personality].errRate * dt) {
+        const kind = r.rnd() < 0.5 ? 'brakeLate' : 'wide';
+        const mag = PERSONALITY[r.personality].errMag * (0.7 + r.rnd() * 0.6);
+        r.mistake = {
+          kind, mag,
+          t: kind === 'brakeLate' ? 1.4 : 1.8,
+          dir: kind === 'brakeLate' ? (r.rnd() < 0.5 ? -1 : 1) : 0,
+        };
+        r.errors.push({ t: +this.clock.toFixed(2), kind, mag: +mag.toFixed(3) });
+        if (kind === 'wide') {
+          // Drifts wide: pushes the line out, scrubs speed, then the
+          // lane-change smoothing below pulls it back. Scrub 0.45→0.85
+          // (lab: at 0.45 bay's VIPSER won WITH 7 wide mistakes logged —
+          // the scrub was too weak to cost real time).
+          const dir = r.rnd() < 0.5 ? -1 : 1;
+          r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + dir * (1.6 + mag * 8), -3.6, 3.6);
+          target *= 1 - mag * 0.85;
+        }
+      }
+
       target = THREE.MathUtils.clamp(target * (1 + band) * this.difficulty, MIN_SPEED, BASE_SPEED * 1.15);
       // A rival well ahead eases so the pack bunches; one behind presses.
       r.speed += THREE.MathUtils.clamp(target - r.speed, -accel * dt, accel * dt);
       r.s += r.speed * dt;
 
       // Gentle lane changes to avoid stacking; bias away from other rivals.
+      // Seeded (r.rnd, phase 4) so replays stay deterministic.
       const wander = r.personality === 'aggressive' ? 0.30 : r.personality === 'erratic' ? 0.22 : 0.15;
       const span = r.personality === 'erratic' ? 4.5 : 3.0;
-      if (Math.random() < dt * wander) {
-        r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + (Math.random() - 0.5) * span, -3.4, 3.4);
+      if (r.rnd() < dt * wander) {
+        r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + (r.rnd() - 0.5) * span, -3.4, 3.4);
       }
       for (const o of this.rivals) {
         if (o === r) continue;
@@ -209,6 +325,20 @@ export class RivalFleet {
     }
     this.flush();
     void playerSpeed;
+  }
+
+  /**
+   * Phase-4 DoD evidence: per-rival skill, last applied band factor, and the
+   * logged pace mistakes (time / kind / magnitude). Read from the console or
+   * the lab after a race — "rivals make logged pace mistakes; a clean drive
+   * wins; band ≤ ±5%" is verified against this, not against feel.
+   */
+  evidence(): { name: string; skill: number; band: number; bandPeak: number;
+                errors: { t: number; kind: string; mag: number }[] }[] {
+    return this.rivals.map((r) => ({
+      name: r.name, skill: +r.skill.toFixed(3), band: +r.band.toFixed(3),
+      bandPeak: +r.bandPeak.toFixed(3), errors: r.errors,
+    }));
   }
 
   /**

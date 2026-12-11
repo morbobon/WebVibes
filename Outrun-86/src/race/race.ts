@@ -13,13 +13,22 @@ import type { TrackSpine } from '../world/track';
 export type RacePhase = 'countdown' | 'racing' | 'finished';
 
 /**
- * Closed-loop heuristic (Week 9): a spine built from loop control points
- * returns near its start, so first/last sample proximity flags it. Shared by
- * the director (wrap detection) and the Championship (lap config per round).
+ * Closed-loop heuristic: a spine built from a closed spline returns to its
+ * start, so first/last sample proximity flags it. Shared by the director
+ * (wrap detection) and the Championship (lap config per round).
+ *
+ * Fix (2026-12-12): the old 12%-of-length threshold misclassified
+ * point-to-point courses whose ends merely pass near each other — highland
+ * (8.0%), desert (7.3%) and bay (9.9%) were flagged "closed", so the
+ * director's lap rule (`lap >= laps`) fired instantly under SPRINT_CONFIG's
+ * laps: 0 and every race ended at the grid. A genuinely closed spline closes
+ * to within a sample spacing or two; require that, with a small absolute
+ * floor. All seven shipped tracks are point-to-point sprints.
  */
 export function spineIsClosed(spine: TrackSpine): boolean {
   const a = spine.samples[0], b = spine.samples[spine.samples.length - 1];
-  return Math.hypot(a.x - b.x, a.z - b.z) < spine.length * 0.12;
+  const gap = Math.hypot(a.x - b.x, a.z - b.z);
+  return gap < Math.max(4, spine.length * 0.005);
 }
 
 export interface RacerState {

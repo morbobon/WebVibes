@@ -17,6 +17,9 @@ export interface RaceFleet {
   reset(playerArc: number): void;
   update(dt: number, playerArc: number, playerSpeed: number, racing: boolean): void;
   dispose(): void;
+  /** Phase-4 (AI fleets only): logged pace mistakes + band stats. */
+  evidence?(): { name: string; skill: number; band: number; bandPeak: number;
+                 errors: { t: number; kind: string; mag: number }[] }[];
 }
 
 export class QuickRace {
@@ -65,6 +68,9 @@ export class QuickRace {
   get finished() { return this.director.phase === 'finished'; }
   /** True once the player has crossed the line (race still settling). */
   get playerFinished() { return this.director.player?.finished ?? false; }
+
+  /** Phase-4 evidence passthrough (AI fleets only; RemoteFleet → null). */
+  get rivalEvidence() { return this.fleet.evidence?.() ?? null; }
 
   /**
    * Advance the race. `playerArc` is the player's arc-length position (m);

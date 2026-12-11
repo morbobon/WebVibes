@@ -50,3 +50,20 @@ priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
    synthetic pointer events + coarse-pointer detection; run one real-device
    pass (portrait/landscape safe areas, multi-touch steer+gas, PWA install
    prompt on Android/iOS) before public launch.
+10. **Residual on-ribbon chord jolts (phase 2)** — mountains follow-cruise
+    still logs ~6 single-frame vertical jolts/run at 1.2-1.9 g (peak
+    18.6 m/s², y 0.5-1.1 m — suspension compression, no flight; chunk
+    offsets scattered, position-locked to the 2 m ribbon chords on banked
+    transitions). The ±8 curvature filter removed the repeatable clusters;
+    killing the remainder means denser ribbon sampling (sampleSpacing 2 →
+    1.5, payload cost) or a suspension/anti-roll retune (phase-2 DoD item
+    3, judged unnecessary at current numbers). Revisit if player feedback
+    calls the ride harsh.
+11. **Lab sweep past the drag strip end** — the open-loop sweep sine leaves
+    the 12 m ribbon at 45 m/s (geometric, communicated limit) and keeps
+    driving past the 450 m strip end into the void beyond the last chunk
+    (free-fall + reset; pre-existing, phase-1/3 runs fell too — they
+    recorded cap/β/roll only). Not a gameplay bug (drag mode ends the race
+    at the strip); lab hygiene: clamp sweep dur on drag or extend the
+    terrain/chunk tail so off-world runs reset at the boundary instead of
+    falling.

@@ -73,11 +73,13 @@ export function heightAt(
   const ridge = Math.abs(fbm(x / 160 + 9.2, z / 160 - 4.4, def.seed + 7, 3)); // ridged detail
   // terrainAmp 0 flattens to city ground; 1 (default) is the full mountain field
   const h = ((base * 0.65 + 0.55) * 55 + ridge * 26) * (def.terrainAmp ?? 1);
-  const plane = 0.02 + Math.sin(bank) * lateral - 0.05;      // road plane, skinned
+  const plane = 0.02 + Math.sin(bank) * lateral - 0.05;      // road plane, skinned (deep -0.25 skin A/B-tested in phase 2 and REVERTED: it regressed the drag sweep roll 19.4°→44.3°; the ±8 curvature filter was the actual cluster fix — SOAK.md "Phase 2")
   const flat = THREE.MathUtils.smoothstep(
-    Math.abs(lateral), def.corridorHalf, def.corridorHalf + 46,
+    Math.abs(lateral), def.corridorHalf, def.corridorHalf + 100,
   );
-  return THREE.MathUtils.lerp(plane, h, flat);
+  // flat² keeps the near-roadside apron flat (gravel trap, not ramp): the fBm
+  // ranges only rise far out, past the off-road reset boundary.
+  return THREE.MathUtils.lerp(plane, h, flat * flat);
 }
 
 /** Slope magnitude (0..~1) via central differences — prop scatter rejection. */
