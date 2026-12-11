@@ -281,6 +281,62 @@ roll-over on-ribbon ✓** (roll 19.4° recorded-parity, 0 flips on-road).
 0 flips in every on-road run; the geometry fixes removed the kicks the
 retune was meant to absorb.
 
+## Phase 3 (surfaces half) — zone surfaces reach the wheel friction path
+(2026-12-12, bundle index-hkaTzifz.js; drift half landed earlier in 80cce61)
+
+Bug: `buildRoadChunk` emitted ONE trimesh per chunk with hardcoded
+`surface: 'asphalt'`; `def.surfaces` t-ranges were only ever read by
+`surfaceAt` (display/HUD path). The wheel friction path
+(`vehicle.wheelSurface[i] = physics.surfaceOf(wheelGroundObject(i))`)
+therefore saw asphalt everywhere — nordic's frozen lake, highland's dirt
+half, city's rain-slicked downtown and bay's sea-spray half all drove on
+dry-asphalt grip.
+
+Fix (`src/world/track.ts`): the ribbon is now split into contiguous runs
+of equal surface zone (`zoneOf` mirrors `surfaceAt`'s t-range scan); each
+run gets its own mesh + `ColliderSpec`. Runs share the boundary frame
+(duplicated coincident vertices), UVs stay in chunk coordinates so texture
+phase is continuous across runs. Per-surface materials are module-cached
+(tint + roughness table, `userData.shared` so chunk teardown skips them;
+geometry stays per-chunk and disposes normally). A single-zone chunk
+(mountains, drag, city) produces exactly the old geometry — same
+positions, UVs, winding, one asphalt collider.
+
+Verification (lab, synchronous; `surf` column = per-wheel surface from the
+touched collider):
+- **nordic** hold@28 dur 55 (750 samples, len 1553 m): all 155 ice and all
+  354 snow first-wheel observations match the zone table exactly (ice
+  observed t 0.618-0.72 ⊂ [0.55, 0.72]; snow resumes 0.721). The 241
+  mismatches are exactly the gravel-first samples = off-ribbon terrain
+  contacts (the car slides wide on low μ — phase-1 understeer character,
+  amplified, not a mapping bug). Lateral G with all four wheels on one
+  surface: **snow 0.54 g vs ice 0.11 g** (μ ratio 0.35 → 0.12 — the frozen
+  lake crossing caps lateral load ~5× lower, exactly the design intent).
+  0 flips, 1 reset.
+- **city** hold@30 dur 12: wet across the whole track; wet-section lateral
+  G **0.692 g ≈ μ_wet 0.7** — the city drive pins the wet ceiling.
+- **highland** hold@25 dur 30: gravel → dirt transition observed; 70 dirt
+  observations all at t ≥ 0.558 (zone starts 0.5; band = shoulder contacts
+  + wheel-vs-chassis idx lag); 0 zone-surface mismatches.
+- **bay** hold@30 dur 30: asphalt 0.97 g before the boundary; wet coast
+  half observed from 0.558 after a shoulder excursion (0.316-0.558) —
+  boundary explained, mapping clean.
+- **mountains** hold@45 dur 15 regression (`surfaces: []`): single asphalt
+  run, kicks 3 (phase-2 residual rate), flips 0, asphalt lateral G 0.971 —
+  no regression. Drag (`surfaces: []`) same code path, geometry identical.
+- Render smoke: nordic loads in timeTrial, scene graph carries the zone
+  runs (snow material 0xE9EEF4 shared, ice 0xC7DBE8 shared), 0 console
+  errors; screenshots taken (title overlay still fading at the harness's
+  ~1.3 FPS rAF — pre-existing).
+
+DoD "def.surfaces reaches ribbon colliders; true ceilings": **met** — all
+four zone tracks map on-ribbon exactly; wet 0.69 g / ice 0.11 g / snow
+0.54 g ceilings observed vs the asphalt 0.97-1.0 g reference.
+Caveat filed BACKLOG #12: the tints multiply over the dark asphalt base
+texture, so visual differentiation stays subtle until the phase-5 PBR pass
+gives surfaces real materials. Draw-call cost: ≤1 extra mesh per chunk
+containing a zone boundary (nordic: 2 boundaries total) — audit is phase 5.
+
 ## Phase 4 — rival humanization (2026-12-12, ladder on bundle
 index-LSDKXfy7.js; world-revert Dxh87ieU touches no fleet code — the
 kinematic fleet has no physics coupling, numbers carry over)

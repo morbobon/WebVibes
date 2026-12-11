@@ -67,3 +67,12 @@ priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
     at the strip); lab hygiene: clamp sweep dur on drag or extend the
     terrain/chunk tail so off-world runs reset at the boundary instead of
     falling.
+12. **Surface visual differentiation (phase 5 input)** — phase 3 gave each
+    zone run its own material (tint + roughness table, shared cache), but
+    the tint MULTIPLIES over the dark asphalt base texture (#3f4551), so
+    snow/ice/dirt read nearly identical to asphalt in-game (screenshots:
+    nordic spawn vs ice teleport). Ice's glossy roughness 0.3 is the only
+    clearly visible cue. The phase-5 world pass should give surfaces real
+    materials/textures (snow = bright packed-snow base, ice = blue gloss +
+    reflection, dirt/gravel = warm granular), not tints over asphalt.
+    Physics side is done and verified (SOAK.md "Phase 3").

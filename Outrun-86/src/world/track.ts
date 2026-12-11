@@ -162,6 +162,35 @@ function makeRoadTexture(): THREE.CanvasTexture {
 
 let roadTex: THREE.CanvasTexture | null = null;
 
+// Phase 3: per-surface road materials. Tinted/roughness-varied copies of the
+// shared asphalt texture, cached module-wide and flagged `userData.shared` so
+// chunk teardown never disposes them (geometry stays per-chunk, disposed
+// normally). `def.surfaces` t-ranges now reach both the wheel friction path
+// (collider split in buildRoadChunk) and the visible ribbon.
+const SURFACE_TINT: Record<SurfaceId, number> = {
+  asphalt: 0xffffff,
+  wet: 0x7c8695,     // rain-slicked: darker, cooler
+  gravel: 0xb3a48d,
+  dirt: 0x9d8060,
+  snow: 0xe9eef4,
+  ice: 0xc7dbe8,     // pale blue, glossy
+};
+const SURFACE_ROUGH: Record<SurfaceId, number> = {
+  asphalt: 0.95, wet: 0.55, gravel: 0.98, dirt: 0.98, snow: 0.85, ice: 0.3,
+};
+const surfaceMats = new Map<SurfaceId, THREE.MeshStandardMaterial>();
+function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
+  let m = surfaceMats.get(surf);
+  if (!m) {
+    roadTex ??= makeRoadTexture();
+    m = new THREE.MeshStandardMaterial({ map: roadTex, roughness: SURFACE_ROUGH[surf] });
+    m.color.set(SURFACE_TINT[surf]);
+    m.userData.shared = true;
+    surfaceMats.set(surf, m);
+  }
+  return m;
+}
+
 /**
  * Road ribbon chunk: banked ribbon along the spine between two samples, with
  * start/finish strips and a physics trimesh collider (TDD §4.1).
@@ -176,47 +205,70 @@ export function buildRoadChunk(
   if (i1 <= i0) return { group, colliders: [] };
 
   roadTex ??= makeRoadTexture();
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
+  const segs = i1 - i0;
+  const vScale = spine.length / 24; // texture tile ~every 24 m
+
+  // Zone surface of sample i (mirrors surfaceAt's t-range scan; the ribbon is
+  // on-road by definition, so no gravel-shoulder override here).
+  const zoneOf = (i: number): SurfaceId => {
+    const t = spine.samples[i].t;
+    for (const p of def.surfaces) if (t >= p.t0 && t <= p.t1) return p.surface;
+    return 'asphalt';
+  };
 
   // Banked cross-section: side rolled around the tangent by the bank angle,
   // so the outer edge lifts (superelevation, TDD §4.1).
-  const pushFrame = (i: number, half: number, yOff: number): void => {
+  const pushFrame = (arr: number[], i: number, half: number, yOff: number): void => {
     const s = spine.samples[i];
     const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
     const bx = s.sx * cb, by = sb, bz = s.sz * cb;
-    positions.push(
+    arr.push(
       s.x + bx * half, yOff + by * half, s.z + bz * half,
       s.x - bx * half, yOff - by * half, s.z - bz * half,
     );
   };
 
-  const segs = i1 - i0;
-  const vScale = spine.length / 24; // texture tile ~every 24 m
-  for (let i = i0; i <= i1; i++) {
-    pushFrame(i, def.roadWidth / 2, 0.02);
-    const v = ((i - i0) / segs) * vScale;
-    uvs.push(0, v, 1, v);
-  }
-  // Winding: L_i, R_i, L_{i+1} / R_i, R_{i+1}, L_{i+1} — normals up
-  // (tangent × side = +Y; the reverse order faces down and gets culled).
-  for (let i = 0; i < segs; i++) {
-    const a = i * 2;
-    indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-  }
+  // Phase 3: split the ribbon into contiguous runs of equal surface zone.
+  // Each run gets its own tinted mesh + collider spec, so def.surfaces
+  // reaches the wheel friction path (before: the whole chunk was one
+  // 'asphalt' trimesh — snow/ice/wet/dirt zones never touched the physics).
+  // Runs share the boundary frame (vertices duplicated, positions coincident);
+  // UVs stay in chunk coordinates so texture phase is continuous across runs.
+  // A single-zone chunk (mountains, drag, city) produces exactly the old
+  // geometry — same positions, UVs, winding, one asphalt collider.
+  const colliders: ColliderSpec[] = [];
+  let runStart = i0;
+  while (runStart < i1) {
+    const surf = zoneOf(runStart);
+    let runEnd = runStart + 1;
+    while (runEnd < i1 && zoneOf(runEnd) === surf) runEnd++;
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.95 });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  group.add(mesh);
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    for (let i = runStart; i <= runEnd; i++) {
+      pushFrame(positions, i, def.roadWidth / 2, 0.02);
+      const v = ((i - i0) / segs) * vScale;
+      uvs.push(0, v, 1, v);
+    }
+    // Winding: L_j, R_j, L_{j+1} / R_j, R_{j+1}, L_{j+1} — normals up
+    // (tangent × side = +Y; the reverse order faces down and gets culled).
+    for (let j = 0; j < runEnd - runStart; j++) {
+      const a = j * 2;
+      indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
 
-  const colliders: ColliderSpec[] = [{ geo, surface: 'asphalt' }];
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, roadMaterial(surf));
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    colliders.push({ geo, surface: surf });
+    runStart = runEnd;
+  }
 
   // start / finish strips
   const stripMat = new THREE.MeshStandardMaterial({ color: 0xd8dce4, roughness: 0.8 });
