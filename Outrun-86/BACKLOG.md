@@ -1,22 +1,36 @@
 # OUTRUN // 86 — post-launch backlog
 
 Filed Week 12 (TDD §7 W12 DoD: "post-launch backlog filed"). Order is
-priority, not chronology.
+priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
+(other docs cite their numbers).
 
-1. **Public deploy** — static host for `dist/` + one small WS box running
-   `server/server.mjs`. **Blocked on operator:** needs a host + credentials.
-   Local stand-ins proven: `vite preview` (:4173) served the production build
-   clean, relay smoke-passed on :8787.
+1. **Public deploy** — ✅ **DONE** (2026-12-11): GitHub Pages serves the repo
+   branch-based — no CI needed; `dist/` is committed and the hub card links
+   `Outrun-86/dist/index.html` directly. Live and verified endpoint-by-
+   endpoint + in-browser: https://morbobon.github.io/WebVibes/ (LAUNCH_
+   CHECKLIST.md · "Live deploy verification"). Single build everywhere:
+   multiplayer auto-disables on this static host (client relay probe).
+   Full-MP hosting is staged — `cloudflare` workflow + Durable Object relay
+   at `/ws` (dosmoke PASS against node relay and DO) — pending operator
+   secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) + Actions
+   credits.
 2. **Hero-car GLB swap + credits/attribution screen (W13)** — BlendSwap
    pipeline (Draco + KTX2) into `public/models/` with provenance in
    `public/manifest.json`; every non-original asset must show its
    uploader-declared license in-game (TDD risk §4). Budget headroom open:
    payload audits at 5.0 MB of the 25 MB first-load budget.
-3. **Sixth procedural track (W13)** — own mood/prop set, title-screen slot,
-   championship eligibility decision (5-event season stays as-is or extends).
-4. **Touch controls + PWA install (W14)** — on-screen steer/throttle pads,
-   manifest + icons, install prompt; re-run the draw-call audit with the pads
-   on (HUD-only DOM, no new draw calls expected).
+3. **Sixth procedural track (W13)** — ✅ **DONE** (commit 7777c09): Desert
+   Highway — noon dome mood, sand vertex palette, saguaro/red-rock/brush
+   instanced scatter, asphalt→sand shoulders; title-screen slot; standalone
+   stage — the championship season stays the classic five events so saved
+   seasons keep their round indices.
+4. **Touch controls + PWA install (W14)** — ✅ **DONE** (commit bb94a28):
+   steer/GAS/BRK/HB/RST/⏸ pads + drag shift row injecting the keyboard
+   action set (coarse-pointer detect + `?touch=1`); web manifest, generated
+   synthwave icons, service-worker shell precache (prod-only registration),
+   offline play verified (SW scope correct at origin root and under the
+   Pages subpath). Pads are HUD-only DOM — draw-call audit unchanged.
+   Real-device pass still open (#9).
 5. **GPU/60 FPS re-measure on target hardware** — this dev box renders through
    software GL: the `EXT_disjoint_timer_query_webgl2` readout quantises to
    2.25 ms (budget ≤ 8) and the frame period is pinned by the environment's

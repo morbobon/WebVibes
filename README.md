@@ -385,6 +385,11 @@ draw-call budget (instanced rival/traffic fleets, tier table, dynamic
 resolution) with GPU-timer headroom to spare. The full lean technical design and
 roadmap live in `Outrun-86/TDD.md`.
 
+**Play it live:** [morbobon.github.io/WebVibes/Outrun-86/dist/index.html](https://morbobon.github.io/WebVibes/Outrun-86/dist/index.html)
+— one build serves GitHub Pages (branch-based, no CI; `dist/` committed) and a
+staged Cloudflare Worker deploy with the MP relay; multiplayer auto-disables
+wherever no relay answers.
+
 **Reproduction prompt**
 
 ```text
