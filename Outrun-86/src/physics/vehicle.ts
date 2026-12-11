@@ -19,7 +19,19 @@ export const KNOBS = {
   handbrakeSlipMul: 0.55, // rear slip multiplier while handbraked (drift)
   maxSteer: 0.5,       // rad at a standstill
   steerSpeedK: 0.075,  // steering falloff with speed (understeer feel)
-  baseSlip: 8,         // frictionSlip on dry asphalt before surface multiplier
+  // AAA phase 1 — real tire band. frictionSlip 8 measured μ_eff ≈ 4–7 g (lab
+  // baseline: β never passed 5°, an 8 g sweep tripped the chassis instead of
+  // sliding), so the car could not drift and hard steering was a roll hazard.
+  // 3.4 lands dry asphalt at μ_eff ≈ 1.7–2.0 (lab-calibrated: μ_eff scales
+  // roughly linearly with frictionSlip in the linear band); through the
+  // SURFACE_FRICTION table that gives per-surface μ_eff ≈ wet 1.2, gravel 0.9,
+  // dirt 0.8, snow 0.6, ice 0.2 — real drift regimes instead of rail grip.
+  baseSlip: 3.4,
+  // Steering demand cap: δ_max(v) = min(speed falloff, wheelbase·aCap/v²) with
+  // aCap = latGCapK·μ·g — the car can never demand more turn than the tires
+  // can give, so the limit failure mode is progressive front slip, not a trip.
+  latGCapK: 0.9,       // fraction of available grip the steering may demand
+  muScale: 0.5,        // frictionSlip → μ_eff calibration (lab-measured)
   stiffness: 60,
   compression: 7,
   relaxation: 9,
@@ -147,8 +159,18 @@ export class RapierVehicle {
     );
     const drive = c.throttle * KNOBS.engineForce * taper * traction;
     // Rapier steering: positive angle turns the wheels toward −X (left).
-    // Input +1 = right ⇒ negate.
-    const steerAngle = (-c.steer * KNOBS.maxSteer) / (1 + Math.abs(speed) * KNOBS.steerSpeedK);
+    // Input +1 = right ⇒ negate. AAA phase 1: the demand envelope is the min
+    // of the speed falloff and a grip cap (δ ≤ wheelbase·latGCapK·μ·g / v²),
+    // so full lock at speed asks for progressive front slip (~1.5 g on dry)
+    // instead of the old 8–10 g demand that tripped the chassis (lab: sweep
+    // @45 m/s → roll 27.5°, contacts 4→2, off-ribbon reset).
+    const wheelbase = 2.7; // m — 2 × the wheel z-offset in the constructor
+    const muFront = KNOBS.baseSlip * KNOBS.muScale * 0.5 *
+      (SURFACE_FRICTION[this.wheelSurface[0]] + SURFACE_FRICTION[this.wheelSurface[1]]);
+    const aCap = KNOBS.latGCapK * muFront * 9.81;
+    const deltaGrip = (wheelbase * aCap) / Math.max(speed * speed, 4);
+    const deltaSpeed = KNOBS.maxSteer / (1 + Math.abs(speed) * KNOBS.steerSpeedK);
+    const steerAngle = -c.steer * Math.min(deltaSpeed, deltaGrip);
     // Stop-guard: fade brake out near zero speed so the per-step impulse can't
     // overshoot into a reverse creep.
     const stopGuard = c.throttle === 0 && c.brake > 0 && Math.abs(speed) < 1

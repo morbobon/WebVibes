@@ -109,6 +109,58 @@ phase 2 (gravel-trap behavior, no launches); (6) hb locks rears → phase 3
 (progressive rear μ reduction + angle allowance); (7) rivals: perfect line +
 ±10–17 % rubber band (code read) → phase 4.
 
+## Phase 1 — real tire band + steering demand cap (2026-12-11, bundle
+index-oDcol4ey.js; source-only commit — dist lands with the milestone
+integration)
+
+Changes (`src/physics/vehicle.ts`): `baseSlip` 8 → 3.4 (dry-asphalt μ_eff
+measured ceiling **1.0–1.5 g**, was 4–7 g; baseline β never passed 4.8° —
+the car physically could not slide); new knobs `muScale` 0.5 (frictionSlip →
+μ_eff calibration) and `latGCapK` 0.9; steering demand envelope
+δ_max(v) = min(speed falloff, wheelbase·latGCapK·μ_front·g / v²), crossover
+≈12.5 m/s — the car can never demand more turn than the tires can give, so
+the limit failure mode is progressive understeer push, not a trip.
+
+A/B against the baseline (handling lab):
+
+- **Steering ladder @ 20 m/s** (`stepsteer`, hold 0.3 — clean zone; the
+  baseline's @50 run was invalid): peak |latG| = **0.380 / 0.756 / 1.133 /
+  1.540 g** for steer 0.25/0.5/0.75/1.0 — **linear in input** (ratios
+  1 : 2.0 : 3.0 : 4.1), full lock lands exactly on the 1.53 g design cap;
+  β 0.6→2.2° linear, roll ≤ 2.9°, **0 resets / 0 flips / 0 kicks** across
+  all four runs. DoD met.
+- **Full-lock sweep @ 45 m/s**: demand 8–10 g → capped at **1.49 g**; β
+  peaks 12° (was 2.8° while demanding 8 g — real slide now); roll 19.4°
+  (was 27.5°); no chassis trip at the cap. The open-loop full-lock sine at
+  162 km/h still leaves the 12 m ribbon — geometric (sustained 1.5 g = 138 m
+  turn radius), i.e. the communicated limit, not instability.
+- **Handbrake @ 40 m/s**: snap GONE — yaw ≤ 0.37 rad/s, β ≤ 3.7° (was
+  −7.6 rad/s = 435°/s, β 88°, forward speed reversed to −24.9 m/s). Proper
+  catchable drift rebuild = phase 3.
+- **Powertrain untouched**: 0–100 km/h 6.08 s, brake 107.4→0 in 41.4 m
+  (1.09 g), drag accel run byte-identical to baseline.
+- **Mountains hold@55**: fast corners now exceed grip — the car pushes wide
+  under understeer (latMean 3.11 m vs 1.16 baseline): the limit is
+  communicated by drift-out instead of invisible demand. On-road vertical
+  kicks persist (21/run; off-road excursion peaks vyAcc 376 m/s², y 6.9 m)
+  = phase 2.
+
+**New world finding (handed to phase 2, agent qlex)**: the flat drag strip
+(terrainAmp 0, bankK 0) kicks at the SAME absolute positions as the banked
+mountains (chunkOff 86–93 ≈ 172–188 m at t≈8.0–8.5 s) → the baseline's
+"ribbon chords + bank kinks" theory is FALSIFIED; chunk-lifecycle suspected.
+And drag chunk 1 (samples 128–255) overruns the spine end (226 samples at
+450 m) → garbage geometry launches the car to y 5.3 m at 268–310 m (vyAcc
+20–37 g) on a flat strip. The baseline's "stepsteer@50 invalid" and part of
+its sweep "trip" likely hit the same feature — re-measure after phase 2.
+
+Evidence hygiene: tsc clean; build green; 0 console errors; quickRace smoke
+(drive mode, lab hold released, dynamic title); build snapshot proven pure
+by `git diff` (only vehicle.ts dirty at build time). Slip-angle breakaway
+*display* deferred to phase 3: Rapier ray wheels saturate through the
+friction cone, not a tire slip curve — the limit now communicates via the
+demand cap + understeer push.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

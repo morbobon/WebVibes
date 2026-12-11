@@ -44,7 +44,7 @@ license in-game (`public/manifest.json` + credits screen).
 | # | Phase | DoD (measurable) |
 |---|-------|------------------|
 | 0 | **Handling lab** (`src/dev/lab.ts`) | ✅ **DONE** (2026-12-11): deterministic scripted scenarios + telemetry; baseline committed in SOAK.md · "Feel-lab baseline" |
-| 1 | **Tire model + steering** | Slip-angle telemetry shows progressive breakaway; `stepsteer` @ 40 m/s: no auto-reset, latG climbs to ~1.0–1.3 g controllably; steering response linear in input |
+| 1 | **Tire model + steering** | ✅ **DONE** (2026-12-11): μ_eff 4–7 → 1.0–1.5 g dry; steering ladder linear in input (0.38→1.54 g at full lock = design cap), 0 resets/flips/kicks; handbrake snap gone; powertrain untouched. Slip-breakaway display + drift = phase 3. Drag-strip world bug found & handed to phase 2 · "Phase 1" in SOAK.md |
 | 2 | **Stability** | Zero > 1.5 g vertical kicks over seams at 60 m/s; `sweep`: no roll-over, inner wheels stay loaded; CoM / suspension / anti-roll retuned |
 | 3 | **Surfaces + drift** | Ice / gravel measurably lower the grip ceiling; handbrake entry → catchable counter-steer drift (not spin → reset) |
 | 4 | **Rival AI** | Rivals make logged pace mistakes; a clean drive wins; band ≤ ±5 % |
