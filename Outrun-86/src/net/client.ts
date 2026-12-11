@@ -93,10 +93,20 @@ export class MPClient {
   connected = false;
   /** Fired on join/roster changes with the full room roster. */
   onRoster: ((players: RosterPlayer[]) => void) | null = null;
+  /** Week 14 — reconnect evidence: successful re-joins since connect(). */
+  reconnects = 0;
+  /** Week 14 — wall ms from socket close to the next successful open (-1 n/a). */
+  lastReconnectMs = -1;
 
   private readonly scene: THREE.Scene;
   private readonly spine: TrackSpine;
   private ws: WebSocket | null = null;
+  private lastRoom = '';
+  private lastName = '';
+  private wantOnline = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private attempt = 0;
+  private closedAt = 0;
   private readonly slots = new Map<number, RemoteSlot>();
   private lastRoster: RosterPlayer[] = [];
   /** Pre-allocated send scratch — mutated per send, never re-allocated. */
@@ -110,14 +120,33 @@ export class MPClient {
   }
 
   connect(room: string, name: string): void {
+    this.lastRoom = room;
+    this.lastName = name;
+    this.wantOnline = true;
+    this.open();
+  }
+
+  private open(): void {
     const ws = new WebSocket(`ws://${location.hostname}:8787`);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     ws.onopen = (): void => {
       this.connected = true;
-      ws.send(JSON.stringify({ t: 'join', room, name }));
+      if (this.closedAt > 0) {
+        // Measured outage: close → successful open (checklist budget < 5 s).
+        this.lastReconnectMs = performance.now() - this.closedAt;
+        this.closedAt = 0;
+        this.reconnects += 1;
+      }
+      this.attempt = 0;
+      ws.send(JSON.stringify({ t: 'join', room: this.lastRoom, name: this.lastName }));
     };
-    ws.onclose = (): void => { this.connected = false; };
+    ws.onclose = (): void => {
+      this.connected = false;
+      if (!this.wantOnline) return; // deliberate close(): stay down
+      this.closedAt = performance.now();
+      this.scheduleReconnect();
+    };
     ws.onmessage = (ev: MessageEvent): void => {
       if (typeof ev.data === 'string') {
         this.onJson(ev.data);
@@ -130,6 +159,21 @@ export class MPClient {
       const st = decodeSnapshot(new Uint8Array(buf, 1, 25));
       this.push(id, st);
     };
+  }
+
+  /**
+   * Week 14 — auto-reconnect (launch checklist: < 5 s). First retry after
+   * 0.5 s, doubling to a 4 s ceiling: a bounced relay is back within budget
+   * on the first or second hop. Cleared by close().
+   */
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer !== null) return;
+    const delay = Math.min(4000, 500 * 2 ** this.attempt);
+    this.attempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.open();
+    }, delay);
   }
 
   private onJson(text: string): void {
@@ -176,6 +220,9 @@ export class MPClient {
   }
 
   slotOf(id: number): RemoteSlot | undefined { return this.slots.get(id); }
+
+  /** Week 14 — room roster for test hooks (4-player evidence). */
+  get roster(): RosterPlayer[] { return this.lastRoster; }
 
   /**
    * Interpolate every slot to `now - INTERP_DELAY` (wall clock by default;
@@ -231,6 +278,11 @@ export class MPClient {
   }
 
   close(): void {
+    this.wantOnline = false; // deliberate teardown: no reconnect storms
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.ws?.close();
     this.ws = null;
     this.connected = false;

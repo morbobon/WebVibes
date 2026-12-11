@@ -2,10 +2,11 @@
 
 ![OUTRUN // 86 — Week 9-10, City Lights under C64/Synth mode: CRT scanlines and barrel vignette over a rain-soaked neon skyline, chunky pixel gauge cluster, instanced traffic ahead](screenshot.jpeg)
 
-**Status: Week 13 of 14 — sixth track (Desert Highway), in-game credits /
-attribution screen and the soak burn-down; Weeks 1–11 (championship season,
-meta-save, C64/Synth mode, perf pass, pause/settings menu, shared audio mix,
-accessibility) stand.** **Championship** runs a five-event season over the five title
+**Status: Week 14 of 14 — roadmap complete. Touch controls + PWA install,
+MP auto-reconnect, final soak and the evidenced launch checklist (see
+SOAK.md / LAUNCH_CHECKLIST.md); Weeks 1–13 (six tracks, six modes,
+championship, C64/Synth mode, pause/settings, audio mix, accessibility,
+credits) stand.** **Championship** runs a five-event season over the five title
 tracks (sprints on open routes, two laps on loops), points 10-8-6-4-2 plus a
 +1 fastest-lap bonus, three rival personalities (aggressive / steady / erratic)
 and a per-round difficulty ramp; season state lives in the **meta-save**
@@ -61,7 +62,16 @@ manifest-driven: `public/manifest.json` carries every asset license (TDD risk
 §4) plus library and original-work attributions, and the overlay swallows all
 input while open so no keypress leaks to the title or pause menus behind it.
 The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest
-shipped.
+shipped. **Week 14 — reach & soak (roadmap complete):** on-screen **touch
+pads** (steer / GAS / BRK / handbrake / reset / pause, plus a drag-mode shift
+row) inject into the keyboard action set on coarse-pointer devices
+(`?touch=1` forces them); the game is an **installable PWA** — web manifest,
+generated synthwave icons (`tools/makeIcons.mjs`, zero deps) and a service
+worker that precaches the shell for offline play; **MP auto-reconnect** with
+0.5/1/2/4 s backoff re-joins a bounced relay in a measured **2.4 s** (launch
+checklist: < 5 s). The final soak is clean (0 console errors across load,
+drive, all six modes and 4-player MP) and the launch checklist is evidenced
+line by line in `LAUNCH_CHECKLIST.md`.
 Everything else from Weeks 1-8 stands: Most Wanted pursuit (HeatDirector 1-5),
 Quick Race, **WebSocket multiplayer** (20 Hz snapshots, 120 ms interpolation),
 **Time Trial** ghosts (top-5 localStorage board) and **Drag Race** (staging

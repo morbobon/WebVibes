@@ -40,6 +40,7 @@ import { Chiptune } from './audio/chiptune';
 import { AudioMix } from './audio/mix';
 import { PauseMenu } from './ui/pauseMenu';
 import { Credits } from './ui/credits';
+import { TouchControls } from './ui/touchControls';
 import { PixelGauges } from './ui/pixelGauges';
 import { createCRTPass } from './render/post/crtPass';
 
@@ -115,6 +116,8 @@ async function boot(): Promise<void> {
 
   const cam = new ChaseCam(camera);
   const input = new Input();
+  // Week 14 — touch pads (no DOM on non-touch devices without ?touch=1).
+  const touch = new TouchControls(input);
   // ── meta-save + C64 / Synth mode (§3.8 / §7 W9) ───────────────────────────
   let saveData: SaveData = loadSave();
   let chiptune: Chiptune | null = null;
@@ -244,6 +247,7 @@ async function boot(): Promise<void> {
     cam.snap();
     teardownModes();
     resultShown = false;
+    touch.setDragMode(modeId === 'drag');
 
     const info = modeInfo(modeId);
     if (modeId === 'mostWanted') {
@@ -356,17 +360,31 @@ async function boot(): Promise<void> {
 
   window.addEventListener('keydown', (e) => {
     if (credits.isOpen) return; // Week 13: the credits overlay owns the keyboard
-    if (e.code === 'Escape' || e.code === 'KeyP') { // Week 11 pause / settings
-      paused = !paused; // on the title the sim is parked anyway: pure menu access
-      if (paused) pauseMenu.show(); else pauseMenu.hide();
-      return;
-    }
+    if (e.code === 'Escape' || e.code === 'KeyP') { togglePause(); return; }
     if (e.code === 'Digit9') { setC64(!saveData.c64); return; } // §3.8 easter egg
     if (mode === 'result' && (e.code === 'Enter' || e.code === 'NumpadEnter')) {
-      // Mid-season the result screen's Enter advances to the next event.
-      if (activeModeId === 'championship' && champ && !champ.seasonOver) startRound();
-      else backToTitle();
+      advanceFromResult();
     }
+  });
+
+  /** Week 11 pause / settings toggle (Esc, P, or the touch ⏸ pad). */
+  const togglePause = (): void => {
+    paused = !paused; // on the title the sim is parked anyway: pure menu access
+    if (paused) pauseMenu.show(); else pauseMenu.hide();
+  };
+
+  /** Mid-season the result screen advances to the next event, else title. */
+  const advanceFromResult = (): void => {
+    if (activeModeId === 'championship' && champ && !champ.seasonOver) startRound();
+    else backToTitle();
+  };
+  touch.onPause = togglePause;
+
+  // Week 14 — touch: tapping the result screen advances (phones have no
+  // Enter). Pads stopPropagation on their own pointerdowns, and the pause /
+  // credits overlays cover the screen while up, so only result taps land here.
+  window.addEventListener('pointerdown', () => {
+    if (mode === 'result' && !paused) advanceFromResult();
   });
 
   /**
@@ -417,6 +435,7 @@ async function boot(): Promise<void> {
 
   let fps = 60;
   let firstFrame = true;
+  let padsShown = false;
 
   // Pre-stream the spawn chunks FIRST (colliders land synchronously, ≤1 chunk
   // per update), then settle the car on its suspension — the title scene must
@@ -492,6 +511,10 @@ async function boot(): Promise<void> {
     (alpha, frameDt) => {
       kit.tick(frameDt);
       fps += (1 / Math.max(frameDt, 1e-4) - fps) * 0.05;
+
+      // Week 14 — pad visibility follows the screen (one bool compare/frame).
+      const wantPads = touch.enabled && (mode === 'drive' || mode === 'result');
+      if (wantPads !== padsShown) { padsShown = wantPads; touch.setVisible(wantPads); }
 
       car.applyRenderPose(alpha);
       if (mode === 'title') {
@@ -640,7 +663,17 @@ async function boot(): Promise<void> {
       applyAccessibility();
     },
     get audioLevels() { return mix?.levels ?? null; },
+    /** Week 14 test hook: launch a mode directly (multi-tab MP evidence). */
+    start(modeId: ModeId): void { startMode(modeId); },
   };
+
+  // Week 14 — PWA: cache the shell for offline play. Production only; the
+  // dev server's HMR modules must never be cached (see public/sw.js).
+  if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      /* installability is a bonus, never a boot blocker */
+    });
+  }
 }
 
 boot().catch((err) => {

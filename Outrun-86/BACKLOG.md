@@ -29,5 +29,10 @@ priority, not chronology.
 7. **Chiptune ear-check** — sequencer typechecks, builds and ducking is
    wired, but nothing in this environment can verify it by ear; spot-check
    pulse/triangle/noise balance and the −8 dB duck on real speakers.
-8. **MP relay scale** — single-node relay with per-room roster; reconnect
-   (< 5 s per launch checklist) and multi-room load untested at scale.
+8. **MP relay scale** — single-node relay with per-room roster; reconnect is
+   verified (Week 14: kill→restart rejoin in 2359 ms, SOAK.md) but multi-room
+   load and long-session stability remain untested at scale.
+9. **Phone device pass (Week 14 follow-up)** — touch pads are verified with
+   synthetic pointer events + coarse-pointer detection; run one real-device
+   pass (portrait/landscape safe areas, multi-touch steer+gas, PWA install
+   prompt on Android/iOS) before public launch.

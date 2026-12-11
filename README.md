@@ -362,12 +362,12 @@ ring of stones around the pit; the fire is the only strong light source.
 
 ![OUTRUN // 86 — City Lights under C64/Synth mode: CRT scanlines and barrel vignette over a rain-soaked neon skyline, chunky pixel gauge cluster, instanced traffic ahead](Outrun-86/screenshot.jpeg)
 
-**Week 13 of the 14-week roadmap complete** — sixth track (Desert Highway at
-noon), manifest-driven in-game credits/attribution screen, soak burn-down. A
-browser 3D street racer and police pursuit in the OutRun / Need-for-Speed vein
-(Vite + TypeScript, Three.js r187, Rapier): six procedural worlds — The
-Mountains, City Lights, The Bay, Highland Rally, Nordic Winter Pass, Desert
-Highway — raced six ways. Most Wanted pursuit climbs
+**Week 14 of the 14-week roadmap complete — the roadmap is done.** Touch
+controls + PWA install, MP auto-reconnect (< 5 s, measured 2.4 s), clean
+final soak, evidenced launch checklist. A browser 3D street racer and police
+pursuit in the OutRun / Need-for-Speed vein (Vite + TypeScript, Three.js
+r187, Rapier): six procedural worlds — The Mountains, City Lights, The Bay,
+Highland Rally, Nordic Winter Pass, Desert Highway — raced six ways. Most Wanted pursuit climbs
 a 1–5 heat ladder (tail + pit, roadblocks, spike strips, escape or bust); Quick
 Race runs against personality-driven AI rivals through city traffic and light
 phases; multiplayer is plain WebSockets (20 Hz binary snapshots, 120 ms

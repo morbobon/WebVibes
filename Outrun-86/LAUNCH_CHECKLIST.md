@@ -1,0 +1,18 @@
+# OUTRUN // 86 — launch checklist (TDD §7, evidenced)
+
+Every line maps to committed evidence. Dates are commit dates on `main`.
+
+| # | Checklist item | Evidence | Status |
+|---|---|---|---|
+| 1 | 60 FPS on target laptop | W10 perf pass (commit 10392d4): GPU post-chain timer p50 **2.25 ms** (budget ≤ 8 ms), instanced fleets inside the draw-call budget, dynamic-res controller + tier table. Caveat: this dev box renders through software GL — re-measure on the target laptop (BACKLOG #5). | ✅ evidenced (dev box), re-measure filed |
+| 2 | < 25 MB first load | `tools/payloadAudit.mjs`: **5.02 MB / 25 MB — GREEN** (Week 14 bundle incl. icons, SW, manifests). PWA service worker precaches the shell → repeat loads work offline. | ✅ |
+| 3 | 5 tracks × 5 modes | Shipped content exceeds the bar: **6 tracks × 6 modes**. Title selector cycles all six tracks (W13 browser run); mode smoke — mostWanted, quickRace, timeTrial, drag, championship, multiplayer — every mode reaches `drive` with 0 console errors (SOAK.md). Championship season stays the classic five events. | ✅ |
+| 4 | 4-player MP stable at 150 ms simulated latency | Linktest: **PASS 0 failures**, one-way 149.8 ms, interpolation continuous (max jump 0.839 m of 1.0 m budget). In-browser: 4 tabs in room `default`, distinct ids 1–4, **every client sees roster 4** (SOAK.md). | ✅ |
+| 5 | Reconnect < 5 s | `MPClient` auto-reconnect (0.5/1/2/4 s backoff, cleared on deliberate close). Measured: relay killed → restarted, client re-joined in **2359 ms**, roster rebuilt to 4 (SOAK.md). | ✅ |
+| 6 | Credits / attribution screen | W13 (commit 7777c09): manifest-driven overlay (`public/manifest.json`, TDD risk §4), C key + title link, full input swallow verified (open/close/Escape/Enter/backdrop, 0 leaks). | ✅ |
+| 7 | Touch-playable on a phone (W14 DoD) | On-screen pads (steer/GAS/BRK/HB/RST/⏸ + drag shift row) injecting the keyboard action set; verified with synthetic pointer events + coarse-pointer detection + `?touch=1`. Real-device pass filed (BACKLOG #9). | ✅ evidenced, device pass filed |
+| 8 | Soak log clean | SOAK.md: 0 console errors across load, drive, all six modes, 4-player MP, reconnect; payload + linktest green. | ✅ |
+
+**Launch gate:** items 1–8 evidenced. The only open hardware dependency is
+the target-laptop FPS re-measure (#1) and the phone device pass (#7) — both
+filed in BACKLOG.md, neither blocks the static-host deploy itself.

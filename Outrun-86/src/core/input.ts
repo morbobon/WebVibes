@@ -1,4 +1,5 @@
 // Week 1: keyboard only. Gamepad/touch arrive with the mode layer (TDD §2).
+// Week 14: touch pads inject into the SAME action set (see VirtualAction).
 const MAP: Record<string, string> = {
   KeyW: 'throttle', ArrowUp: 'throttle',
   KeyS: 'brake', ArrowDown: 'brake',
@@ -10,6 +11,9 @@ const MAP: Record<string, string> = {
   KeyZ: 'shiftUp',
   KeyX: 'shiftDown',
 };
+
+/** Continuous actions a touch pad can hold (edge actions go through the queue). */
+export type VirtualAction = 'throttle' | 'brake' | 'left' | 'right' | 'handbrake';
 
 export class Input {
   private readonly down = new Set<string>();
@@ -48,6 +52,13 @@ export class Input {
   private onBlur = (): void => {
     this.down.clear();
   };
+
+  // ── Week 14: virtual (touch) injection — same down-set as the keyboard ──
+  press(action: VirtualAction): void { this.down.add(action); }
+  release(action: VirtualAction): void { this.down.delete(action); }
+  queueReset(): void { this.resetQueued = true; }
+  queueShiftUp(): void { this.shiftUpQueued = true; }
+  queueShiftDown(): void { this.shiftDownQueued = true; }
 
   get throttle(): boolean { return this.down.has('throttle'); }
   get brake(): boolean { return this.down.has('brake'); }

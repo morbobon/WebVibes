@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#05070c" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/icons/icon-192.png" />
 <title>OUTRUN // 86 — The Mountains</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -55,6 +58,29 @@
     width: min(512px, 36vw, 40vh); height: auto;
     image-rendering: pixelated; pointer-events: none;
   }
+
+  /* Week 14 — touch pads (§7 W14). Layer 30: under pause (40) + credits (60). */
+  .touch-root {
+    position: fixed; inset: 0; z-index: 30; display: none;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent; pointer-events: none;
+  }
+  .t-pad {
+    pointer-events: auto; position: absolute; display: flex; align-items: center;
+    justify-content: center; border: 1px solid rgba(89, 255, 194, 0.45);
+    border-radius: 14px; background: rgba(10, 13, 20, 0.55); color: #59ffc2;
+    font: 700 20px/1 ui-monospace, monospace; letter-spacing: 0.12em;
+  }
+  .t-pad:active { background: rgba(89, 255, 194, 0.25); }
+  .t-steer-l, .t-steer-r { width: 88px; height: 88px; bottom: 18px; }
+  .t-steer-l { left: 18px; }
+  .t-steer-r { left: 118px; }
+  .t-brk, .t-gas { width: 88px; height: 88px; bottom: 18px; font-size: 15px; }
+  .t-brk { right: 118px; }
+  .t-gas { right: 18px; }
+  .t-top { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; }
+  .t-mini { position: static; width: 52px; height: 40px; font-size: 13px; }
+  .t-drag { position: absolute; top: 60px; right: 18px; display: flex; flex-direction: column; gap: 10px; }
 
   /* Week 13 — credits / attribution overlay (§7 W13, risk §4). */
   .credits-overlay {
