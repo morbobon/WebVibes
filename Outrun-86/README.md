@@ -107,9 +107,11 @@ live in the console; the debug handle goes away with the mode layer.
 The production build (`npm run build` → `dist/`) is **the same artifact everywhere**;
 multiplayer decides its own fate at runtime:
 
-- **GitHub Pages** (`.github/workflows/deploy.yml`) serves the repo statically — the hub
-  and all subprojects, with the built game slotted into `Outrun-86/`. There is no `/ws`
-  endpoint there, so the client's relay probe fails and the MULTIPLAYER entry disables
+- **GitHub Pages** serves the repo statically — the hub and all subprojects, with the
+  **committed** build at `Outrun-86/dist/` (the hub card links straight into it, so the
+  site can be served from the branch with no CI at all; `.github/workflows/deploy.yml`
+  rebuilds it fresh whenever Actions compute is affordable). There is no `/ws` endpoint
+  on a static host, so the client's relay probe fails and the MULTIPLAYER entry disables
   itself (hidden, cycle-skipped, launch-guarded). Everything else — six tracks, all
   single-player modes, championship, ghosts, the offline PWA shell — works untouched.
 - **Cloudflare** (`.github/workflows/cloudflare.yml`) deploys the full experience: one

@@ -1,4 +1,7 @@
 node_modules/
-dist/
+# dist/ is COMMITTED on purpose: GitHub Actions compute is unavailable for
+# now, so the hub serves the built game straight from the branch
+# (index.html card → Outrun-86/dist/index.html). The Pages workflow rebuilds
+# it fresh whenever CI is affordable.
 *.local
 .DS_Store

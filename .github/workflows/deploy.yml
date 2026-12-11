@@ -31,20 +31,15 @@ jobs:
           cache: npm
           cache-dependency-path: Outrun-86/package-lock.json
 
+      # dist/ is committed (the hub card links Outrun-86/dist/index.html, so
+      # the site can be served straight from the branch with no CI at all —
+      # Actions compute is out of credits for now). This rebuilds it fresh so
+      # the artifact always matches the source. Multiplayer auto-disables on
+      # this static target at runtime: the client probes for a relay, there is
+      # none on Pages. Same build as the Cloudflare deploy.
       - name: Build OUTRUN-86
         working-directory: Outrun-86
         run: npm ci && npm run build
-
-      # The hub links Outrun-86/index.html — the Vite *source* entry, which
-      # cannot run on a static host. Slot the built dist over the folder in
-      # the runner workspace (the repo itself stays untouched): the built
-      # index.html + its relative asset paths resolve inside Outrun-86/.
-      # Multiplayer auto-disables on this static target at runtime (the
-      # client probes for a relay; there is none on Pages) — same build.
-      - name: Slot the built game where the hub links it
-        run: |
-          cp -r Outrun-86/dist/. Outrun-86/
-          rm -rf Outrun-86/dist
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
