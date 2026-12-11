@@ -101,3 +101,26 @@ road banks into the corners and the shoulders are gravel (grip drops); the terra
 follows the banked road plane, so cutting a corner is survivable — wedging under the
 ribbon is not a thing anymore. `window.__outrun.KNOBS` exposes every feel constant
 live in the console; the debug handle goes away with the mode layer.
+
+## Hosting — one build, two targets
+
+The production build (`npm run build` → `dist/`) is **the same artifact everywhere**;
+multiplayer decides its own fate at runtime:
+
+- **GitHub Pages** (`.github/workflows/deploy.yml`) serves the repo statically — the hub
+  and all subprojects, with the built game slotted into `Outrun-86/`. There is no `/ws`
+  endpoint there, so the client's relay probe fails and the MULTIPLAYER entry disables
+  itself (hidden, cycle-skipped, launch-guarded). Everything else — six tracks, all
+  single-player modes, championship, ghosts, the offline PWA shell — works untouched.
+- **Cloudflare** (`.github/workflows/cloudflare.yml`) deploys the full experience: one
+  Worker serving `dist/` as static assets **and** the MP relay as a WebSocket-Hibernation
+  Durable Object at `/ws` (`server/cloudflare/worker.ts`, a 1:1 port of `server/server.mjs`).
+  Same-origin `wss://host/ws` needs no client config. Needs repo secrets
+  `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`; local check:
+  `npm run build && npx wrangler dev --port 8788` → `node server/dosmoke.mjs ws://localhost:8788/ws`.
+
+The endpoint the client dials is derived, not configured (`src/net/client.ts` → `relayUrl()`):
+a `?ws=` override wins; https → same-origin `wss://host/ws`; http → the dev relay on `:8787`.
+Localhost skips the probe entirely (the relay is optional in dev). `?mp=0` / `?mp=1` force
+the multiplayer entry off/on for testing; one failed probe on a static host logs a single
+benign WebSocket-error line in the console by design.

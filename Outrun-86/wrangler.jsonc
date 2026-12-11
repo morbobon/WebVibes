@@ -1,0 +1,23 @@
+// wrangler.jsonc — Cloudflare deploy of the FULL build (assets + MP relay).
+// One Worker: /ws → the Relay Durable Object, everything else → dist/.
+// Deploy: npx wrangler deploy  (CI: .github/workflows/cloudflare.yml,
+// needs CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID secrets).
+// Local:  npm run build && npx wrangler dev --port 8788
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "outrun-86",
+  "main": "server/cloudflare/worker.ts",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "RELAY", "class_name": "Relay" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1-relay", "new_classes": ["Relay"] }
+  ]
+}

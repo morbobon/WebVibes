@@ -1,0 +1,50 @@
+name: Deploy full build to Cloudflare Workers
+
+# The complete experience: the SAME single build (Outrun-86/dist/) served by
+# one Worker — static assets plus the MP relay as a WebSocket-Hibernation
+# Durable Object at /ws (server/cloudflare/worker.ts). GitHub Pages
+# (deploy.yml) serves the same build statically, where the client's relay
+# probe disables multiplayer automatically.
+#
+# Required repo secrets:
+#   CLOUDFLARE_API_TOKEN    — token with Workers Scripts: Edit + Workers
+#                             Assets + Durable Objects permissions
+#   CLOUDFLARE_ACCOUNT_ID   — the account the worker deploys into
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Outrun-86
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Outrun-86/package-lock.json
+
+      - name: Build
+        run: npm ci && npm run build
+
+      - name: Deploy Worker (assets + DO relay)
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
