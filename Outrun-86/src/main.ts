@@ -32,10 +32,12 @@ import { DragRace } from './modes/dragRace';
 import { modeInfo, type ModeId } from './modes/registry';
 import { Championship, standingsLine, CHAMP_ROUNDS } from './modes/championship';
 import { SPRINT_CONFIG } from './race/race';
-import { loadSave, patchSave, type SaveData, type TierPref } from './game/save';
+import { loadSave, patchSave, type SaveData, type SettingsSave, type TierPref } from './game/save';
 import { EngineSynth } from './audio/engine';
 import { SirenSynth } from './audio/siren';
 import { Chiptune } from './audio/chiptune';
+import { AudioMix } from './audio/mix';
+import { PauseMenu } from './ui/pauseMenu';
 import { PixelGauges } from './ui/pixelGauges';
 import { createCRTPass } from './render/post/crtPass';
 
@@ -157,14 +159,33 @@ async function boot(): Promise<void> {
   let audioCtx: AudioContext | null = null;
   let engine: EngineSynth | null = null;
   let siren: SirenSynth | null = null;
+  let mix: AudioMix | null = null; // Week 11: shared bus → master → limiter
   const ensureAudio = (): void => {
     if (audioCtx) return;
     audioCtx = new AudioContext();
-    engine = new EngineSynth(audioCtx);
-    siren = new SirenSynth(audioCtx);
+    mix = new AudioMix(audioCtx);
+    engine = new EngineSynth(audioCtx, mix.sfxOut);
+    siren = new SirenSynth(audioCtx, mix.sfxOut);
     // §3.8 #3: music bed under the engine, ducked by engine level.
-    chiptune = new Chiptune(audioCtx, audioCtx.destination);
+    chiptune = new Chiptune(audioCtx, mix.musicOut);
+    mix.setVolumes(saveData.settings.master, saveData.settings.music, saveData.settings.sfx);
     if (saveData.c64) chiptune.start();
+  };
+
+  /** Week 11 settings UI hook: push the meta-save mix sliders into the bus. */
+  const applyAudioSettings = (): void => {
+    if (!mix) return;
+    const s = saveData.settings;
+    mix.setVolumes(s.master, s.music, s.sfx);
+  };
+
+  /** Week 11 accessibility: reduced motion pins the chase-cam FOV; the CVD-safe
+   *  strobe palette reaches the title cruisers and any live pursuit units. */
+  const applyAccessibility = (): void => {
+    const s = saveData.settings;
+    cam.setReducedMotion(s.reducedMotion);
+    title.setStrobePalette(s.colorblind);
+    mw?.setStrobePalette(s.colorblind);
   };
 
   // ── title ↔ mode state machine (§3.7 / §6) ────────────────────────────────
@@ -314,7 +335,28 @@ async function boot(): Promise<void> {
     title.enter(car.renderPos, car.renderYaw, spine.def.name);
   };
 
+  // ── Week 11: pause + settings overlay (§7 W11) ────────────────────────────
+  let paused = false;
+  const pauseMenu = new PauseMenu({
+    getSettings: () => saveData.settings,
+    setSettings: (patch) => {
+      saveData = patchSave({ settings: { ...saveData.settings, ...patch } });
+      applyAudioSettings();
+      applyAccessibility();
+    },
+    getTier: () => saveData.tier,
+    setTier: (tier) => { saveData = patchSave({ tier }); applyTier(tier); },
+    onResume: () => { paused = false; pauseMenu.hide(); },
+    onRestart: () => { paused = false; pauseMenu.hide(); startMode(activeModeId); },
+    onQuit: () => { paused = false; pauseMenu.hide(); backToTitle(); },
+  });
+
   window.addEventListener('keydown', (e) => {
+    if (e.code === 'Escape' || e.code === 'KeyP') { // Week 11 pause / settings
+      paused = !paused; // on the title the sim is parked anyway: pure menu access
+      if (paused) pauseMenu.show(); else pauseMenu.hide();
+      return;
+    }
     if (e.code === 'Digit9') { setC64(!saveData.c64); return; } // §3.8 easter egg
     if (mode === 'result' && (e.code === 'Enter' || e.code === 'NumpadEnter')) {
       // Mid-season the result screen's Enter advances to the next event.
@@ -381,12 +423,14 @@ async function boot(): Promise<void> {
   sky.setMood(titleMood(spine.def)); // the signature OutRun preset (§3.7)
   applyWeather(spine.def.id);
   title.enter(car.renderPos, car.renderYaw, spine.def.name);
+  applyAccessibility(); // Week 11: meta-save toggles live from the first frame
 
   const playerPos = new THREE.Vector3();
 
   const loop = new Loop(
     (dt) => {
       if (mode === 'title') return; // parked: no sim while the menu orbits
+      if (paused) return; // Week 11: sim frozen behind the pause panel
       if (input.consumeReset()) {
         vehicle.reset();
         cam.snap();
@@ -573,6 +617,7 @@ async function boot(): Promise<void> {
   window.__outrun = {
     THREE, RAPIER, scene, camera, kit, car, vehicle, physics, input, KNOBS,
     sky, title, get mode() { return mode; }, get police() { return mw?.director ?? null; },
+    get paused() { return paused; }, get pauseMenuOpen() { return pauseMenu.open; },
     get race() { return qr; }, get activeMode() { return activeModeId; },
     get traffic() { return traffic; }, get mp() { return mp; },
     get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },
@@ -580,6 +625,13 @@ async function boot(): Promise<void> {
     get champ() { return champ; }, get save() { return saveData; },
     get c64() { return saveData.c64; }, createCRTPass,
     get tier() { return tierId; }, get resScale() { return kit.resScale; },
+    /** Week 11 settings contract: patch the meta-save, apply mix + accessibility. */
+    setSettings(patch: Partial<SettingsSave>): void {
+      saveData = patchSave({ settings: { ...saveData.settings, ...patch } });
+      applyAudioSettings();
+      applyAccessibility();
+    },
+    get audioLevels() { return mix?.levels ?? null; },
   };
 }
 

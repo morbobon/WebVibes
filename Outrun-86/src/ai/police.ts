@@ -3,7 +3,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from '../physics/world';
 import type { TrackSpine } from '../world/track';
 import type { RapierVehicle } from '../physics/vehicle';
-import { buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
+import { applyStrobePalette, buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
 
 // TDD §5.2 — police pursuit. Cruisers are KINEMATIC bodies (§5.1: velocity +
 // spin knockback, never full rigid bodies): scripted along the spline, they
@@ -72,6 +72,9 @@ export class PoliceDirector {
   });
   private readonly blockSpots: number[] = [];
   private strobePhase = 0;
+
+  /** Week 11 accessibility: CVD-safe strobe hues (meta-save setting). */
+  setStrobePalette(colorblind: boolean): void { applyStrobePalette(this.mats, colorblind); }
   private evadeT = 0;
   private bustT = 0;
   private hotT = 0;

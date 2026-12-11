@@ -19,6 +19,17 @@ export interface ChampionshipSave {
   seasons: number;
 }
 
+export interface SettingsSave {
+  /** Bus gains 0..1 — master / music / sfx (Week 11 audio mix). */
+  master: number;
+  music: number;
+  sfx: number;
+  /** Accessibility: kills the speed FOV pump + camera shake (Week 11). */
+  reducedMotion: boolean;
+  /** Accessibility: blue/orange strobes instead of red/blue (Week 11). */
+  colorblind: boolean;
+}
+
 export interface SaveData {
   /** C64 / Synth-mode easter egg (§3.8); persisted, physics untouched. */
   c64: boolean;
@@ -26,9 +37,21 @@ export interface SaveData {
   tier: TierPref;
   /** In-progress championship season, or null between seasons. */
   championship: ChampionshipSave | null;
+  /** Week 11 settings: audio mix + accessibility toggles. */
+  settings: SettingsSave;
 }
 
-const DEFAULTS: SaveData = { c64: false, tier: 'auto', championship: null };
+const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
+const num = (v: unknown, d: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? clamp01(v) : d;
+
+export const DEFAULT_SETTINGS: SettingsSave = {
+  master: 1, music: 0.7, sfx: 0.9, reducedMotion: false, colorblind: false,
+};
+
+const DEFAULTS: SaveData = {
+  c64: false, tier: 'auto', championship: null, settings: { ...DEFAULT_SETTINGS },
+};
 
 export function loadSave(): SaveData {
   try {
@@ -36,12 +59,20 @@ export function loadSave(): SaveData {
     if (!raw) return { ...DEFAULTS };
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     const champ = parsed.championship;
+    const s = parsed.settings;
     return {
       c64: typeof parsed.c64 === 'boolean' ? parsed.c64 : DEFAULTS.c64,
       tier: parsed.tier === 'low' || parsed.tier === 'medium' || parsed.tier === 'high'
         ? parsed.tier : 'auto',
       championship: champ && typeof champ.round === 'number' && champ.points
         ? champ : null,
+      settings: {
+        master: num(s?.master, DEFAULT_SETTINGS.master),
+        music: num(s?.music, DEFAULT_SETTINGS.music),
+        sfx: num(s?.sfx, DEFAULT_SETTINGS.sfx),
+        reducedMotion: s?.reducedMotion === true,
+        colorblind: s?.colorblind === true,
+      },
     };
   } catch {
     return { ...DEFAULTS };

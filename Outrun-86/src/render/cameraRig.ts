@@ -11,6 +11,10 @@ const HEIGHT = 3.0; // chase height
 const LOOK_AHEAD = 8;
 
 export class ChaseCam {
+  /** Week 11 accessibility: reduced motion pins the FOV instead of pumping it. */
+  private reducedMotion = false;
+
+  setReducedMotion(v: boolean): void { this.reducedMotion = v; }
   private readonly lookTarget = new THREE.Vector3();
   private readonly desiredPos = new THREE.Vector3();
   private readonly desiredLook = new THREE.Vector3();
@@ -44,7 +48,9 @@ export class ChaseCam {
     this.lookTarget.lerp(this.desiredLook, kLook);
     this.camera.lookAt(this.lookTarget);
 
-    const fov = FOV_BASE + FOV_GAIN * THREE.MathUtils.clamp(Math.abs(speed) / FOV_REF, 0, 1);
+    const fov = FOV_BASE + (this.reducedMotion
+      ? 0
+      : FOV_GAIN * THREE.MathUtils.clamp(Math.abs(speed) / FOV_REF, 0, 1));
     if (Math.abs(this.camera.fov - fov) > 0.01) {
       this.camera.fov += (fov - this.camera.fov) * (snap ? 1 : 1 - Math.exp(-4 * dt));
       this.camera.updateProjectionMatrix();

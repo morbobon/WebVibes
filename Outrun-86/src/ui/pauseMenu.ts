@@ -1,0 +1,122 @@
+// TDD §7 Week 11 — pause + settings overlay.
+// Escape (or P) during drive/result freezes the sim and opens this panel;
+// the settings section edits the meta-save `settings` bag through main's
+// hooks (audio mix applies live; reduced-motion and colorblind toggles are
+// consumed by cameraRig/police in the same week). Buttons: RESUME / RESTART /
+// QUIT TO TITLE. DOM-event-driven only — the render loop never touches it.
+
+import type { SettingsSave, TierPref } from '../game/save';
+
+export interface PauseMenuHooks {
+  getSettings(): SettingsSave;
+  setSettings(patch: Partial<SettingsSave>): void;
+  getTier(): TierPref;
+  setTier(tier: TierPref): void;
+  onResume(): void;
+  onRestart(): void;
+  onQuit(): void;
+}
+
+type SliderKey = 'master' | 'music' | 'sfx';
+type CheckKey = 'reducedMotion' | 'colorblind';
+
+export class PauseMenu {
+  private readonly root: HTMLElement;
+  private readonly sliders: Record<SliderKey, HTMLInputElement>;
+  private readonly checks: Record<CheckKey, HTMLInputElement>;
+  private readonly tierSel: HTMLSelectElement;
+  private isOpen = false;
+
+  constructor(private readonly hooks: PauseMenuHooks) {
+    this.root = document.createElement('div');
+    this.root.className = 'pause-overlay';
+    this.root.innerHTML = `
+      <div class="pause-panel">
+        <div class="pause-title">PAUSED</div>
+        <div class="pause-btns">
+          <button data-p="resume">RESUME</button>
+          <button data-p="restart">RESTART</button>
+          <button data-p="quit">QUIT TO TITLE</button>
+        </div>
+        <div class="pause-set">
+          <div class="set-row"><label>MASTER</label><input type="range" min="0" max="100" step="1" data-s="master"><output data-o="master"></output></div>
+          <div class="set-row"><label>MUSIC</label><input type="range" min="0" max="100" step="1" data-s="music"><output data-o="music"></output></div>
+          <div class="set-row"><label>SFX</label><input type="range" min="0" max="100" step="1" data-s="sfx"><output data-o="sfx"></output></div>
+          <div class="set-row"><label>REDUCED MOTION</label><input type="checkbox" data-s="reducedMotion"></div>
+          <div class="set-row"><label>COLORBLIND STROBES</label><input type="checkbox" data-s="colorblind"></div>
+          <div class="set-row"><label>QUALITY</label><select data-s="tier"><option value="auto">AUTO</option><option value="low">LOW</option><option value="medium">MEDIUM</option><option value="high">HIGH</option></select></div>
+        </div>
+      </div>`;
+    document.body.appendChild(this.root);
+
+    this.sliders = {
+      master: this.root.querySelector('[data-s="master"]') as HTMLInputElement,
+      music: this.root.querySelector('[data-s="music"]') as HTMLInputElement,
+      sfx: this.root.querySelector('[data-s="sfx"]') as HTMLInputElement,
+    };
+    this.checks = {
+      reducedMotion: this.root.querySelector('[data-s="reducedMotion"]') as HTMLInputElement,
+      colorblind: this.root.querySelector('[data-s="colorblind"]') as HTMLInputElement,
+    };
+    this.tierSel = this.root.querySelector('[data-s="tier"]') as HTMLSelectElement;
+
+    this.sliders.master.addEventListener('input', () => this.slide('master'));
+    this.sliders.music.addEventListener('input', () => this.slide('music'));
+    this.sliders.sfx.addEventListener('input', () => this.slide('sfx'));
+    this.checks.reducedMotion.addEventListener('change', () => {
+      this.hooks.setSettings({ reducedMotion: this.checks.reducedMotion.checked });
+    });
+    this.checks.colorblind.addEventListener('change', () => {
+      this.hooks.setSettings({ colorblind: this.checks.colorblind.checked });
+    });
+    this.tierSel.addEventListener('change', () => {
+      this.hooks.setTier(this.tierSel.value as TierPref);
+    });
+    const bind = (act: string, fn: () => void): void => {
+      this.root.querySelector(`[data-p="${act}"]`)!.addEventListener('pointerdown', (e) => { e.stopPropagation(); fn(); });
+    };
+    bind('resume', () => this.hooks.onResume());
+    bind('restart', () => this.hooks.onRestart());
+    bind('quit', () => this.hooks.onQuit());
+  }
+
+  private out(key: SliderKey): HTMLElement {
+    return this.root.querySelector(`[data-o="${key}"]`)!;
+  }
+
+  private slide(key: SliderKey): void {
+    const v = Number(this.sliders[key].value) / 100;
+    this.out(key).textContent = `${Math.round(v * 100)}%`;
+    const patch: Partial<SettingsSave> =
+      key === 'master' ? { master: v } : key === 'music' ? { music: v } : { sfx: v };
+    this.hooks.setSettings(patch);
+  }
+
+  /** Pull current values from the save so the panel never lies. */
+  private sync(): void {
+    const s = this.hooks.getSettings();
+    for (const key of ['master', 'music', 'sfx'] as const) {
+      const pct = Math.round(s[key] * 100);
+      this.sliders[key].value = String(pct);
+      this.out(key).textContent = `${pct}%`;
+    }
+    this.checks.reducedMotion.checked = s.reducedMotion;
+    this.checks.colorblind.checked = s.colorblind;
+    this.tierSel.value = this.hooks.getTier();
+  }
+
+  show(): void {
+    if (this.isOpen) return;
+    this.isOpen = true;
+    this.sync();
+    this.root.classList.add('show');
+  }
+
+  hide(): void {
+    if (!this.isOpen) return;
+    this.isOpen = false;
+    this.root.classList.remove('show');
+  }
+
+  get open(): boolean { return this.isOpen; }
+}

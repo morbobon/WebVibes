@@ -15,6 +15,23 @@ export function createCruiserMats(): CruiserMats {
   };
 }
 
+/** Week 11 accessibility (§7 W11): swap the strobe hues for a CVD-safe pair
+ *  (orange / cyan instead of red / blue). Same materials, same phase — only
+ *  the hues move, so the strobe rhythm stays identical. */
+export function applyStrobePalette(mats: CruiserMats, colorblind: boolean): void {
+  if (colorblind) {
+    mats.red.emissive.setHex(0xff8800);
+    mats.red.color.setHex(0x331a00);
+    mats.blue.emissive.setHex(0x00ddff);
+    mats.blue.color.setHex(0x00332a);
+  } else {
+    mats.red.emissive.setHex(0xff2244);
+    mats.red.color.setHex(0x330008);
+    mats.blue.emissive.setHex(0x2255ff);
+    mats.blue.color.setHex(0x081033);
+  }
+}
+
 const BODY_MAT = new THREE.MeshStandardMaterial({ color: 0x1c2230, metalness: 0.4, roughness: 0.5 });
 const DARK_MAT = new THREE.MeshStandardMaterial({ color: 0x0c0f16, metalness: 0.2, roughness: 0.85 });
 const BODY_GEO = new THREE.BoxGeometry(1.9, 0.55, 4.6);

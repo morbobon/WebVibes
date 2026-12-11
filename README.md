@@ -362,7 +362,8 @@ ring of stones around the pit; the fire is the only strong light source.
 
 ![OUTRUN // 86 — City Lights under C64/Synth mode: CRT scanlines and barrel vignette over a rain-soaked neon skyline, chunky pixel gauge cluster, instanced traffic ahead](Outrun-86/screenshot.jpeg)
 
-**Weeks 1–10 of the 12-week roadmap complete.** A browser 3D street racer and
+**Week 11 of the 14-week roadmap complete** — pause/settings menu, shared
+audio mix bus, accessibility toggles, green payload audit. A browser 3D street racer and
 police pursuit in the OutRun / Need-for-Speed vein (Vite + TypeScript, Three.js
 r187, Rapier): five procedural worlds — The Mountains, City Lights, The Bay,
 Highland Rally, Nordic Winter Pass — raced six ways. Most Wanted pursuit climbs

@@ -56,6 +56,31 @@
     image-rendering: pixelated; pointer-events: none;
   }
 
+  /* Week 11 — pause + settings overlay (§7 W11): Escape in drive freezes sim. */
+  .pause-overlay {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(5, 7, 12, 0.72); z-index: 40; backdrop-filter: blur(2px);
+  }
+  .pause-overlay.show { display: flex; }
+  .pause-panel {
+    min-width: 340px; padding: 22px 26px; background: rgba(10, 13, 20, 0.95);
+    border: 1px solid #3a4152; border-radius: 6px; color: #cfd6e4;
+    font: 12px/1.6 ui-monospace, monospace; letter-spacing: 0.12em;
+  }
+  .pause-title { font-size: 20px; letter-spacing: 0.3em; color: #e8ecf3; margin-bottom: 14px; }
+  .pause-btns { display: flex; gap: 8px; margin-bottom: 16px; }
+  .pause-btns button {
+    flex: 1; padding: 7px 0; background: #161b26; color: #9aa4b5; cursor: pointer;
+    border: 1px solid #3a4152; border-radius: 3px; font: inherit; letter-spacing: 0.18em;
+  }
+  .pause-btns button:hover { color: #e8ecf3; border-color: #59ffc2; }
+  .set-row { display: grid; grid-template-columns: 150px 1fr 44px; gap: 10px; align-items: center; margin: 6px 0; }
+  .set-row label { color: #8b94a7; }
+  .set-row input[type="range"] { width: 100%; accent-color: #59ffc2; }
+  .set-row output { text-align: right; color: #cfd6e4; }
+  .set-row input[type="checkbox"] { justify-self: start; width: 14px; height: 14px; accent-color: #59ffc2; }
+  .set-row select { background: #161b26; color: #cfd6e4; border: 1px solid #3a4152; font: inherit; padding: 3px 6px; }
+
   /* Heat meter (§5.2) + pursuit result banner (Week 5) */
   #hud .heat {
     position: absolute; left: 26px; top: 18px;

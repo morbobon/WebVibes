@@ -23,5 +23,7 @@ export class MostWanted {
   start(playerIdx: number): void { this.director.start(playerIdx); }
   update(dt: number, p: PlayerState): void { this.director.update(dt, p); }
   onPlayerReset(playerIdx: number): void { this.director.onPlayerReset(playerIdx); }
+  /** Week 11 accessibility passthrough (CVD-safe strobe hues). */
+  setStrobePalette(colorblind: boolean): void { this.director.setStrobePalette(colorblind); }
   dispose(): void { this.director.dispose(); }
 }

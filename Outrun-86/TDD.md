@@ -609,6 +609,16 @@ Optional v1.1: upload ghosts to the server for friend leaderboards.
 | **10** | Perf pass: draw-call/instancing audit, dynamic res, tier table, profile on the target laptop | GPU ≤ 8 ms, steady 60 FPS on mid-range hardware |
 | **11** | Payload pass: BlendSwap hero cars → Draco/KTX2 (< 25 MB first load), audio mix, menus/settings/accessibility | Full menu flow; payload audit green |
 | **12** | Beta soak, bug burn-down, deploy (static host + one small WS box), launch | Public playable; post-launch backlog filed |
+| **13** | Post-launch content: sixth procedural track + credits/attribution screen (manifest-driven) | New track playable sprint→finish; credits list every asset with its declared license |
+| **14** | Reach & soak: touch controls + PWA install, beta soak bug burn-down, launch checklist | Touch-playable on a phone; soak log clean; checklist evidenced |
+
+**Post-launch extension (W13–W14):** the roadmap originally ended at launch (W12).
+The operator extended it by two weeks: W13 adds content — a sixth procedural track
+with its own mood/prop set plus a credits/attribution screen driven by
+`public/manifest.json` (TDD risk §4: every non-original asset carries its
+uploader-declared license in-game); W14 adds reach — touch controls + PWA
+installability — and the final soak/bug burn-down against the launch checklist.
+Weeks 11–12 remain exactly as specified above.
 
 **Top risks & mitigations:**
 

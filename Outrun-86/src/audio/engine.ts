@@ -24,11 +24,11 @@ export class EngineSynth {
 
   private started = false;
 
-  constructor(ctx: AudioContext) {
+  constructor(ctx: AudioContext, dest?: AudioNode) {
     this.ctx = ctx;
     this.master = ctx.createGain();
     this.master.gain.value = 0.9;
-    this.master.connect(ctx.destination);
+    this.master.connect(dest ?? ctx.destination);
 
     // --- Engine core ---
     this.osc1 = ctx.createOscillator();

@@ -2,8 +2,9 @@
 
 ![OUTRUN // 86 — Week 9-10, City Lights under C64/Synth mode: CRT scanlines and barrel vignette over a rain-soaked neon skyline, chunky pixel gauge cluster, instanced traffic ahead](screenshot.jpeg)
 
-**Status: Week 10 — complete: championship season, meta-save, C64/Synth mode and
-the perf pass.** **Championship** runs a five-event season over the five title
+**Status: Week 11 of 14 — pause/settings menu, shared audio mix, accessibility
+toggles and a green payload audit; Weeks 1–10 (championship season, meta-save,
+C64/Synth mode, perf pass) stand.** **Championship** runs a five-event season over the five title
 tracks (sprints on open routes, two laps on loops), points 10-8-6-4-2 plus a
 +1 fastest-lap bonus, three rival personalities (aggressive / steady / erratic)
 and a per-round difficulty ramp; season state lives in the **meta-save**
@@ -30,7 +31,20 @@ on uncapped hardware the 2.25 ms GPU + <1.5 ms submit leave ~28 ms of headroom
 under the 16.7 ms 60 Hz frame. The quality-tier table (§3.9) is live (shadow
 1024²/2048², half particle density on Low, dynamic-res baseline per tier,
 auto-detect from the GL renderer string) and the dynamic-resolution controller
-ignores boot hitches.
+ignores boot hitches. **Week 11 — menu, mix, access, payload:** the
+pause/settings overlay (Esc or P, on the title too) freezes the sim and
+exposes RESUME / RESTART / QUIT TO TITLE plus live settings: master / music /
+SFX sliders feeding a new shared audio bus (buses → master gain → soft
+DynamicsCompressor limiter), reduced motion (pins the chase-cam FOV pump),
+colorblind strobe hues (orange/cyan swap on every lightbar, title cruisers
+included) and the quality-tier select — all persisted in the meta-save and
+applied the instant they move. The payload audit (`tools/payloadAudit.mjs`)
+sums the shipped dist at **5.00 MB against the 25 MB budget — green**. The
+BlendSwap hero-car GLB swap is deliberately deferred to Week 13: TDD risk §4
+requires every non-original asset to carry its uploader-declared license
+in-game, and the credits/attribution screen lands with W13; until then the
+grid stays 100 % procedural clearcoat paint and the budget headroom stays
+open.
 Everything else from Weeks 1-8 stands: Most Wanted pursuit (HeatDirector 1-5),
 Quick Race, **WebSocket multiplayer** (20 Hz snapshots, 120 ms interpolation),
 **Time Trial** ghosts (top-5 localStorage board) and **Drag Race** (staging

@@ -21,13 +21,13 @@ export class SirenSynth {
   private wailPhase = 0; // 0..1 at 0.35 Hz
   private gatePhase = 0; // 0..1 at 0.4 Hz
 
-  constructor(ctx: AudioContext) {
+  constructor(ctx: AudioContext, dest?: AudioNode) {
     this.ctx = ctx;
     this.lastTime = ctx.currentTime;
 
     this.master = ctx.createGain();
     this.master.gain.value = 0.9;
-    this.master.connect(ctx.destination);
+    this.master.connect(dest ?? ctx.destination);
 
     this.oscA = ctx.createOscillator();
     this.oscA.type = 'triangle';

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
+import { applyStrobePalette, buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
 import { MODES, type ModeId } from '../modes/registry';
 import { TRACKS } from '../world/trackDef';
 
@@ -63,6 +63,9 @@ export class TitleScreen {
     bind('t-1', () => this.cycleTrack(-1));
     bind('t1', () => this.cycleTrack(1));
   }
+
+  /** Week 11 accessibility: CVD-safe strobe hues on the title cruisers too. */
+  setStrobePalette(colorblind: boolean): void { applyStrobePalette(this.mats, colorblind); }
 
   private readonly onKey = (e: KeyboardEvent): void => {
     if (!this.active || this.reactivated()) return;
