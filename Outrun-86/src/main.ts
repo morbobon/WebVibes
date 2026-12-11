@@ -714,7 +714,7 @@ async function boot(): Promise<void> {
     },
     get audioLevels() { return mix?.levels ?? null; },
     /** Week 14 test hook: launch a mode directly (multi-tab MP evidence). */
-    start(modeId: ModeId): void { startMode(modeId); },
+    start(modeId: ModeId): void { title.exit(); startMode(modeId); },
     /** Dev hook: swap the title track (lab scenarios use it for flat arenas). */
     loadTrack,
     /** Single-build hosting: is MP offered on this host (relay reachable)? */

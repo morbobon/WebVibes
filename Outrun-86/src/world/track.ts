@@ -134,23 +134,37 @@ export class TrackSpine {
   }
 }
 
-/** Tiled procedural road strip: dashed centre line + solid edges (0 bytes downloaded). */
-function makeRoadTexture(): THREE.CanvasTexture {
+// Phase 5: per-surface road BASE colours, not tints over asphalt — phase 3's
+// tint multiply over the dark #3f4551 base left snow/ice/dirt reading as
+// asphalt (BACKLOG #12). Each surface gets its own tiled procedural strip
+// (base + speckle + edge lines + centre dashes), 0 bytes downloaded.
+const ROAD_BASE: Record<SurfaceId, string> = {
+  asphalt: '#3f4551',
+  wet: '#2b323d',    // rain-slicked, darker
+  gravel: '#6b5f4c',
+  dirt: '#6d563e',
+  snow: '#c9d3dd',   // packed snow
+  ice: '#a9c8da',    // frozen-lake blue
+};
+/** Tiled procedural road strip per surface: dashed centre line + solid edges. */
+function makeRoadTexture(surf: SurfaceId): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 128; c.height = 256;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#3f4551';
+  g.fillStyle = ROAD_BASE[surf];
   g.fillRect(0, 0, 128, 256);
-  // asphalt speckle
+  // granular speckle; snow/ice get light grains, asphalt-family dark ones
+  const light = surf === 'snow' || surf === 'ice';
   for (let i = 0; i < 900; i++) {
-    const v = 40 + Math.random() * 50;
-    g.fillStyle = `rgba(${v},${v + 4},${v + 10},0.25)`;
+    const v = Math.round(light ? 200 + Math.random() * 55 : 40 + Math.random() * 50);
+    const a = light ? 0.18 : 0.25;
+    g.fillStyle = light ? `rgba(${v},${v + 4},${v + 8},${a})` : `rgba(${v},${v + 4},${v + 10},${a})`;
     g.fillRect(Math.random() * 128, Math.random() * 256, 2, 2);
   }
-  g.fillStyle = '#c8cdd6'; // edge lines
+  g.fillStyle = light ? '#eef2f6' : '#c8cdd6'; // edge lines
   g.fillRect(4, 0, 4, 256);
   g.fillRect(120, 0, 4, 256);
-  g.fillStyle = '#d8b23a'; // centre dashes (tiled 4× along the strip)
+  g.fillStyle = light ? '#b9a24a' : '#d8b23a'; // centre dashes (tiled 4× along the strip)
   for (let y = 0; y < 256; y += 64) g.fillRect(61, y, 6, 34);
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
@@ -160,31 +174,22 @@ function makeRoadTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-let roadTex: THREE.CanvasTexture | null = null;
-
-// Phase 3: per-surface road materials. Tinted/roughness-varied copies of the
-// shared asphalt texture, cached module-wide and flagged `userData.shared` so
-// chunk teardown never disposes them (geometry stays per-chunk, disposed
-// normally). `def.surfaces` t-ranges now reach both the wheel friction path
-// (collider split in buildRoadChunk) and the visible ribbon.
-const SURFACE_TINT: Record<SurfaceId, number> = {
-  asphalt: 0xffffff,
-  wet: 0x7c8695,     // rain-slicked: darker, cooler
-  gravel: 0xb3a48d,
-  dirt: 0x9d8060,
-  snow: 0xe9eef4,
-  ice: 0xc7dbe8,     // pale blue, glossy
-};
+// Phase 3: per-surface road materials. Textures + materials cached
+// module-wide and flagged `userData.shared` so chunk teardown never disposes
+// them (geometry stays per-chunk, disposed normally). `def.surfaces` t-ranges
+// reach both the wheel friction path (collider split in buildRoadChunk) and
+// the visible ribbon.
 const SURFACE_ROUGH: Record<SurfaceId, number> = {
   asphalt: 0.95, wet: 0.55, gravel: 0.98, dirt: 0.98, snow: 0.85, ice: 0.3,
 };
+const surfaceTexs = new Map<SurfaceId, THREE.CanvasTexture>();
 const surfaceMats = new Map<SurfaceId, THREE.MeshStandardMaterial>();
 function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
   let m = surfaceMats.get(surf);
   if (!m) {
-    roadTex ??= makeRoadTexture();
-    m = new THREE.MeshStandardMaterial({ map: roadTex, roughness: SURFACE_ROUGH[surf] });
-    m.color.set(SURFACE_TINT[surf]);
+    let t = surfaceTexs.get(surf);
+    if (!t) { t = makeRoadTexture(surf); surfaceTexs.set(surf, t); }
+    m = new THREE.MeshStandardMaterial({ map: t, roughness: SURFACE_ROUGH[surf] });
     m.userData.shared = true;
     surfaceMats.set(surf, m);
   }
@@ -204,7 +209,6 @@ export function buildRoadChunk(
   const group = new THREE.Group();
   if (i1 <= i0) return { group, colliders: [] };
 
-  roadTex ??= makeRoadTexture();
   const segs = i1 - i0;
   const vScale = spine.length / 24; // texture tile ~every 24 m
 
