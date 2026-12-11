@@ -78,6 +78,7 @@ const clamp = (v: number, lo: number, hi: number): number =>
 /** Preset maneuver builders. `speed` targets are m/s unless noted. */
 function presetStages(name: string, o: {
   speed?: number; hz?: number; dur?: number; hold?: number; steer?: number; follow?: boolean;
+  cs?: number; // handbrake counter-steer value (sign test: −0.4 vs +0.4)
 }): LabStage[] {
   const sp = o.speed ?? 45;
   switch (name) {
@@ -95,10 +96,19 @@ function presetStages(name: string, o: {
         { c: { steer: 0 }, t: 2, max: 3 },
       ];
     case 'handbrake':
+      // Phase-3 drift test (DoD: "handbrake entry → catchable counter-steer
+      // drift, not spin → reset"): straight-line accel → handbrake entry
+      // (right turn-in) → counter-steer catch (opposite lock, partial
+      // throttle) → settle with a decaying corrective steer. Entry speed sp
+      // is m/s; the whole maneuver spans ~180 m so run it on the drag strip's
+      // clean early zone (speed 22-28) or an open valley.
       return [
         { c: { throttle: 1 }, speed: sp, max: 20 },
-        { c: { throttle: 0.2, steer: 1, handbrake: true }, t: 1.5, max: 2 },
-        { c: { throttle: 0.6, steer: 0.3 }, t: 2.5, max: 3 },
+        { c: { throttle: 0.15, steer: 1, handbrake: true }, t: 0.8, max: 1.2 },
+        // Catch steer: + = into the rotation (lab A/B: both signs recover β,
+        // but +0.4 kept the car in bounds on the 12 m strip; −0.4 exited).
+        { c: { throttle: 0.5, steer: o.cs ?? 0.4 }, t: 1.2, max: 1.6 },
+        { c: { throttle: 0.6, steer: (t) => (o.cs ?? 0.4) * 0.75 * Math.max(0, 1 - t / 1.5) }, t: 2, max: 2.4 },
       ];
     case 'seam':
       return [
@@ -172,7 +182,7 @@ export class HandlingLab {
   go(
     name: string,
     opts: {
-      speed?: number; hz?: number; dur?: number; hold?: number; steer?: number;
+      speed?: number; hz?: number; dur?: number; hold?: number; steer?: number; cs?: number;
       follow?: boolean; knobs?: Partial<typeof KNOBS>; label?: string; full?: boolean;
     } = {},
   ): LabResult {

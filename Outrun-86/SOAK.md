@@ -161,6 +161,50 @@ by `git diff` (only vehicle.ts dirty at build time). Slip-angle breakaway
 friction cone, not a tire slip curve — the limit now communicates via the
 demand cap + understeer push.
 
+## Phase 3 (drift half) — catchable handbrake drift (2026-12-12, bundle
+index-B8438f1A.js; surfaces half pending — see below)
+
+Model: rear-μ reduction is now **ramped + β-limited** (vehicle.ts KNOBS):
+`handbrakeForce` 120→80 N·s, `handbrakeSlipMul` 0.55→0.35 blended back
+toward 1 as |β| passes `driftBeta1` 0.17 rad (~10°), fully restored at
+`driftBeta2` 0.52 rad (~30°), pulled in over ~1/`hbRampK` s (0.33 s ramp).
+Lab preset rebuilt as a drift test: accel → hb entry (0.8 s, steer +1) →
+counter-steer catch (1.2 s, steer +0.4 into rotation, throttle 0.5) →
+settle (decaying corrective steer).
+
+A/B ladder (drag strip clean zone, entry 25 m/s unless noted):
+
+| Variant | Entry β peak | Entry yaw | Catch β | Net heading | Resets/Flips/Kicks |
+|---|---|---|---|---|---|
+| baseline (mul 0.55 @40) | — | −435°/s snap | β 88°, reversed to −24.9 m/s | — | off-ribbon reset |
+| phase 1 (mul 0.55) | 1.3° | −20° | no slide | — | slide-off reset |
+| flat mul 0.35 | 88° | −380°/0.8 s | β grew 52→77° | spin | 0 (spin-out) |
+| β-limit 15/45°, force 120 | 48.2° | −204° | → +4°/−3.3° | −219° (ends facing backward) | 1 reset @ −0.4 |
+| **r2 (10/30°, force 80, ramp 0.33 s)** | **31.2°** | −179° | −33.6 → **−4.1°** | **+11° (straight)** | **0/0/0** |
+| r2 @ 30 m/s | 34.7° | −171° | −37 → **−2.2°** | +11° | 0/0/0 |
+
+DoD "handbrake entry → catchable counter-steer drift (not spin → reset)":
+**met** — entry makes a real slide (β 31-35°), counter-steer + throttle
+catches it to ~0°, net heading straight, zero resets/flips/kicks at 25 and
+30 m/s. Honest note: entry rotation is dramatic (−171…−179° of heading in
+0.8 s) while β stays governed — the car rotates-and-slides rather than
+holding a fixed angle; further entry softening is polish, not DoD.
+Counter-steer sign: both ±0.4 recover β; +0.4 (into rotation) stays in
+bounds on the 12 m strip → preset default.
+
+**Regressions: none** — sweep@45 (cap 1.49 g, β 12°, roll 19.4°), accel
+(0-100 = 6.08 s), brake (41.4 m from 107.4 km/h) byte-identical to phase 1;
+the limiter only engages under handbrake.
+
+**Surfaces half — blocker found**: `def.surfaces` t-ranges (highland
+gravel/dirt, city wet, nordic snow/ice, bay wet-half, desert dirt) never
+reach the physics — `buildRoadChunk` hardcodes the ribbon collider spec
+`surface: 'asphalt'`, so every ribbon is asphalt-tagged for wheel friction
+(measured: highland/city/nordic ribbons log `asphalt` under the wheels; the
+surface table is decorative in-road). Fix = per-zone collider sub-geometries
+in track.ts — queued behind the phase-2 track.ts handoff (qlex), then mine.
+Nordic ice-ceiling measurement waits on it.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

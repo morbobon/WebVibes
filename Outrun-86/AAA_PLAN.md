@@ -46,7 +46,7 @@ license in-game (`public/manifest.json` + credits screen).
 | 0 | **Handling lab** (`src/dev/lab.ts`) | ✅ **DONE** (2026-12-11): deterministic scripted scenarios + telemetry; baseline committed in SOAK.md · "Feel-lab baseline" |
 | 1 | **Tire model + steering** | ✅ **DONE** (2026-12-11): μ_eff 4–7 → 1.0–1.5 g dry; steering ladder linear in input (0.38→1.54 g at full lock = design cap), 0 resets/flips/kicks; handbrake snap gone; powertrain untouched. Slip-breakaway display + drift = phase 3. Drag-strip world bug found & handed to phase 2 · "Phase 1" in SOAK.md |
 | 2 | **Stability** | Zero > 1.5 g vertical kicks over seams at 60 m/s; `sweep`: no roll-over, inner wheels stay loaded; CoM / suspension / anti-roll retuned |
-| 3 | **Surfaces + drift** | Ice / gravel measurably lower the grip ceiling; handbrake entry → catchable counter-steer drift (not spin → reset) |
+| 3 | **Surfaces + drift** | 🔶 **drift ✅** (2026-12-12): β-limited ramped rear μ — entry β 31-35°, counter-steer catches to ~0°, net heading straight, 0 resets/flips/kicks @25+30 m/s, no regressions. **surfaces ⏳**: found `def.surfaces` never reaches ribbon colliders (all asphalt) — zone-split queued behind phase-2 track.ts handoff · SOAK.md "Phase 3" |
 | 4 | **Rival AI** | Rivals make logged pace mistakes; a clean drive wins; band ≤ ±5 % |
 | 5 | **World (realistic-leaning)** | PBR + atmosphere per track; discoverable selector; per-track payload / draw-call audit |
 | 6 | **Feel polish** | Camera + audio + HUD pass; full-mode soak clean |

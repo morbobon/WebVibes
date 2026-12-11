@@ -15,8 +15,19 @@ export const KNOBS = {
   // Rapier's brake is a velocity damper whose impulse is capped per step; these
   // are impulse caps in N·s, not newtons. ~60 ≈ 1 g of speed-independent decel.
   brakeForce: 60,
-  handbrakeForce: 120,
-  handbrakeSlipMul: 0.55, // rear slip multiplier while handbraked (drift)
+  // Phase 3 — catchable handbrake drift (lab-tuned, r2 set @ 25 m/s entry).
+  // Baseline 120 N·s + mul 0.55: either no rotation (β 1.3°) or, with the
+  // reduction flat, a spin (β 88°, yaw −380°/s — same snap as the old
+  // 435°/s baseline). Fix: 80 N·s, reduction ramped in over ~1/hbRampK s (a
+  // human pull, not a step) and blended back toward 1 as |β| passes
+  // driftBeta1, so rotation self-limits around driftBeta2. Lab result:
+  // entry β 31°, counter-steer + throttle catches it (β → −4° → 0), net
+  // heading +11°, 0 resets / 0 flips / 0 kicks.
+  handbrakeForce: 80,
+  handbrakeSlipMul: 0.35,
+  driftBeta1: 0.17,   // rad (~10°): reduction starts blending back
+  driftBeta2: 0.52,   // rad (~30°): rear μ fully restored — spin governor
+  hbRampK: 3,         // 1/s: handbrake pull-in ramp (~0.33 s to full effect)
   maxSteer: 0.5,       // rad at a standstill
   steerSpeedK: 0.075,  // steering falloff with speed (understeer feel)
   // AAA phase 1 — real tire band. frictionSlip 8 measured μ_eff ≈ 4–7 g (lab
@@ -68,6 +79,7 @@ export class RapierVehicle {
 
   private hint = 0;
   private flipTimer = 0;
+  private hbRamp = 0;   // handbrake pull-in ramp 0..1 (phase 3 drift)
   private readonly prevPos = new THREE.Vector3();
   private readonly prevQuat = new THREE.Quaternion();
   private readonly curPos = new THREE.Vector3();
@@ -177,12 +189,23 @@ export class RapierVehicle {
       ? Math.abs(speed) : 1;
     const brake = c.brake * KNOBS.brakeForce * traction * stopGuard;
 
+    // ── phase 3: catchable handbrake drift — see KNOBS comments ──────────
+    const vLat = lv.x * this.rightVec.x + lv.z * this.rightVec.z;
+    const betaAbs = Math.abs(Math.atan2(vLat, Math.max(Math.abs(speed), 0.5)));
+    this.hbRamp = THREE.MathUtils.clamp(
+      this.hbRamp + (c.handbrake ? dt * KNOBS.hbRampK : -dt * KNOBS.hbRampK * 2), 0, 1,
+    );
+    const betaLim = THREE.MathUtils.clamp(
+      (betaAbs - KNOBS.driftBeta1) / (KNOBS.driftBeta2 - KNOBS.driftBeta1), 0, 1,
+    );
+    const hbMul = 1 - (1 - KNOBS.handbrakeSlipMul) * this.hbRamp * (1 - betaLim);
+
     for (let i = 0; i < 4; i++) {
       const rear = i >= 2;
       this.controller.setWheelSteering(i, rear ? 0 : steerAngle);
       this.controller.setWheelEngineForce(i, rear ? drive : 0);
       this.controller.setWheelBrake(i, rear && c.handbrake ? KNOBS.handbrakeForce : brake);
-      const slipMul = (rear && c.handbrake ? KNOBS.handbrakeSlipMul : 1)
+      const slipMul = (rear && c.handbrake ? hbMul : 1)
         * (rear && spike ? 0.3 : 1);
       this.controller.setWheelFrictionSlip(i, KNOBS.baseSlip * SURFACE_FRICTION[this.wheelSurface[i]] * slipMul);
     }
