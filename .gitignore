@@ -1,0 +1,3 @@
+# Local-only asset cache: downloaded binaries (3D models, textures, ...) that
+# are too large / binary for git history. Not a subproject - see AGENTS.md.
+.assets/

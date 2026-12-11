@@ -160,7 +160,12 @@ function makeInterpBuffer() {
         if (samples[i].t >= renderTime) {
           const a = samples[i - 1];
           const b = samples[i];
-          const f = (renderTime - a.t) / (b.t - a.t);
+          const span = b.t - a.t;
+          // Timer-stalled links can cluster arrivals into micro-spans (a
+          // background-throttled host re-emits the delayed frames in bursts);
+          // stepping a whole segment inside one render tick reads as a jump.
+          // Hold `a` across micro-spans instead of interpolating them.
+          const f = span < 0.005 ? 0 : Math.min(1, Math.max(0, (renderTime - a.t) / span));
           return { x: lerp(a.x, b.x, f), y: lerp(a.y, b.y, f), z: lerp(a.z, b.z, f), yaw: lerp(a.yaw, b.yaw, f) };
         }
       }
