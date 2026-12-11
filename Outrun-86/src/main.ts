@@ -438,13 +438,17 @@ async function boot(): Promise<void> {
     setDocTitle();
   };
 
-  const loadTrack = (trackId: string): void => {
-    if (mode !== 'title') return;
+  // `force` is the dev/lab hook: during a race the guard protects the live
+  // sim (track swap would desync race state), but the handling lab needs
+  // arenas mid-session — it steps the sim synchronously under `lab.hold`, so
+  // a forced rebuild is safe there. Title-screen preview keeps the old path.
+  const loadTrack = (trackId: string, force = false): void => {
     const def = TRACKS[trackId];
     if (!def || def.id === spine.def.id) return;
+    if (mode !== 'title' && !force) return;
     rebuildWorld(def);
     sky.setMood(titleMood(def));
-    title.rebuildScene(car.renderPos, car.renderYaw);
+    if (mode === 'title') title.rebuildScene(car.renderPos, car.renderYaw);
   };
 
   // Week 13 — credits / attribution screen (TDD risk §4): manifest-driven,

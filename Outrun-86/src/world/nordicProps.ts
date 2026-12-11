@@ -238,7 +238,10 @@ export function buildNordicPropsChunk(
   // ── frozen-harbor props: dock posts + beached boats at the lake edge ──────
   if (rnd() < 0.6) { // a seeded subset of chunks gets a working harbor
     const edgeLat = def.terrainHalfWidth - 2; // just inside the lake edge
-    const startIdx = i0 + Math.floor(rnd() * 40);
+    // Clamp to i1: on the last partial chunk i0+40 can pass the spine end, and
+    // the boat lerp(startIdx, endIdx) below would read samples[>end] → crash
+    // (lab repro: nordic seam@30 dur 40, chunk 6, TypeError undefined.x).
+    const startIdx = Math.min(i1, i0 + Math.floor(rnd() * 40));
     const endIdx = Math.min(i1, startIdx + Math.round(THREE.MathUtils.lerp(30, 90, rnd()) / 2));
     const step = Math.max(1, Math.round(4 / def.sampleSpacing)); // posts every ~4 m
     const posts: THREE.Matrix4[] = [];
