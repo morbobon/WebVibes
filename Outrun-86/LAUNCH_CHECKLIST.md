@@ -16,3 +16,23 @@ Every line maps to committed evidence. Dates are commit dates on `main`.
 **Launch gate:** items 1–8 evidenced. The only open hardware dependency is
 the target-laptop FPS re-measure (#1) and the phone device pass (#7) — both
 filed in BACKLOG.md, neither blocks the static-host deploy itself.
+
+## Live deploy verification (Pages, commit 97fd3ba)
+
+The repo serves branch-based from GitHub Pages with **no CI** (`dist/` is
+committed; the hub card links `Outrun-86/dist/index.html` directly). Verified
+against production at https://morbobon.github.io/WebVibes/:
+
+- Hub, `Outrun-86/dist/index.html`, the committed bundle `index-DDzC0-Ij.js`,
+  `sw.js`, both manifests, icons, screenshot — all **200**.
+- **The single-build contract on a real static host**: the client derives
+  `wss://morbobon.github.io/ws`, the probe fails against Pages' 404 →
+  `mpOnline=false`, MULTIPLAYER cycle-skips, launch is guarded — while
+  quickRace still boots to `drive`. Exactly **1** console error: the probe's
+  documented benign WS-handshake line (README · Hosting).
+- Service worker active with scope `…/WebVibes/Outrun-86/dist/` — the
+  subpath-safe PWA works in production.
+
+The full-MP deploy (relay included) is one secret away: add
+`CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` as repo secrets and the
+`cloudflare` workflow ships the same build with the DO relay live at `/ws`.
