@@ -3,7 +3,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { TrackSpine, ChunkRing, buildRoadChunk } from './world/track';
 import type { ChunkBuilder } from './world/track';
 import { TRACKS, type TrackDef } from './world/trackDef';
-import { buildTerrainChunk } from './world/terrain';
+import { buildTerrainChunk, fbm } from './world/terrain';
 import { buildPropsChunk } from './world/props';
 import { buildCityPropsChunk } from './world/cityProps';
 import { buildBayPropsChunk } from './world/bayProps';
@@ -12,7 +12,7 @@ import { buildNordicPropsChunk } from './world/nordicProps';
 import { buildDesertPropsChunk } from './world/desertProps';
 import { updateOcean } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
-import { addRidgeImpostor } from './render/effects/impostors';
+import { addRidgeImpostor, ridgeSetMood } from './render/effects/impostors';
 import { SkyRig, type MoodId } from './render/sky';
 import { RenderKit } from './render/renderer';
 import { ChaseCam } from './render/cameraRig';
@@ -92,6 +92,40 @@ async function boot(): Promise<void> {
     camera,
   );
   const ridge = addRidgeImpostor(scene);
+  /** Mood application with ridge re-grade (phase 7: haze follows the sky). */
+  const applyMood = (id: MoodId): void => { sky.setMood(id); ridgeSetMood(ridge, id); };
+  // Phase 7: ground skirt + valley-wall ring. The terrain strips stop at
+  // terrainHalfWidth and beyond them the sky showed through ("the low terrain
+  // just ends", operator shot). First skirt attempt was a single fogged disc:
+  // fog washed it olive→fog-colour and it read as a beach/void band ("it's not
+  // supposed to end?! closed loop"). Now: fog-free disc out to r=1000 plus a
+  // displaced hill band (r=1000..1150) whose crests close the horizon ring
+  // under the ridge impostor — the world reads closed from every angle.
+  const plain = new THREE.Mesh(
+    new THREE.CircleGeometry(1000, 48),
+    new THREE.MeshStandardMaterial({ color: 0x4d4839, roughness: 1, fog: false }),
+  );
+  plain.rotation.x = -Math.PI / 2;
+  plain.position.y = -1;
+  scene.add(plain);
+  const wallGeo = new THREE.RingGeometry(1000, 1150, 72, 4);
+  wallGeo.rotateX(-Math.PI / 2);
+  {
+    const pos = wallGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), z = pos.getZ(i);
+      const r = Math.hypot(x, z);
+      const t = THREE.MathUtils.clamp((r - 1000) / 150, 0, 1);
+      const n = fbm(x * 0.006 + 9.2, z * 0.006 - 3.1, 57, 4);
+      pos.setY(i, -1 + Math.sin(Math.PI * t) ** 1.5 * (18 + 16 * n));
+    }
+    wallGeo.computeVertexNormals();
+  }
+  const wall = new THREE.Mesh(
+    wallGeo,
+    new THREE.MeshStandardMaterial({ color: 0x46412f, roughness: 1, fog: false }),
+  );
+  scene.add(wall);
   const weather = new WeatherSystem(scene);
 
   // Live document title: the hardcoded "— The Mountains" in index.html fed
@@ -256,7 +290,7 @@ async function boot(): Promise<void> {
     siren?.resume();
     activeModeId = modeId;
     mode = 'drive';
-    sky.setMood(spine.def.mood);
+    applyMood(spine.def.mood);
     setDocTitle();
     hud.setGameplay(true);
     hud.banner(null);
@@ -338,7 +372,7 @@ async function boot(): Promise<void> {
     traffic = spine.def.id === 'city' ? new TrafficFleet(scene, spine) : null;
     mode = 'drive';
     activeModeId = 'championship';
-    sky.setMood(spine.def.mood);
+    applyMood(spine.def.mood);
     hud.setGameplay(true);
     hud.banner(null); // the previous round's DONE/CHAMPION banner must not linger
     hud.hideResults();
@@ -359,7 +393,7 @@ async function boot(): Promise<void> {
     mode = 'title';
     hud.setGameplay(false);
     hud.banner(null);
-    sky.setMood(titleMood(spine.def));
+    applyMood(titleMood(spine.def));
     vehicle.reset(spine.def.spawnIndex);
     for (let i = 0; i < 90; i++) {
       vehicle.step(STEP, { throttle: 0, brake: 0, steer: 0, handbrake: false });
@@ -455,7 +489,7 @@ async function boot(): Promise<void> {
     if (!def || def.id === spine.def.id) return;
     if (mode !== 'title' && !force) return;
     rebuildWorld(def);
-    sky.setMood(titleMood(def));
+    applyMood(titleMood(def));
     if (mode === 'title') title.rebuildScene(car.renderPos, car.renderYaw);
   };
 
@@ -495,7 +529,7 @@ async function boot(): Promise<void> {
     vehicle.step(STEP, { throttle: 0, brake: 0, steer: 0, handbrake: false });
   }
   car.applyRenderPose(1); // refresh renderPos/renderYaw off the settled pose
-  sky.setMood(titleMood(spine.def)); // the signature OutRun preset (§3.7)
+  applyMood(titleMood(spine.def)); // the signature OutRun preset (§3.7)
   applyWeather(spine.def.id);
   title.enter(car.renderPos, car.renderYaw, spine.def.name);
   setDocTitle();

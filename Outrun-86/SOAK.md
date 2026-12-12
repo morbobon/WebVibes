@@ -499,6 +499,37 @@ getters: assigning them silently no-ops in non-strict evaluate scripts, so
 the soak passes a literal input object and delegates `consumeShiftUp/Down`
 to the real `Input` (`drag.controls` requires that Input-like shape).
 
+## Phase 7 — fidelity pass: car mesh, road strip, closed horizon
+## (2026-12-12, bundle index-D5QYYpyf.js)
+
+Operator shots drove every item: "pretty far from a AAA game ;)", "look at
+the road?!", "the low terrain just ends", "it's not supposed to end?! closed
+loop".
+
+- **Hero car** — box silhouette replaced: extruded beveled side profile
+  (wedge nose, raked deck), extruded cabin glass, slim nose headlights,
+  full-width emissive tail strip, dark bumpers, hubcap children on the
+  spinning wheels. Reads as a car at title-orbit distance, not cardboard.
+- **Road strip** — 128×256 → 256×512 tile; albedo lifted to mid-grey
+  #4a505c (the old #3f4551 read as a black hole ribbon against lit terrain);
+  repave-panel patch variation, denser aggregate speckle, wheel-path wear
+  bands under the tyre tracks, 12 m dash cycle (3.2 m dash / 8.8 m gap).
+- **Ridge impostor** — per-mood haze re-grade (`ridgeSetMood`, texture cache
+  per mood) with aerial-perspective fade; phase-7 fix: fade confined to the
+  bottom quarter — at 0.45 the wash erased the silhouette in bright moods
+  and the "closed" ring read as a beach/void gap in the operator shot.
+- **Horizon closure** — first skirt attempt was a single fogged disc; fog
+  washed it olive→fog-colour past 900 m and it still read as an edge. Now:
+  fog-free disc to r=1000 + displaced valley-wall ring r=1000..1150 (fbm
+  crests under a sin mask) closing the horizon beneath the ridge impostor.
+- **Evidence** — title orbit shot at three phases + mountains TT drive:
+  horizon closed at every angle (ridge silhouette crisp above the plain, no
+  void/beach band); draw calls 55 (≤90), tris 28.4 k; 0 console errors.
+- **Open reading** — "closed loop" may also mean lap circuits (closed
+  splines + laps): plumbing exists (race.ts wrap detection, LAP_CONFIG,
+  championship switch), but per-track seam surgery is required first —
+  filed as BACKLOG #13 pending the operator's call.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

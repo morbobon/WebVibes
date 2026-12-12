@@ -148,22 +148,60 @@ export class Car {
     const tailMat = new THREE.MeshStandardMaterial({ color: 0x330008, emissive: 0xff3355, emissiveIntensity: 5 });
     const headMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xbfe4ff, emissiveIntensity: 1.8 });
 
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.5, 4.3), bodyMat);
-    body.position.y = 0.55;
+    // Phase 7: the silhouette is an extruded side profile with bevels — wedge
+    // nose, raked deck, rounded edges — instead of a cardboard box. Profile u
+    // runs rear (−2.15) → nose (+2.15); rotateY(90°) maps u onto car −Z so the
+    // nose lands at local −Z (front), extrusion depth onto car X (width).
+    const bodyShape = new THREE.Shape();
+    bodyShape.moveTo(-2.15, 0.16);
+    bodyShape.lineTo(-2.12, 0.60);
+    bodyShape.quadraticCurveTo(-1.80, 0.70, -1.35, 0.70); // rear deck
+    bodyShape.lineTo(-0.90, 0.66);
+    bodyShape.lineTo(0.50, 0.62);                          // cowl
+    bodyShape.quadraticCurveTo(1.30, 0.56, 1.90, 0.46);    // hood slope
+    bodyShape.lineTo(2.15, 0.40);                          // nose
+    bodyShape.lineTo(2.15, 0.14);
+    bodyShape.closePath();
+    const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, {
+      depth: 1.7, steps: 1, bevelEnabled: true,
+      bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 2,
+    });
+    bodyGeo.rotateY(Math.PI / 2);
+    bodyGeo.translate(-0.85, 0, 0); // centre the width (bevel adds 0.1 → 1.8 overall)
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
     body.castShadow = true;
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.42, 2.0), glassMat);
-    cabin.position.set(0, 0.98, 0.25);
+
+    const cabinShape = new THREE.Shape();
+    cabinShape.moveTo(-1.30, 0.62);
+    cabinShape.lineTo(-0.80, 1.04);  // rear glass rake
+    cabinShape.lineTo(0.05, 1.06);
+    cabinShape.lineTo(0.78, 0.60);   // windshield rake
+    cabinShape.closePath();
+    const cabinGeo = new THREE.ExtrudeGeometry(cabinShape, {
+      depth: 1.5, steps: 1, bevelEnabled: true,
+      bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 2,
+    });
+    cabinGeo.rotateY(Math.PI / 2);
+    cabinGeo.translate(-0.75, 0, 0);
+    const cabin = new THREE.Mesh(cabinGeo, glassMat);
     cabin.castShadow = true;
 
-    // Front = local −Z: headlights at z −2.16, taillights at z +2.16.
-    const lampGeo = new THREE.BoxGeometry(0.42, 0.12, 0.06);
-    const hl = new THREE.Mesh(lampGeo, headMat); hl.position.set(-0.6, 0.62, -2.16);
-    const hr = new THREE.Mesh(lampGeo, headMat); hr.position.set(0.6, 0.62, -2.16);
-    const tl = new THREE.Mesh(lampGeo, tailMat); tl.position.set(-0.6, 0.62, 2.16);
-    const tr = new THREE.Mesh(lampGeo, tailMat); tr.position.set(0.6, 0.62, 2.16);
+    // Front = local −Z: slim headlights in the nose, full-width tail strip
+    // (bloom threshold catches the emissive), dark bumpers framing the ends.
+    const lampGeo = new THREE.BoxGeometry(0.5, 0.1, 0.1);
+    const hl = new THREE.Mesh(lampGeo, headMat); hl.position.set(-0.62, 0.42, -2.12);
+    const hr = new THREE.Mesh(lampGeo, headMat); hr.position.set(0.62, 0.42, -2.12);
+    const tailGeo = new THREE.BoxGeometry(1.5, 0.1, 0.08);
+    const tail = new THREE.Mesh(tailGeo, tailMat); tail.position.set(0, 0.5, 2.12);
+    const bumperGeo = new THREE.BoxGeometry(1.72, 0.14, 0.3);
+    const bumperF = new THREE.Mesh(bumperGeo, darkMat); bumperF.position.set(0, 0.26, -2.02);
+    const bumperR = new THREE.Mesh(bumperGeo, darkMat); bumperR.position.set(0, 0.24, 2.04);
 
     const wheelGeo = new THREE.CylinderGeometry(KNOBS.radius, KNOBS.radius, 0.26, 16);
     wheelGeo.rotateZ(Math.PI / 2); // axle along X → mesh.rotation.x is the spin
+    const hubGeo = new THREE.CylinderGeometry(KNOBS.radius * 0.6, KNOBS.radius * 0.6, 0.3, 10);
+    hubGeo.rotateZ(Math.PI / 2);
+    const hubMat = new THREE.MeshStandardMaterial({ color: 0xb8bcc4, metalness: 0.9, roughness: 0.35 });
     const spots: [number, number][] = [
       [-0.85, -1.35], [0.85, -1.35],   // front pair (steered)
       [-0.85, 1.35], [0.85, 1.35],     // rear pair (drive)
@@ -173,13 +211,14 @@ export class Car {
       pivot.position.set(x, KNOBS.radius, z);
       const wheel = new THREE.Mesh(wheelGeo, darkMat);
       wheel.castShadow = true;
+      wheel.add(new THREE.Mesh(hubGeo, hubMat)); // spins with the wheel
       pivot.add(wheel);
       this.group.add(pivot);
       this.wheels.push(wheel);
       this.pivots.push(pivot); // all four; only the front pair gets steering
     }
 
-    this.shell.add(body, cabin, hl, hr, tl, tr);
+    this.shell.add(body, cabin, hl, hr, tail, bumperF, bumperR);
     this.group.add(this.shell);
   }
 }

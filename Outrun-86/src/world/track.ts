@@ -139,33 +139,60 @@ export class TrackSpine {
 // asphalt (BACKLOG #12). Each surface gets its own tiled procedural strip
 // (base + speckle + edge lines + centre dashes), 0 bytes downloaded.
 const ROAD_BASE: Record<SurfaceId, string> = {
-  asphalt: '#3f4551',
-  wet: '#2b323d',    // rain-slicked, darker
+  asphalt: '#4a505c', // phase 7: mid-grey albedo — #3f4551 read as a black
+                      // hole ribbon against lit terrain in the operator shot
+  wet: '#343b47',     // rain-slicked, darker
   gravel: '#6b5f4c',
   dirt: '#6d563e',
-  snow: '#c9d3dd',   // packed snow
-  ice: '#a9c8da',    // frozen-lake blue
+  snow: '#c9d3dd',    // packed snow
+  ice: '#a9c8da',     // frozen-lake blue
 };
 /** Tiled procedural road strip per surface: dashed centre line + solid edges. */
 function makeRoadTexture(surf: SurfaceId): THREE.CanvasTexture {
+  // Phase 7: 256×512 (2× the old tile) with patch variation, denser aggregate
+  // and wheel-path wear — the old 128×256 read as chunky billboards at speed.
+  // The tile still spans ~24 m of road (vScale in buildRoadChunk); the dash
+  // cycle is now 12 m (3.2 m dash / 8.8 m gap), real highway proportion.
   const c = document.createElement('canvas');
-  c.width = 128; c.height = 256;
+  c.width = 256; c.height = 512;
   const g = c.getContext('2d')!;
   g.fillStyle = ROAD_BASE[surf];
-  g.fillRect(0, 0, 128, 256);
-  // granular speckle; snow/ice get light grains, asphalt-family dark ones
+  g.fillRect(0, 0, 256, 512);
   const light = surf === 'snow' || surf === 'ice';
-  for (let i = 0; i < 900; i++) {
-    const v = Math.round(light ? 200 + Math.random() * 55 : 40 + Math.random() * 50);
-    const a = light ? 0.18 : 0.25;
-    g.fillStyle = light ? `rgba(${v},${v + 4},${v + 8},${a})` : `rgba(${v},${v + 4},${v + 10},${a})`;
-    g.fillRect(Math.random() * 128, Math.random() * 256, 2, 2);
+  // large-scale patch variation (repaved panels, sun fade)
+  for (let i = 0; i < 26; i++) {
+    const px = Math.random() * 256, py = Math.random() * 512;
+    const pr = 20 + Math.random() * 60;
+    const grad = g.createRadialGradient(px, py, 0, px, py, pr);
+    grad.addColorStop(0, Math.random() < 0.5 ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.07)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grad;
+    g.fillRect(px - pr, py - pr, pr * 2, pr * 2);
   }
-  g.fillStyle = light ? '#eef2f6' : '#c8cdd6'; // edge lines
-  g.fillRect(4, 0, 4, 256);
-  g.fillRect(120, 0, 4, 256);
-  g.fillStyle = light ? '#b9a24a' : '#d8b23a'; // centre dashes (tiled 4× along the strip)
-  for (let y = 0; y < 256; y += 64) g.fillRect(61, y, 6, 34);
+  // aggregate speckle; snow/ice get light grains, asphalt-family dark ones
+  for (let i = 0; i < 2600; i++) {
+    const v = Math.round(light ? 200 + Math.random() * 55 : 55 + Math.random() * 70);
+    const a = light ? 0.16 : 0.2;
+    g.fillStyle = light ? `rgba(${v},${v + 4},${v + 8},${a})` : `rgba(${v},${v + 5},${v + 12},${a})`;
+    g.fillRect(Math.random() * 256, Math.random() * 512, 2, 2);
+  }
+  // wheel-path wear: two darker bands under the tyre tracks (±0.85 m ≈ ±18 px
+  // at 21.3 px/m across the 12 m ribbon)
+  if (!light) {
+    for (const wx of [110, 146]) {
+      const grad = g.createLinearGradient(wx - 13, 0, wx + 13, 0);
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(0.5, 'rgba(0,0,0,0.10)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grad;
+      g.fillRect(wx - 13, 0, 26, 512);
+    }
+  }
+  g.fillStyle = light ? '#eef2f6' : '#d3d8e0'; // edge lines (8 px = 0.37 m)
+  g.fillRect(8, 0, 8, 512);
+  g.fillRect(240, 0, 8, 512);
+  g.fillStyle = light ? '#b9a24a' : '#cfa93c'; // centre dashes, 2 per 24 m tile
+  for (let y = 0; y < 512; y += 256) g.fillRect(122, y, 12, 68);
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;

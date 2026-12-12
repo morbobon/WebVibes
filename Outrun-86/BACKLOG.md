@@ -74,3 +74,17 @@ priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
     roughness 0.3, dirt/gravel warm, wet darker), cached per surface.
     Screenshots: nordic snow spawn + glossy ice lake, highland dirt, city
     wet. Physics side was done in phase 3 (SOAK.md "Phase 3").
+13. **Closed-loop circuits (operator call pending)** — operator: "it's not
+    supposed to end?! closed loop". Phase 7 read it as the world horizon
+    (closed skirt + valley-wall ring + crisp ridge silhouette, SOAK.md
+    "Phase 7"). The other reading is lap circuits: closed CatmullRom splines
+    + wrap sweep (spine sampling, banking neighbours, nearestIndex/poseAt,
+    buildRoadChunk + the eight per-chunk builders, ChunkRing window, rivals/
+    traffic/police arc clamps). The lap plumbing already exists — race.ts
+    wrap detection + `LAP_CONFIG`, championship/main switch on
+    `spineIsClosed` — so a `closed` flag per TrackDef flips semantics with no
+    race-code change. Cost driver: per-track seam surgery — naively closing
+    the ring-shaped point lists puts 90-150° hairpins at the start/finish
+    junction (nordic 145°, highland 150°, desert 141°); the points near both
+    ends need redesign per track so the wrap flows. Confirm intent before
+    the sweep.
