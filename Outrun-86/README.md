@@ -165,6 +165,21 @@ hotkey / pause-menu row). The wet-road mirror+SSR bridge survives the rewrite
 (restored verbatim after a mid-flight drop), and integration browser-
 verification caught a lens-flare GLSL compile bug that tsc cannot see. Draw
 audit 688 ≤ 2,000 cap, six-track soak 0/0, strict tsc clean.
+**Phase 19 — model quality:** trees are rebuilt leafy and much bigger —
+jagged skirt tiers with leaf-cluster tufts (conifer) and displaced canopy
+lobes with leaf cards (broadleaf), ×1.2–1.45 scale with super-proportional
+trunks (forest conifers mean ≈12.8 m), ±36% per-instance variation, and
+shadows on the near/mid tiers. Density climbs **×10 in the forest belts
+(188k trees)**: a 12-triangle opaque silhouette band at six times the
+mid-band rate turns the horizon into a solid forest wall — the literal 60×
+ask is documented as infeasible inside the 900k-tri/chunk line. Cities grow
+**10×** (16→160 lots/chunk, four facade canvas variants with slab lines,
+mullions and grime, setbacks, podiums and water towers); landscapes gain
+four zone kinds, six landform features and four procedural ground-texture
+kits; rival/civvy/police cars leave the cardboard-box era for bevelled
+extruded silhouettes with three body variants each and the hero's
+clearcoat/glass/chrome material language; and the bay gets a converted CC0
+date palm. Draw audit 864 ≤ 2,000, six-track soak 0/0, strict tsc clean.
 The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest
 shipped. **Week 14 — reach & soak (roadmap complete):** on-screen **touch
 pads** (steer / GAS / BRK / handbrake / reset / pause, plus a drag-mode shift

@@ -1,10 +1,15 @@
 import * as THREE from 'three';
 import type { TrackDef } from './trackDef';
-import type { TrackSpine, ColliderSpec } from './track';
+import { TrackSpine, type ColliderSpec } from './track';
 import { makeTileableNormalMap } from '../render/normals';
-import { valueNoise2D, fbm as tileFbm, makeGrainTexture } from '../render/textures';
+import {
+  valueNoise2D, fbm as tileFbm, makeGrainTexture, makeNormalFromHeight,
+} from '../render/textures';
 import type { Noise2D } from '../render/textures';
-import { zoneMixAt } from './zones';
+import {
+  zoneMixAt, zonesForTrack, blendLandform, buildZoneField, sampleZoneField,
+  type ZoneField, type ZoneKind,
+} from './zones';
 
 // ── simplex-style value noise + fBm (TDD §4.1: fBm heightmap, 8 m grid) ─────
 // Compact seeded gradient noise; periodic in the arguments where callers need
@@ -62,6 +67,119 @@ export function fbm(x: number, y: number, seed: number, octaves = 4): number {
   return sum / norm;
 }
 
+// ── zone field cache (LANDSCAPE batch) ────────────────────────────────────────
+// heightAt callers (props/vegetation/main) carry no spine sample, so the world
+// zone field (zones.ts) is built lazily per track id: buildTerrainChunk primes
+// it from the live spine; a heightAt call that happens first falls back to a
+// one-off TrackSpine bake (deterministic → identical samples, once per track).
+const zoneFields = new Map<string, ZoneField | null>();
+
+function primeZoneField(def: TrackDef, spine: TrackSpine): void {
+  if (zoneFields.has(def.id)) return;
+  zoneFields.set(def.id, zonesForTrack(def.id).length === 0
+    ? null
+    : buildZoneField(def.id, spine.samples, def.terrainHalfWidth));
+}
+
+function getZoneField(def: TrackDef): ZoneField | null {
+  let f = zoneFields.get(def.id);
+  if (f === undefined) {
+    f = zonesForTrack(def.id).length === 0
+      ? null
+      : buildZoneField(def.id, new TrackSpine(def).samples, def.terrainHalfWidth);
+    zoneFields.set(def.id, f);
+  }
+  return f;
+}
+
+// Module scratch — heightAt stays allocation-free (pure math, any call rate).
+const KW_SCRATCH = new Float32Array(16); // zone kind weights (≤ 5 per table)
+const LF_SCRATCH = new Float32Array(6);  // blended landform profile
+
+// ── landform features (LANDSCAPE batch) ───────────────────────────────────────
+// Six world-space features, each gated by its blended zone weight so only the
+// active ones pay the noise cost. All deterministic (seeded), allocation-free.
+
+/** Wind direction of the dune ripple field (radians, per track seed). */
+function duneAxis(seed: number): number {
+  return ((seed % 97) / 97) * Math.PI;
+}
+
+/** Ridged fBm creases (1 − |n| per octave): sharp ridge lines / escarpments. */
+function ridgeLine(x: number, z: number, seed: number): number {
+  let sum = 0, amp = 1, freq = 1 / 150, norm = 0;
+  for (let o = 0; o < 3; o++) {
+    const n = noise2(x * freq + seed * 37.1 + o * 13.7, z * freq - seed * 23.9 + o * 29.3);
+    sum += Math.max(0, 1 - Math.abs(n)) * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.03;
+  }
+  return sum / norm; // 0..1, peaks along the crease set
+}
+
+/** Directional dune ripples + larger dune undulation (−1..1), meandering crests. */
+function duneField(x: number, z: number, seed: number): number {
+  const ang = duneAxis(seed);
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  const u = x * ca + z * sa;
+  const v = -x * sa + z * ca;
+  const wob = fbm(v / 85, u / 260, seed + 41, 2) * 7; // crest meander (m)
+  const rip = Math.sin((u + wob) * (2 * Math.PI / 34));
+  const big = Math.sin((u + wob * 1.7) * (2 * Math.PI / 82) + 1.3);
+  return rip * 0.42 + big * 0.58;
+}
+
+/** Incised wash channel / cut bank centreline mask (0..1, 1 = channel floor). */
+function washMask(x: number, z: number, seed: number): number {
+  const n = fbm(x / 210 + 5.5, z / 210 + 7.7, seed + 53, 3);
+  const c = Math.max(0, 1 - Math.abs(n) / 0.42);
+  return c * c;
+}
+
+/** Smooth hollow / drift bowl mask (0..1, 1 = deepest). */
+function bowlMask(x: number, z: number, seed: number): number {
+  const n = fbm(x / 175 - 6.1, z / 175 + 4.8, seed + 67, 2);
+  const b = Math.min(1, Math.max(0, -(n + 0.22) / 0.68));
+  return b * b;
+}
+
+/** Sparse sharp rock outcrop bumps (0..1). */
+function outcropMask(x: number, z: number, seed: number): number {
+  const n = fbm(x / 34 + 1.9, z / 34 - 3.3, seed + 83, 2);
+  const o = Math.min(1, Math.max(0, n - 0.3) / 0.5);
+  return o * o;
+}
+
+/** Contour-locked terrace quantisation: 5.5 m benches with smoothed risers.
+ *  Risers stay wide on gentle ground (the riser window is 1.4 m of height, so
+ *  a 0.1 slope spreads it over ~14 m) — bench-and-bank farmland / mesa reads. */
+function terraceOf(h: number): number {
+  const f = h / 5.5;
+  const q = Math.floor(f);
+  const u = f - q; // 0..1 within the band
+  const p = u < 0.62 ? 0 : u > 0.88 ? 1 : (u - 0.62) / 0.26;
+  const s = p * p * (3 - 2 * p);
+  return (q + s) * 5.5;
+}
+
+/** Backbone height + zone-modulated landform kit (metres, PRE-terrainAmp). */
+function zoneShapedHeight(def: TrackDef, x: number, z: number, hBack: number): number {
+  const field = getZoneField(def);
+  if (field === null) return hBack;
+  const k = sampleZoneField(field, x, z, KW_SCRATCH);
+  if (k === 0) return hBack;
+  blendLandform(field.kinds, KW_SCRATCH, LF_SCRATCH);
+  let h = hBack;
+  if (LF_SCRATCH[3] > 0.004) h += (terraceOf(h) - h) * (LF_SCRATCH[3] * 0.85);
+  if (LF_SCRATCH[0] > 0.004) h += LF_SCRATCH[0] * 19 * ridgeLine(x, z, def.seed);
+  if (LF_SCRATCH[1] > 0.004) h += LF_SCRATCH[1] * 5 * duneField(x, z, def.seed);
+  if (LF_SCRATCH[2] > 0.004) h -= LF_SCRATCH[2] * 6.5 * washMask(x, z, def.seed);
+  if (LF_SCRATCH[4] > 0.004) h -= LF_SCRATCH[4] * 6 * bowlMask(x, z, def.seed);
+  if (LF_SCRATCH[5] > 0.004) h += LF_SCRATCH[5] * 4.2 * outcropMask(x, z, def.seed);
+  return h;
+}
+
 /**
  * Mountain height field (metres) at a world position, corridor-flattened.
  * `lateral` is the SIGNED offset from the spline (m); `bank` is the sample's
@@ -69,6 +187,15 @@ export function fbm(x: number, y: number, seed: number, octaves = 4): number {
  * road plane — parallel to the ribbon, 5 cm under the asphalt — so the road
  * never floats and its edges never become cliffs a car can wedge under
  * (TDD §4.1). Beyond corridorHalf it blends into the fBm ranges.
+ *
+ * LANDSCAPE batch: on top of the unchanged backbone ranges, the zone-modulated
+ * landform kit (ridge lines, dune fields, washes, terraces, bowls, outcrops —
+ * zones.ts LANDFORM, blended through the world zone field) shapes the relief
+ * per zone. Features live entirely in the `h` term, so the corridor flatten +
+ * flat² apron blend are untouched, and they scale with terrainAmp (0 → flat
+ * city ground, features skipped; the drag strip and downtown stay exactly as
+ * before). The field is a pure function of WORLD position, so overlapping
+ * strips and the loop seam stay consistent (zones.ts world-field convention).
  */
 export function heightAt(
   x: number, z: number, def: TrackDef, lateral: number, bank = 0,
@@ -76,7 +203,10 @@ export function heightAt(
   const base = fbm(x / 420, z / 420, def.seed, 4);          // broad ranges
   const ridge = Math.abs(fbm(x / 160 + 9.2, z / 160 - 4.4, def.seed + 7, 3)); // ridged detail
   // terrainAmp 0 flattens to city ground; 1 (default) is the full mountain field
-  const h = ((base * 0.65 + 0.55) * 55 + ridge * 26) * (def.terrainAmp ?? 1);
+  const amp = def.terrainAmp ?? 1;
+  let h = (base * 0.65 + 0.55) * 55 + ridge * 26;
+  if (amp > 0) h = zoneShapedHeight(def, x, z, h);
+  h *= amp;
   const plane = 0.02 + Math.sin(bank) * lateral - 0.05;      // road plane, skinned (deep -0.25 skin A/B-tested in phase 2 and REVERTED: it regressed the drag sweep roll 19.4°→44.3°; the ±8 curvature filter was the actual cluster fix — SOAK.md "Phase 2")
   const flat = THREE.MathUtils.smoothstep(
     Math.abs(lateral), def.corridorHalf, def.corridorHalf + 100,
@@ -135,27 +265,212 @@ function getGroundRoughness(): THREE.DataTexture {
 }
 
 function makeGroundTexture(): THREE.CanvasTexture {
+  // LANDSCAPE batch: the old random 2 px dot speckle read as harsh noise once
+  // tiled; smooth fbm blotches + fine grain at the same 8 m tile scale stay
+  // neutral under the per-family detail blend (family kits do the character).
+  const size = 256;
   const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, 128, 128);
-  const rnd = mulberry32(777);
-  for (let i = 0; i < 1400; i++) {
-    const v = 150 + Math.floor(rnd() * 105);
-    g.fillStyle = `rgba(${v},${v},${v},0.5)`;
-    g.fillRect(rnd() * 128, rnd() * 128, 2, 2);
+  c.width = c.height = size;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  const nA = valueNoise2D(777, 64);
+  const nB = valueNoise2D(1777, 64);
+  const inv = 1 / size;
+  for (let y = 0; y < size; y++) {
+    const v = y * inv;
+    for (let x = 0; x < size; x++) {
+      const u = x * inv;
+      const blotch = tileFbm(nA, u * 3, v * 3, 3) - 0.5;
+      const grain = tileFbm(nB, u * 14, v * 14, 2) - 0.5;
+      const m = 0.92 + blotch * 0.09 + grain * 0.05; // ≈ [0.85, 1.0] linear
+      // sRGB-encode the linear multiplier (the map is sampled sRGB-decoded).
+      const s = m <= 0.0031308 ? 12.92 * m : 1.055 * Math.pow(m, 1 / 2.4) - 0.055;
+      const b = Math.round(Math.min(1, Math.max(0, s)) * 255);
+      const o = (y * size + x) * 4;
+      d[o] = b; d[o + 1] = b; d[o + 2] = b; d[o + 3] = 255;
+    }
   }
+  ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.shared = true;
   return tex;
+}
+
+// ── per-family ground detail kit (LANDSCAPE batch: zone-varied textures) ──────
+// One detail set per ground FAMILY (4): RGB = linear albedo multiplier
+// (NoColorSpace — a multiplier map is data, not colour; the detail only
+// darkens, values clip at 1.0), A = roughness multiplier. Per-family normal
+// maps carry the relief character (cracks vs ripples vs drifts vs clods).
+// Built lazily per family on first use, module-level shared (userData.shared —
+// chunk teardown never disposes them). The terrain material stays
+// single-mesh-per-chunk: buildTerrainChunk's onBeforeCompile blends the sets by
+// a per-vertex family-weight attribute (aFamW) — no extra draws, no extra
+// materials. Families group the zone kinds by ground character:
+//   organic (forest/meadow/field/bog) · rock (urban/rock/scree/mesa)
+//   snow (snowfield/tundra) · arid (coast/drywash/dunes)
+const FAM_ORGANIC = 0, FAM_ROCK = 1, FAM_SNOW = 2, FAM_ARID = 3;
+const FAM_COUNT = 4;
+const FAM_SIZE = 256;
+
+const FAMILY_OF_KIND: Record<ZoneKind, number> = {
+  forest: FAM_ORGANIC, meadow: FAM_ORGANIC, field: FAM_ORGANIC, bog: FAM_ORGANIC,
+  coast: FAM_ARID, urban: FAM_ROCK,
+  snowfield: FAM_SNOW, tundra: FAM_SNOW,
+  drywash: FAM_ARID, dunes: FAM_ARID,
+  rock: FAM_ROCK, scree: FAM_ROCK, mesa: FAM_ROCK,
+};
+
+interface FamilyTextures {
+  det: THREE.CanvasTexture; // RGBA: rgb albedo multiplier (linear), a roughness
+  nrm: THREE.CanvasTexture; // tangent-space relief
+}
+const famTexCache: (FamilyTextures | null)[] = [null, null, null, null];
+
+/** Neutral 2×2 placeholder for families a track never uses (weights stay 0). */
+let neutralTex: { det: THREE.DataTexture; nrm: THREE.DataTexture } | null = null;
+function getNeutralTex(): { det: THREE.DataTexture; nrm: THREE.DataTexture } {
+  if (neutralTex) return neutralTex;
+  const mk = (bytes: number[]): THREE.DataTexture => {
+    const t = new THREE.DataTexture(new Uint8Array(bytes), 2, 2);
+    t.colorSpace = THREE.NoColorSpace;
+    t.needsUpdate = true;
+    t.userData.shared = true;
+    return t;
+  };
+  neutralTex = {
+    det: mk([255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]),
+    nrm: mk([128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255]),
+  };
+  return neutralTex;
+}
+
+/** Wrapping random-walk crack polylines stamped into a height field (tileable,
+ *  same convention as the asphalt cracks in render/textures.ts). */
+function makeCrackField(size: number, seed: number, walks: number): Float32Array {
+  const rnd = mulberry32(seed);
+  const f = new Float32Array(size * size);
+  for (let c = 0; c < walks; c++) {
+    let cx = rnd() * size, cy = rnd() * size;
+    let a = rnd() * Math.PI * 2;
+    const steps = 26 + Math.floor(rnd() * 38);
+    for (let s = 0; s < steps; s++) {
+      a += (rnd() - 0.5) * 1.2;
+      cx += Math.cos(a) * 2.4;
+      cy += Math.sin(a) * 2.4;
+      const wx = Math.floor(cx), wy = Math.floor(cy);
+      const stamp = (px: number, py: number, d: number): void => {
+        const xi = ((px % size) + size) % size;
+        const yi = ((py % size) + size) % size;
+        f[yi * size + xi] = Math.min(1, f[yi * size + xi] + d);
+      };
+      stamp(wx, wy, 0.4);
+      stamp(wx + 1, wy, 0.18); stamp(wx - 1, wy, 0.18);
+      stamp(wx, wy + 1, 0.18); stamp(wx, wy - 1, 0.18);
+    }
+  }
+  return f;
+}
+
+/** Build one family's detail + normal pair (256², one-shot, seeded). */
+function makeFamilyTextures(fam: number): FamilyTextures {
+  const size = FAM_SIZE;
+  const inv = 1 / size;
+  const seed = 0x31f0 + fam * 7919;
+  const nMacro = valueNoise2D(seed, 64);
+  const nGrain = valueNoise2D(seed + 101, 64);
+  const nMid = valueNoise2D(seed + 211, 64);
+  const ang = duneAxis(seed);
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  const cracks = fam === FAM_ROCK ? makeCrackField(size, seed + 313, 14) : null;
+
+  const detCanvas = document.createElement('canvas');
+  detCanvas.width = detCanvas.height = size;
+  const detCtx = detCanvas.getContext('2d')!;
+  const detImg = detCtx.createImageData(size, size);
+  const dd = detImg.data;
+  const hCanvas = document.createElement('canvas');
+  hCanvas.width = hCanvas.height = size;
+  const hCtx = hCanvas.getContext('2d')!;
+  const hImg = hCtx.createImageData(size, size);
+  const hd = hImg.data;
+
+  for (let y = 0; y < size; y++) {
+    const v = y * inv;
+    for (let x = 0; x < size; x++) {
+      const u = x * inv;
+      const macro = tileFbm(nMacro, u * 3, v * 3, 3) - 0.5;   // blotches
+      const grain = tileFbm(nGrain, u * 16, v * 16, 2) - 0.5; // fine grain
+      let m = 1, rough = 0.9, height = 0.5;
+      if (fam === FAM_ORGANIC) {
+        // soil clods + patchy moss: mid-freq clump mask, matte roughness.
+        const clump = tileFbm(nMid, u * 5, v * 5, 3);
+        const cs = Math.min(1, Math.max(0, (clump - 0.42) / 0.34));
+        m = (0.93 + macro * 0.075 + grain * 0.055) * (0.94 + cs * 0.08);
+        rough = 0.87 + macro * 0.05 + grain * 0.05 - cs * 0.05;
+        height = tileFbm(nMid, u * 6, v * 6, 3);
+      } else if (fam === FAM_ROCK) {
+        // cracked pavement / rock: wrapping crack grooves darken + roughen.
+        const cr = cracks![y * size + x];
+        m = 0.915 + macro * 0.065 + grain * 0.055 - cr * 0.3;
+        rough = 0.885 + grain * 0.05 + cr * 0.09;
+        height = tileFbm(nMid, u * 7, v * 7, 3) * 0.5 + (1 - cr) * 0.45;
+      } else if (fam === FAM_SNOW) {
+        // wind-scoured drifts: very smooth albedo, patchy low roughness (ice).
+        const scour = tileFbm(nMid, u * 2.5, v * 2.5, 2);
+        m = 0.985 + macro * 0.03 + grain * 0.025;
+        rough = 0.56 + scour * 0.26 + grain * 0.05;
+        height = tileFbm(nMid, u * 3, v * 3, 2) * 0.7 + grain * 0.15;
+      } else {
+        // arid: fine ripple banding in phase with the seed's wind axis.
+        const wob = tileFbm(nMid, u * 4, v * 4, 2) * 5;
+        const rip = 0.5 + 0.5 * Math.sin((u * ca + v * sa) * Math.PI * 14 + wob);
+        m = 0.9 + macro * 0.055 + grain * 0.045 + rip * 0.065;
+        rough = 0.885 + rip * 0.045 + grain * 0.03;
+        height = rip * 0.55 + tileFbm(nGrain, u * 8, v * 8, 2) * 0.35;
+      }
+      m = Math.min(1, Math.max(0.72, m));
+      rough = Math.min(1, Math.max(0.45, rough));
+      const o = (y * size + x) * 4;
+      const mb = Math.round(m * 255);
+      dd[o] = mb; dd[o + 1] = mb; dd[o + 2] = mb;
+      dd[o + 3] = Math.round(rough * 255);
+      const hb = Math.round(Math.min(1, Math.max(0, height)) * 255);
+      hd[o] = hb; hd[o + 1] = hb; hd[o + 2] = hb; hd[o + 3] = 255;
+    }
+  }
+  detCtx.putImageData(detImg, 0, 0);
+  hCtx.putImageData(hImg, 0, 0);
+
+  const det = new THREE.CanvasTexture(detCanvas);
+  det.wrapS = det.wrapT = THREE.RepeatWrapping;
+  det.colorSpace = THREE.NoColorSpace; // linear multiplier data, NOT colour
+  det.generateMipmaps = true;
+  det.minFilter = THREE.LinearMipmapLinearFilter;
+  det.magFilter = THREE.LinearFilter;
+  det.userData.shared = true;
+  const strength = fam === FAM_SNOW ? 0.65 : fam === FAM_ROCK ? 1.25
+    : fam === FAM_ARID ? 0.95 : 1.1;
+  const nrm = makeNormalFromHeight(hCanvas, strength); // wrap/mips/NoColorSpace
+  nrm.userData.shared = true;
+  return { det, nrm };
+}
+
+/** Lazily build every family this track's zone table can reach. */
+function ensureFamilyTextures(fams: readonly number[]): void {
+  for (const fam of fams) {
+    if (famTexCache[fam] === null) famTexCache[fam] = makeFamilyTextures(fam);
+  }
 }
 
 /**
  * Terrain strip chunk: a ribbon-parallel heightfield patch in (along, lateral)
- * space — 8 m grid, corridor-flattened, vertex-coloured by height/slope, one
- * tiled ground texture, trimesh collider tagged gravel (TDD §4.1/§4.4).
+ * space — 8 m grid, corridor-flattened, vertex-coloured by height/slope/zone
+ * accents, per-zone ground detail blended in-shader (aFamW family weights),
+ * trimesh collider tagged gravel (TDD §4.1/§4.4). One mesh, one material, no
+ * extra draws per chunk.
  */
 export function buildTerrainChunk(
   def: TrackDef, spine: TrackSpine, chunkIndex: number,
@@ -165,6 +480,16 @@ export function buildTerrainChunk(
   const i0 = chunkIndex * per;
   const i1 = Math.min(spine.samples.length - 1, i0 + per);
   if (i1 <= i0) return { group, colliders: [] };
+
+  // LANDSCAPE batch: world zone field for this track (primed from the live
+  // spine) + the family detail kits its zone table can reach.
+  primeZoneField(def, spine);
+  const field = getZoneField(def);
+  const fams = new Set<number>();
+  if (field) for (const k of field.kinds) fams.add(FAMILY_OF_KIND[k]);
+  else fams.add(FAM_ORGANIC); // no zones (drag strip): neutral organic ground
+  ensureFamilyTextures([...fams]);
+  const vKw = new Float32Array(16); // per-vertex zone kind weights (build-time)
 
   groundTex ??= makeGroundTexture();
   const ALONG = Math.max(8, Math.round((i1 - i0) * def.sampleSpacing / 8));
@@ -178,8 +503,16 @@ export function buildTerrainChunk(
 
   // Zone tint strength over the base h/slope palette (zones.ts groundTint).
   const ZONE_TINT = 0.48;
+  // Kind indices for the LANDSCAPE-batch accents (−1 = track has no such zone).
+  const iMesa = field ? field.kinds.indexOf('mesa') : -1;
+  const iDunes = field ? field.kinds.indexOf('dunes') : -1;
+  const iTundra = field ? field.kinds.indexOf('tundra') : -1;
+  const iScree = field ? field.kinds.indexOf('scree') : -1;
+  const iBog = field ? field.kinds.indexOf('bog') : -1;
+  const iDry = field ? field.kinds.indexOf('drywash') : -1;
   const colorFor = (
     h: number, slope: number, x: number, z: number, t: number, lat: number,
+    kw: Float32Array, kN: number,
   ): void => {
     // valley scrub → rock → snow, modulated by slope (steep = rock), then the
     // zone palette crossfade (GREEN & GROUND: zones.ts blends groundTint along
@@ -215,6 +548,49 @@ export function buildTerrainChunk(
     r = THREE.MathUtils.lerp(r, zp.groundTint[0], ZONE_TINT);
     g = THREE.MathUtils.lerp(g, zp.groundTint[1], ZONE_TINT);
     b = THREE.MathUtils.lerp(b, zp.groundTint[2], ZONE_TINT);
+    // ── LANDSCAPE batch: per-zone character accents, driven by the WORLD-space
+    // zone field weights (continuous across strip overlaps AND the loop seam —
+    // the field accumulates stamps from both sides of t = 1→0, zones.ts header).
+    if (kN > 0) {
+      if (iMesa >= 0 && kw[iMesa] > 0.01) {
+        // red-rock strata banding locked to height contours.
+        const w = kw[iMesa];
+        const st = 0.5 + 0.5 * Math.sin(h * 1.15 + macroPatch(x, z) * 2.5);
+        const m = 1 - w * 0.11 * st;
+        r *= m; g *= m; b *= m * 0.985;
+      }
+      if (iDunes >= 0 && kw[iDunes] > 0.01) {
+        // ripple shading in phase with the dune geometry (duneField).
+        const w = kw[iDunes];
+        const m = 1 - w * 0.085 * (0.5 + 0.5 * duneField(x, z, def.seed));
+        r *= m; g *= m; b *= m * 0.98;
+      }
+      if (iTundra >= 0 && kw[iTundra] > 0.01) {
+        // patchy early snow on the tundra band.
+        const w = kw[iTundra];
+        const n = fbm(x / 48 + 3.3, z / 48 - 1.1, def.seed + 21, 2);
+        const s = w * Math.min(1, Math.max(0, (n - 0.16) / 0.4)) * 0.5;
+        r += (0.7 - r) * s; g += (0.73 - g) * s; b += (0.78 - b) * s;
+      }
+      if (iScree >= 0 && kw[iScree] > 0.01) {
+        // loose rubble speckle.
+        const w = kw[iScree];
+        const m = 1 - w * 0.13 * (0.5 + 0.5 * noise2(x * 0.3 + 5.1, z * 0.3 - 2.7));
+        r *= m; g *= m; b *= m;
+      }
+      if (iBog >= 0 && kw[iBog] > 0.01) {
+        // wet dark mottle with a cool cast.
+        const w = kw[iBog];
+        const m = 1 - w * 0.12 * (0.5 + macroPatch(x * 0.6 + 9.1, z * 0.6 - 3.3) * 4);
+        r *= m; g *= m; b *= m * 1.02;
+      }
+      if (iDry >= 0 && kw[iDry] > 0.01) {
+        // damp dark channel floor in the washes.
+        const w = kw[iDry];
+        const m = 1 - w * 0.15 * washMask(x, z, def.seed);
+        r *= m; g *= m; b *= m;
+      }
+    }
     // steep = exposed rock (desert mesas stay red-rock, others go grey)
     const kr = def.id === 'desert' ? 0.48 : 0.3;
     const kg = def.id === 'desert' ? 0.34 : 0.29;
@@ -225,6 +601,7 @@ export function buildTerrainChunk(
     colors.push(r * k * grime, g * k * 0.99 * grime, b * k * 0.95 * grime);
   };
 
+  const famsArr: number[] = [];
   for (let a = 0; a <= ALONG; a++) {
     const idx = Math.round(THREE.MathUtils.lerp(i0, i1, a / ALONG));
     const sm = spine.samples[idx];
@@ -234,8 +611,26 @@ export function buildTerrainChunk(
       const z = sm.z + sm.sz * lat;
       const h = heightAt(x, z, def, lat, sm.bank);
       positions.push(x, h, z);
-      uvs.push(lat / 8, (a / ALONG) * (spine.length / 8));
-      colorFor(h, slopeAt(x, z, def, lat, sm.bank), x, z, sm.t, lat);
+      // World-stable 8 m tiles (LANDSCAPE batch fix): the old along-UV spanned
+      // spine.length/8 tiles per CHUNK (~19× too dense → speckle aliasing).
+      uvs.push(lat / 8, sm.s / 8);
+      // Zone field at the vertex → kind weights (colorFor accents) + family
+      // weights (shader detail blend). No zones / off-support → organic.
+      let kN = 0;
+      let f0 = 0, f1 = 0, f2 = 0, f3 = 0;
+      if (field) {
+        kN = sampleZoneField(field, x, z, vKw);
+        for (let i = 0; i < kN; i++) {
+          const fam = FAMILY_OF_KIND[field.kinds[i]];
+          if (fam === FAM_ROCK) f1 += vKw[i];
+          else if (fam === FAM_SNOW) f2 += vKw[i];
+          else if (fam === FAM_ARID) f3 += vKw[i];
+          else f0 += vKw[i];
+        }
+      }
+      if (kN === 0) f0 = 1;
+      famsArr.push(f0, f1, f2, f3);
+      colorFor(h, slopeAt(x, z, def, lat, sm.bank), x, z, sm.t, lat, vKw, kN);
     }
   }
   const row = ACROSS + 1;
@@ -250,12 +645,23 @@ export function buildTerrainChunk(
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  // Per-vertex ground-family weights (organic/rock/snow/arid) for the shader
+  // detail blend — single mesh, single material, no extra draws.
+  geo.setAttribute('aFamW', new THREE.Float32BufferAttribute(famsArr, 4));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   // Phase 8: shared tiled normal map (lazy, module-level) — ground relief
   // under the key light; the texture survives chunk teardown (materials are
   // per-chunk, textures are not disposed with them).
   if (!groundNormal) groundNormal = makeTileableNormalMap(8611, 256, 1.0);
+  const neutral = getNeutralTex();
+  const famDet: THREE.Texture[] = [];
+  const famNrm: THREE.Texture[] = [];
+  for (let f = 0; f < FAM_COUNT; f++) {
+    const kit = famTexCache[f];
+    famDet.push(kit ? kit.det : neutral.det);
+    famNrm.push(kit ? kit.nrm : neutral.nrm);
+  }
   const mat = new THREE.MeshStandardMaterial({
     map: groundTex, vertexColors: true, roughness: 1,
     // GREEN & GROUND: subtle grain roughness break-up (lifted to [0.84, 0.94]
@@ -263,6 +669,69 @@ export function buildTerrainChunk(
     roughnessMap: getGroundRoughness(),
     normalMap: groundNormal, normalScale: new THREE.Vector2(0.6, 0.6),
   });
+  // LANDSCAPE batch: per-zone ground detail blend — single mesh, single
+  // material, no extra draws. The per-vertex aFamW weights mix the four family
+  // detail sets (RGB albedo multiplier + A roughness) and the four family
+  // normal maps (added to the shared sine relief through the tangent frame).
+  // Same onBeforeCompile source on every terrain material → one shared program.
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.tFamDet0 = { value: famDet[0] };
+    shader.uniforms.tFamDet1 = { value: famDet[1] };
+    shader.uniforms.tFamDet2 = { value: famDet[2] };
+    shader.uniforms.tFamDet3 = { value: famDet[3] };
+    shader.uniforms.tFamNrm0 = { value: famNrm[0] };
+    shader.uniforms.tFamNrm1 = { value: famNrm[1] };
+    shader.uniforms.tFamNrm2 = { value: famNrm[2] };
+    shader.uniforms.tFamNrm3 = { value: famNrm[3] };
+    shader.uniforms.uFamNrmScale = { value: 0.55 };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+attribute vec4 aFamW;
+varying vec4 vFamW;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+vFamW = aFamW;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec4 vFamW;
+uniform sampler2D tFamDet0;
+uniform sampler2D tFamDet1;
+uniform sampler2D tFamDet2;
+uniform sampler2D tFamDet3;
+uniform sampler2D tFamNrm0;
+uniform sampler2D tFamNrm1;
+uniform sampler2D tFamNrm2;
+uniform sampler2D tFamNrm3;
+uniform float uFamNrmScale;`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+{
+  vec4 famDet = vec4(0.0);
+  famDet += texture2D(tFamDet0, vMapUv) * vFamW.r;
+  famDet += texture2D(tFamDet1, vMapUv) * vFamW.g;
+  famDet += texture2D(tFamDet2, vMapUv) * vFamW.b;
+  famDet += texture2D(tFamDet3, vMapUv) * vFamW.a;
+  diffuseColor.rgb *= clamp(famDet.rgb, 0.55, 1.0);
+}`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+{
+  float famRough = texture2D(tFamDet0, vMapUv).a * vFamW.r
+                  + texture2D(tFamDet1, vMapUv).a * vFamW.g
+                  + texture2D(tFamDet2, vMapUv).a * vFamW.b
+                  + texture2D(tFamDet3, vMapUv).a * vFamW.a;
+  roughnessFactor = clamp(roughnessFactor * famRough, 0.06, 1.0);
+}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+#ifdef USE_NORMALMAP_TANGENTSPACE
+{
+  vec3 fnEnc = vec3(0.0);
+  fnEnc += texture2D(tFamNrm0, vMapUv).rgb * vFamW.r;
+  fnEnc += texture2D(tFamNrm1, vMapUv).rgb * vFamW.g;
+  fnEnc += texture2D(tFamNrm2, vMapUv).rgb * vFamW.b;
+  fnEnc += texture2D(tFamNrm3, vMapUv).rgb * vFamW.a;
+  vec3 fn = normalize(fnEnc * 2.0 - 1.0);
+  normal = normalize(normal + tbn * vec3(fn.xy * uFamNrmScale, 0.0));
+}
+#endif`);
+  };
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   group.add(mesh);

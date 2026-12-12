@@ -23,6 +23,22 @@
 //              = 1 − 0.844 = 0.156. At t = 0.14 itself both sides meet at the
 //              same 50/50 mix → the crossfade is continuous across the boundary.
 //
+// ── WORLD-FIELD CONVENTION (LANDSCAPE batch: terrain.ts landforms) ────────────
+// Landform variety must be a function of WORLD position, not t: overlapping
+// terrain strips (where two legs of a closed circuit pass close) have to agree
+// on the relief — trackDef.ts relies on exactly that ("the fBm is world-space")
+// — and heightAt callers (props/vegetation/main) carry no spine sample to read
+// t from. buildZoneField therefore rasterises the track's zone table onto a
+// coarse world grid: every spine sample stamps its DOMINANT kind into the cells
+// within R = halfWidth + 70 m with a quadratic falloff, and lookups bilinearly
+// interpolate + normalise. SEAM-SAFETY BY ACCUMULATION: a seam-straddling zone
+// (nordic snowfield 0.86→0.14) stamps samples from BOTH sides of the t = 1→0
+// wrap into the same cells, so a cell at the loop seam accumulates the same
+// kind weights from both directions — continuous by construction, no window
+// math needed. Example: a cell 20 m past the seam sample receives snowfield
+// stamps from samples at t ≈ 0.995 and t ≈ 0.005 alike → weights (1,0,0,0);
+// 20 m BEFORE the seam: identical accumulation → identical weights.
+//
 // ── Integrator API ────────────────────────────────────────────────────────────
 //   zonesForTrack(id)         → Zone[] (empty for unknown ids / the drag strip)
 //   zoneAt(id, t)             → dominant Zone containing t (no blending)
@@ -32,10 +48,17 @@
 //   paramsFor(kind)           → fresh ZoneParams for a single kind
 //   type ZoneResolver         → (t) => ZoneParams; vegetation.ts defaults to
 //                               zoneMixAt bound to def.id.
+//   LANDFORM / blendLandform  → per-kind landform intensities (ridgelines,
+//                               dunes, washes, terraces, bowls, outcrops) that
+//                               terrain.ts heightAt turns into relief; blended
+//                               with the same per-kind data → seam-safe.
+//   buildZoneField /          → WORLD-space zone field (see convention above).
+//   sampleZoneField
 
 export type ZoneKind =
   | 'forest' | 'field' | 'rock' | 'urban' | 'coast'
-  | 'snowfield' | 'drywash' | 'meadow' | 'bog';
+  | 'snowfield' | 'drywash' | 'meadow' | 'bog'
+  | 'scree' | 'dunes' | 'tundra' | 'mesa';
 
 export interface Zone {
   /** Range start (unit-circle t). t0 > t1 declares a seam-straddling range. */
@@ -142,15 +165,48 @@ const PARAMS: Record<ZoneKind, ZoneParams> = {
     grassTint: [0.44, 0.46, 0.36],
     foliageTint: [0.34, 0.40, 0.30],
   },
+  // ── LANDSCAPE batch kinds (terrain variety + texture families) ─────────────
+  // VegMix values stay near the kind each band replaced, so the scatter
+  // calibration above keeps holding per band.
+  scree: {
+    groundTint: [0.46, 0.44, 0.42],
+    vegMix: { grass: 0.12, bush: 0.1, conifer: 0.06, broadleaf: 0, rock: 1.2 },
+    treeScale: [0.4, 0.7],
+    grassTint: [0.42, 0.44, 0.36],
+    foliageTint: [0.32, 0.38, 0.30],
+  },
+  dunes: {
+    groundTint: [0.74, 0.64, 0.46],
+    vegMix: { grass: 0.35, bush: 0.3, conifer: 0, broadleaf: 0, rock: 0.08 },
+    treeScale: [0.35, 0.7],
+    grassTint: [0.66, 0.58, 0.38],
+    foliageTint: [0.5, 0.46, 0.3],
+  },
+  tundra: {
+    groundTint: [0.62, 0.66, 0.64],
+    vegMix: { grass: 0.8, bush: 0.5, conifer: 0.3, broadleaf: 0, rock: 0.3 },
+    treeScale: [0.45, 0.85],
+    grassTint: [0.55, 0.6, 0.5],
+    foliageTint: [0.38, 0.46, 0.4],
+  },
+  mesa: {
+    groundTint: [0.56, 0.42, 0.32],
+    vegMix: { grass: 0.18, bush: 0.22, conifer: 0.04, broadleaf: 0, rock: 0.5 },
+    treeScale: [0.4, 0.8],
+    grassTint: [0.5, 0.44, 0.3],
+    foliageTint: [0.42, 0.4, 0.28],
+  },
 };
 
 // ── per-track zone tables (3–5 zones each, contiguous on the unit circle) ────
 const TABLES: Record<string, Zone[]> = {
-  // Valley meadow → pine forest → ridge rock, back to meadow at the loop seam.
+  // Valley meadow → pine forest → ridge rock → talus scree, back to meadow at
+  // the loop seam.
   mountains: [
     { t0: 0.00, t1: 0.32, kind: 'meadow' },
     { t0: 0.32, t1: 0.66, kind: 'forest' },
-    { t0: 0.66, t1: 1.00, kind: 'rock' },
+    { t0: 0.66, t1: 0.86, kind: 'rock' },
+    { t0: 0.86, t1: 1.00, kind: 'scree' },
   ],
   // Downtown → park strip → downtown again.
   city: [
@@ -161,7 +217,7 @@ const TABLES: Record<string, Zone[]> = {
   // Sea front → dune field behind the point → sea front again.
   bay: [
     { t0: 0.00, t1: 0.42, kind: 'coast' },
-    { t0: 0.42, t1: 0.62, kind: 'field' },
+    { t0: 0.42, t1: 0.62, kind: 'dunes' },
     { t0: 0.62, t1: 1.00, kind: 'coast' },
   ],
   // Pasture → woodland → boggy hollow → pasture (gravel→dirt road split ~0.5).
@@ -171,19 +227,22 @@ const TABLES: Record<string, Zone[]> = {
     { t0: 0.55, t1: 0.78, kind: 'bog' },
     { t0: 0.78, t1: 1.00, kind: 'meadow' },
   ],
-  // Snowfield start → pine forest → rock ridge → snowfield, and the seam snow
-  // (0.86 → 0.14) STRADDLES the loop wrap: start and end are one snowfield.
+  // Snowfield start → pine forest → tundra band → rock ridge → snowfield, and
+  // the seam snow (0.86 → 0.14) STRADDLES the loop wrap: start and end are one
+  // snowfield.
   nordic: [
     { t0: 0.86, t1: 0.14, kind: 'snowfield' }, // seam-straddling
-    { t0: 0.14, t1: 0.46, kind: 'forest' },
-    { t0: 0.46, t1: 0.68, kind: 'rock' },
+    { t0: 0.14, t1: 0.36, kind: 'forest' },
+    { t0: 0.36, t1: 0.48, kind: 'tundra' },
+    { t0: 0.48, t1: 0.68, kind: 'rock' },
     { t0: 0.68, t1: 0.86, kind: 'snowfield' },
   ],
-  // Dry wash → red-rock mesas → dry wash again.
+  // Dry wash → sand dune sea → red-rock mesas → dry wash again.
   desert: [
-    { t0: 0.00, t1: 0.35, kind: 'drywash' },
-    { t0: 0.35, t1: 0.65, kind: 'rock' },
-    { t0: 0.65, t1: 1.00, kind: 'drywash' },
+    { t0: 0.00, t1: 0.32, kind: 'drywash' },
+    { t0: 0.32, t1: 0.48, kind: 'dunes' },
+    { t0: 0.48, t1: 0.70, kind: 'mesa' },
+    { t0: 0.70, t1: 1.00, kind: 'drywash' },
   ],
   // drag: bare strip — no zones, no vegetation (the builder skips it).
 };
@@ -285,4 +344,150 @@ export function zoneMixAt(id: string, t: number): ZoneParams {
     lerpInto(r, paramsFor(zones[(i + 1) % n].kind), smooth01((dR + W) / (2 * W)));
   }
   return r;
+}
+
+// ── landform profiles (LANDSCAPE batch: terrain variety per zone) ─────────────
+// Each kind carries six 0..1 intensities that terrain.ts heightAt turns into
+// landform relief (metres, scaled by def.terrainAmp): ridge = ridgelines +
+// escarpments, dune = wind ripple fields, wash = incised channel / cut banks,
+// terrace = contour-locked benches, bowl = hollows / drifts, outcrop = rock
+// bumps. urban stays all-zero (flat downtown, terrainAmp 0 anyway).
+
+export interface LandformProfile {
+  ridge: number;
+  dune: number;
+  wash: number;
+  terrace: number;
+  bowl: number;
+  outcrop: number;
+}
+
+export const LANDFORM: Record<ZoneKind, LandformProfile> = {
+  forest:    { ridge: 0.22, dune: 0,    wash: 0,    terrace: 0,    bowl: 0.18, outcrop: 0.40 },
+  meadow:    { ridge: 0.10, dune: 0,    wash: 0,    terrace: 0.22, bowl: 0.45, outcrop: 0.08 },
+  field:     { ridge: 0.04, dune: 0,    wash: 0,    terrace: 0.50, bowl: 0.18, outcrop: 0.02 },
+  bog:       { ridge: 0,    dune: 0,    wash: 0.12, terrace: 0,    bowl: 0.75, outcrop: 0 },
+  coast:     { ridge: 0.06, dune: 0.40, wash: 0.10, terrace: 0,    bowl: 0.18, outcrop: 0.10 },
+  urban:     { ridge: 0,    dune: 0,    wash: 0,    terrace: 0,    bowl: 0,    outcrop: 0 },
+  snowfield: { ridge: 0.18, dune: 0,    wash: 0,    terrace: 0,    bowl: 0.50, outcrop: 0.28 },
+  drywash:   { ridge: 0.10, dune: 0.22, wash: 0.75, terrace: 0.30, bowl: 0,    outcrop: 0.06 },
+  rock:      { ridge: 0.85, dune: 0,    wash: 0,    terrace: 0.12, bowl: 0,    outcrop: 0.45 },
+  scree:     { ridge: 0.55, dune: 0,    wash: 0.05, terrace: 0,    bowl: 0.12, outcrop: 0.85 },
+  dunes:     { ridge: 0,    dune: 0.95, wash: 0.06, terrace: 0,    bowl: 0.14, outcrop: 0 },
+  tundra:    { ridge: 0.14, dune: 0,    wash: 0,    terrace: 0,    bowl: 0.42, outcrop: 0.32 },
+  mesa:      { ridge: 0.50, dune: 0,    wash: 0.18, terrace: 0.80, bowl: 0,    outcrop: 0.10 },
+};
+
+/** Weighted blend of per-kind landform profiles into `out` (6 floats, in
+ *  LandformProfile field order). Caller-owned out array → zero allocation.
+ *  `weights` aligns 1:1 with `kinds` (the world zone field's contract). */
+export function blendLandform(
+  kinds: readonly ZoneKind[], weights: Float32Array, out: Float32Array,
+): void {
+  out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 0; out[4] = 0; out[5] = 0;
+  for (let i = 0; i < kinds.length; i++) {
+    const w = weights[i];
+    if (w <= 0) continue;
+    const p = LANDFORM[kinds[i]];
+    out[0] += p.ridge * w; out[1] += p.dune * w; out[2] += p.wash * w;
+    out[3] += p.terrace * w; out[4] += p.bowl * w; out[5] += p.outcrop * w;
+  }
+}
+
+// ── world-space zone field (LANDSCAPE batch) ──────────────────────────────────
+// See the WORLD-FIELD CONVENTION in the header: the table rasterised over the
+// spine so terrain.ts can ask "which zone is at world (x, z)" without a spine
+// sample. Seam-safe by accumulation; strip-overlap safe by construction (the
+// field is a pure function of world position, so crossing strips agree).
+
+export interface ZoneField {
+  /** Per-cell weight channel order (unique kinds of the track's table). */
+  readonly kinds: ZoneKind[];
+  readonly gw: number;
+  readonly gh: number;
+  /** World X/Z of the grid's lower corner. */
+  readonly x0: number;
+  readonly z0: number;
+  /** Cell edge length (m). */
+  readonly cell: number;
+  /** Accumulated stamp weights, laid out [gy * gw + gx] * kinds.length + k. */
+  readonly weights: Float32Array;
+}
+
+/** Rasterise the track's zone table over the spine's world bounds. */
+export function buildZoneField(
+  id: string, samples: readonly { x: number; z: number; t: number }[],
+  halfWidth: number,
+): ZoneField {
+  const zones = zonesForTrack(id);
+  const kinds: ZoneKind[] = [];
+  for (const z of zones) if (!kinds.includes(z.kind)) kinds.push(z.kind);
+  const cell = 16;
+  const R = halfWidth + 70;
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+  for (const s of samples) {
+    if (s.x < minX) minX = s.x;
+    if (s.x > maxX) maxX = s.x;
+    if (s.z < minZ) minZ = s.z;
+    if (s.z > maxZ) maxZ = s.z;
+  }
+  if (!Number.isFinite(minX)) { minX = 0; minZ = 0; maxX = 0; maxZ = 0; }
+  const x0 = minX - R - cell;
+  const z0 = minZ - R - cell;
+  const gw = Math.max(2, Math.ceil((maxX - x0) / cell) + 1);
+  const gh = Math.max(2, Math.ceil((maxZ - z0) / cell) + 1);
+  const K = Math.max(1, kinds.length);
+  const weights = new Float32Array(gw * gh * K);
+  const r2 = R * R;
+  for (const s of samples) {
+    const ki = Math.max(0, kinds.indexOf(zoneAt(id, s.t).kind));
+    const cx = (s.x - x0) / cell;
+    const cz = (s.z - z0) / cell;
+    const rc = R / cell;
+    const a = Math.max(0, Math.floor(cx - rc));
+    const b = Math.min(gw - 1, Math.ceil(cx + rc));
+    const c = Math.max(0, Math.floor(cz - rc));
+    const d = Math.min(gh - 1, Math.ceil(cz + rc));
+    for (let gy = c; gy <= d; gy++) {
+      const dz = (gy - cz) * cell;
+      const row = gy * gw;
+      for (let gx = a; gx <= b; gx++) {
+        const dx = (gx - cx) * cell;
+        const q = 1 - (dx * dx + dz * dz) / r2;
+        if (q <= 0) continue;
+        weights[(row + gx) * K + ki] += q * q;
+      }
+    }
+  }
+  return { kinds, gw, gh, x0, z0, cell, weights };
+}
+
+/** Bilinear sample → normalised kind weights into out[0..k−1]; returns k
+ *  (0 when outside the field's support or the accumulated weight is ~0).
+ *  Caller-owned out array → zero allocation. */
+export function sampleZoneField(
+  field: ZoneField, x: number, z: number, out: Float32Array,
+): number {
+  const K = field.kinds.length;
+  if (K === 0) return 0;
+  const fx = (x - field.x0) / field.cell;
+  const fz = (z - field.z0) / field.cell;
+  if (fx < 0 || fz < 0 || fx > field.gw - 1 || fz > field.gh - 1) return 0;
+  const gx = Math.min(field.gw - 2, Math.floor(fx));
+  const gz = Math.min(field.gh - 2, Math.floor(fz));
+  const tx = fx - gx;
+  const tz = fz - gz;
+  const w = field.weights;
+  const gwK = field.gw * K;
+  let total = 0;
+  for (let k = 0; k < K; k++) {
+    const i00 = gz * gwK + gx * K + k;
+    const v = (w[i00] * (1 - tx) + w[i00 + K] * tx) * (1 - tz)
+            + (w[i00 + gwK] * (1 - tx) + w[i00 + gwK + K] * tx) * tz;
+    out[k] = v;
+    total += v;
+  }
+  if (total < 1e-6) return 0;
+  for (let k = 0; k < K; k++) out[k] /= total;
+  return K;
 }

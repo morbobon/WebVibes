@@ -38,6 +38,14 @@ function tintGeometry(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeome
 let palmGeo: THREE.BufferGeometry | null = null;
 function getPalmGeometry(): THREE.BufferGeometry {
   if (palmGeo) return palmGeo;
+  // Phase 19: the CC0 date palm GLB (ermixox, blendswap 32410 — trunk curve +
+  // frond mesh, ~1000 tris, vertex colours baked by propAssets) when the file
+  // arrived; the procedural ~90-tri merge below stays as the fallback.
+  const real = getProp('palm');
+  if (real) {
+    palmGeo = real.geo; // loadOne already flags userData.shared
+    return palmGeo;
+  }
   const parts: THREE.BufferGeometry[] = [];
   const trunk = new THREE.CylinderGeometry(0.13, 0.26, 6.4, 5);
   trunk.translate(0, 3.2, 0); // base at y = 0

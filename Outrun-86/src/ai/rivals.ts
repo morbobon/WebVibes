@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackSpine } from '../world/track';
 import { mulberry32 } from '../world/terrain';
 
@@ -18,6 +19,18 @@ import { mulberry32 } from '../world/terrain';
 // bodies carry a per-instance colour, wheels bake yaw × spin into matrices.
 // All matrix math runs through module-level scratch objects: zero per-frame
 // allocations, same contract as the rest of the house.
+//
+// Realism pass (CARS batch): the boxes became a parametric side-profile
+// silhouette — extruded + bevelled hood slope / raked windshield / deck line,
+// merged fender flares + side skirts — in THREE body variants (sedan / coupe /
+// wagon) assigned per fleet slot so the field never reads as clones. The hero
+// material language follows at cheaper spec: clearcoat 0.8 metallic paint
+// (per-instance tint, capped near-white like heroModel's capNearWhite), dark
+// tinted glass canopy (opacity blend, no transmission), chrome bumpers +
+// grille, rubber tyres + metallic rims, emissive head/tail lamps under the
+// bloom house rule (white ≤0.85, coloured ≤1.1). Draws stay flat in car
+// count: 3 body + 3 glass (per variant) + wheels + rims + trim + head + tail
+// = 11 instanced draws (was 3), never per-rival.
 //
 // ROAD & CIRCUIT batch: on CLOSED circuits rivals never park at a finish
 // line — arc positions wrap modulo trackLength, the rubber-band gap and the
@@ -89,21 +102,151 @@ interface Rival {
   errors: { t: number; kind: string; mag: number }[]; // logged pace mistakes (DoD)
 }
 
-// ── shared geometry + material (module-level, teardown-safe) ────────────────
-let rivalBodyGeo: THREE.BufferGeometry | null = null;
-let rivalCabinGeo: THREE.BufferGeometry | null = null;
-let rivalWheelGeo: THREE.BufferGeometry | null = null;
-const rivalDarkMat = new THREE.MeshStandardMaterial({ color: 0x14181f, metalness: 0.2, roughness: 0.8 });
-rivalDarkMat.userData.shared = true;
-function geos() {
-  if (!rivalBodyGeo) {
-    rivalBodyGeo = new THREE.BoxGeometry(1.8, 0.46, 4.2);
-    rivalCabinGeo = new THREE.BoxGeometry(1.5, 0.4, 1.9);
-    rivalWheelGeo = new THREE.CylinderGeometry(0.33, 0.33, 0.26, 12).rotateZ(Math.PI / 2);
-    for (const g of [rivalBodyGeo, rivalCabinGeo, rivalWheelGeo]) g.userData.shared = true;
-  }
-  return { body: rivalBodyGeo!, cabin: rivalCabinGeo!, wheel: rivalWheelGeo! };
+// ── parametric car silhouette (realism pass, CARS batch) ────────────────────
+// Side profile in (length, height): front at −x, ground at y=0 — the instance
+// origin rides the ribbon, so the sill sits at clearance height in geo space.
+// THREE body variants assigned per fleet slot (i % VARIANTS.length) so the
+// field never reads as clones; every variant spans the same overall length so
+// the shared trim/lamp geometries fit all of them.
+const BEVEL = 0.03;
+
+interface CarVariant {
+  width: number;
+  pts: readonly (readonly [number, number])[];
+  ws: readonly [number, number, number, number];   // windshield band segment
+  rg: readonly [number, number, number, number];   // backlight band segment
+  sideZ: readonly [number, number];                // side-window z span
+  beltY: number;
+  roofY: number;
 }
+
+const VARIANTS: readonly CarVariant[] = [
+  // sedan — upright greenhouse, trunk deck.
+  {
+    width: 1.76, beltY: 0.78, roofY: 1.26,
+    pts: [[-2.20, 0.30], [-2.14, 0.58], [-1.90, 0.66], [-1.00, 0.78], [-0.32, 1.26],
+          [0.62, 1.26], [1.45, 0.96], [2.20, 0.90], [2.20, 0.30]],
+    ws: [-1.00, 0.78, -0.32, 1.26], rg: [0.62, 1.26, 1.40, 0.98], sideZ: [-0.88, 0.60],
+  },
+  // coupe — low roof, fastback tail.
+  {
+    width: 1.76, beltY: 0.74, roofY: 1.16,
+    pts: [[-2.20, 0.30], [-2.15, 0.52], [-1.80, 0.60], [-0.85, 0.74], [-0.08, 1.16],
+          [0.80, 1.14], [2.20, 0.74], [2.20, 0.30]],
+    ws: [-0.85, 0.74, -0.08, 1.16], rg: [0.80, 1.14, 2.10, 0.80], sideZ: [-0.73, 0.78],
+  },
+  // wagon — long roof, vertical tailgate.
+  {
+    width: 1.78, beltY: 0.78, roofY: 1.24,
+    pts: [[-2.20, 0.30], [-2.14, 0.56], [-1.90, 0.66], [-1.00, 0.78], [-0.32, 1.24],
+          [1.60, 1.24], [2.20, 1.18], [2.20, 0.30]],
+    ws: [-1.00, 0.78, -0.32, 1.24], rg: [1.60, 1.24, 2.18, 1.00], sideZ: [-0.88, 1.58],
+  },
+];
+
+/** Extruded + bevelled side profile: shape-x → car Z (front −Z), extrude
+ *  depth → car X; the bevel rounds the side-panel edges. */
+function silhouette(pts: readonly (readonly [number, number])[], width: number): THREE.BufferGeometry {
+  const shape = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
+  const depth = width - 2 * BEVEL;
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth, bevelEnabled: true, bevelThickness: BEVEL, bevelSize: BEVEL, bevelSegments: 2, steps: 1,
+  });
+  geo.rotateY(-Math.PI / 2);
+  geo.translate(width / 2 - BEVEL, 0, 0);
+  return geo;
+}
+
+/** Thin slab laid along a profile segment, pushed `off` along its outward
+ *  normal (rotateX tilts the slab's Z onto the segment slope). The segment is
+ *  inset at both ends so the slab stops short of the profile corners — no
+ *  fin over the roof / cowl edges, and the painted corner band reads as a
+ *  pillar. */
+function slab(w: number, t: number, seg: readonly [number, number, number, number], off: number): THREE.BufferGeometry {
+  const [x0, y0, x1, y1] = seg;
+  const dz = x1 - x0, dy = y1 - y0;
+  const L = Math.hypot(dy, dz);
+  const INSET = 0.06;
+  const th = Math.atan2(-dy, dz);
+  const g = new THREE.BoxGeometry(w, t, L - 2 * INSET).toNonIndexed();
+  g.rotateX(th);
+  g.translate(0, (y0 + y1) / 2 + Math.cos(th) * off, (x0 + x1) / 2 + Math.sin(th) * off);
+  return g;
+}
+
+/** Body paint geo per variant: silhouette + flared arches + side skirts. */
+function bodyGeoFor(v: CarVariant): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [silhouette(v.pts, v.width)];
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      parts.push(new THREE.BoxGeometry(0.16, 0.46, 1.02).toNonIndexed()
+        .translate(sx * (v.width / 2 - 0.02), 0.49, sz * 1.3));
+    }
+    parts.push(new THREE.BoxGeometry(0.10, 0.16, 1.5).toNonIndexed()
+      .translate(sx * (v.width / 2 - 0.03), 0.22, 0));
+  }
+  return mergeGeometries(parts, false)!;
+}
+
+/** Dark tinted canopy per variant: windshield + backlight + side quads. */
+function glassGeoFor(v: CarVariant): THREE.BufferGeometry {
+  const sideLen = v.sideZ[1] - v.sideZ[0];
+  const sideH = v.roofY - v.beltY - 0.12;
+  return mergeGeometries([
+    slab(v.width - 0.26, 0.05, v.ws, 0.02),
+    slab(v.width - 0.26, 0.05, v.rg, 0.02),
+    new THREE.BoxGeometry(0.06, sideH, sideLen).toNonIndexed()
+      .translate(-(v.width / 2 - 0.02), (v.beltY + v.roofY) / 2 - 0.02, (v.sideZ[0] + v.sideZ[1]) / 2),
+    new THREE.BoxGeometry(0.06, sideH, sideLen).toNonIndexed()
+      .translate(v.width / 2 - 0.02, (v.beltY + v.roofY) / 2 - 0.02, (v.sideZ[0] + v.sideZ[1]) / 2),
+  ], false)!;
+}
+
+// Variant body/glass geos built once per module (lazy, like the old geos()).
+let variantGeos: { body: THREE.BufferGeometry; glass: THREE.BufferGeometry }[] | null = null;
+function geos() {
+  if (!variantGeos) {
+    variantGeos = VARIANTS.map((v) => ({ body: bodyGeoFor(v), glass: glassGeoFor(v) }));
+    for (const g of variantGeos) { g.body.userData.shared = true; g.glass.userData.shared = true; }
+  }
+  return variantGeos;
+}
+
+// Shared wheels / trim / lamps: one geometry set for every variant (all
+// variants span the same length), so these stay single InstancedMeshes.
+const rivalWheelGeo = new THREE.CylinderGeometry(0.33, 0.33, 0.26, 12).rotateZ(Math.PI / 2);
+const rivalRimGeo = new THREE.CylinderGeometry(0.19, 0.19, 0.30, 10).rotateZ(Math.PI / 2);
+const rivalTrimGeo = (() => {
+  const bar = (w: number, h: number, d: number, x: number, y: number, z: number): THREE.BufferGeometry =>
+    new THREE.BoxGeometry(w, h, d).toNonIndexed().translate(x, y, z);
+  return mergeGeometries([
+    bar(1.70, 0.22, 0.12, 0, 0.40, -2.24), bar(1.70, 0.22, 0.12, 0, 0.40, 2.24),
+    bar(1.30, 0.14, 0.10, 0, 0.46, -2.18),
+  ], false)!;
+})();
+const rivalHeadGeo = (() => {
+  const lamp = (sx: number): THREE.BufferGeometry =>
+    new THREE.BoxGeometry(0.40, 0.10, 0.10).toNonIndexed().translate(sx * 0.60, 0.48, -2.16);
+  return mergeGeometries([lamp(-1), lamp(1)], false)!;
+})();
+const rivalTailGeo = (() => {
+  const lamp = (sx: number): THREE.BufferGeometry =>
+    new THREE.BoxGeometry(0.40, 0.10, 0.10).toNonIndexed().translate(sx * 0.60, 0.62, 2.20);
+  return mergeGeometries([lamp(-1), lamp(1)], false)!;
+})();
+const rivalRubberMat = new THREE.MeshStandardMaterial({ color: 0x0e0f12, metalness: 0, roughness: 0.95 });
+const rivalRimMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, metalness: 0.95, roughness: 0.22, envMapIntensity: 1.1 });
+const rivalChromeMat = new THREE.MeshStandardMaterial({ color: 0x84898f, metalness: 1.0, roughness: 0.16, envMapIntensity: 1.2 });
+const rivalGlassMat = new THREE.MeshPhysicalMaterial({
+  color: 0x0c1220, metalness: 0, roughness: 0.1,
+  transparent: true, opacity: 0.72, envMapIntensity: 1.1,
+});
+// Bloom house rule (threshold pinned 1.0): white lamps ≤0.85 (bright surface,
+// no halo), coloured ≤1.1 (faint excess — the night taillight glow).
+const rivalHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xcfe6ff, emissiveIntensity: 0.85 });
+const rivalTailMat = new THREE.MeshStandardMaterial({ color: 0x33060a, metalness: 0.2, roughness: 0.3, emissive: 0xff2233, emissiveIntensity: 1.05 });
+for (const g of [rivalWheelGeo, rivalRimGeo, rivalTrimGeo, rivalHeadGeo, rivalTailGeo]) g.userData.shared = true;
+for (const m of [rivalRubberMat, rivalRimMat, rivalChromeMat, rivalGlassMat, rivalHeadMat, rivalTailMat]) m.userData.shared = true;
 
 // Per-frame scratch: matrices/quaternures/vectors reused by place(). Never
 // allocate in the render path (house rule).
@@ -118,7 +261,6 @@ const _xAxis = new THREE.Vector3(1, 0, 0);
 const _col = new THREE.Color();
 const WHEEL_OFFSETS: readonly (readonly [number, number])[] =
   [[-0.82, -1.3], [0.82, -1.3], [-0.82, 1.3], [0.82, 1.3]];
-const CABIN_OFFSET = new THREE.Vector3(0, 0.92, 0.2);
 
 export class RivalFleet {
   readonly rivals: Rival[] = [];
@@ -130,10 +272,18 @@ export class RivalFleet {
   private clock = 0;
   /** First racing frame seen → seed the launch reactions (phase 4). */
   private started = false;
-  private readonly bodyMat: THREE.MeshStandardMaterial;
-  private readonly bodyInst: THREE.InstancedMesh;
-  private readonly cabinInst: THREE.InstancedMesh;
+  private readonly paintMat: THREE.MeshPhysicalMaterial;
+  /** One body + glass InstancedMesh per body variant (slot i → i % 3). */
+  private readonly bodyInsts: THREE.InstancedMesh[] = [];
+  private readonly glassInsts: THREE.InstancedMesh[] = [];
   private readonly wheelInst: THREE.InstancedMesh;
+  private readonly rimInst: THREE.InstancedMesh;
+  private readonly trimInst: THREE.InstancedMesh;
+  private readonly headInst: THREE.InstancedMesh;
+  private readonly tailInst: THREE.InstancedMesh;
+  /** Per-car variant + slot index into that variant's instanced meshes. */
+  private readonly variantOf: Uint8Array;
+  private readonly slotOf: Int32Array;
 
   constructor(
     scene: THREE.Scene, spine: TrackSpine, count: number,
@@ -144,20 +294,56 @@ export class RivalFleet {
     this.difficulty = difficulty;
     const g = geos();
 
-    // White base + per-instance colour: one material for every body.
-    this.bodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.5, roughness: 0.35 });
-    this.bodyMat.userData.shared = false; // fleet-owned; dispose() owns it
-    this.bodyInst = new THREE.InstancedMesh(g.body, this.bodyMat, count);
-    this.cabinInst = new THREE.InstancedMesh(g.cabin, rivalDarkMat, count);
-    this.wheelInst = new THREE.InstancedMesh(g.wheel, rivalDarkMat, count * 4);
-    for (const inst of [this.bodyInst, this.cabinInst, this.wheelInst]) {
+    // Slot → variant mapping (deterministic: the field never re-shuffles).
+    this.variantOf = new Uint8Array(count);
+    this.slotOf = new Int32Array(count);
+    const perVariant = new Array<number>(VARIANTS.length).fill(0);
+    for (let i = 0; i < count; i++) {
+      this.variantOf[i] = i % VARIANTS.length;
+      this.slotOf[i] = perVariant[this.variantOf[i]]++;
+    }
+
+    // White base + per-instance colour: one paint material per fleet, the
+    // hero's clearcoat language at cheaper spec. Tints capped near-white
+    // (heroModel capNearWhite) so sunlit albedo stays under the bloom rule.
+    this.paintMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff, metalness: 0.6, roughness: 0.3,
+      clearcoat: 0.8, clearcoatRoughness: 0.1, envMapIntensity: 1.0,
+    });
+    this.paintMat.userData.shared = false; // fleet-owned; dispose() owns it
+    VARIANTS.forEach((_, vi) => {
+      const body = new THREE.InstancedMesh(g[vi].body, this.paintMat, perVariant[vi]);
+      const glass = new THREE.InstancedMesh(g[vi].glass, rivalGlassMat, perVariant[vi]);
+      for (const inst of [body, glass]) {
+        inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        inst.frustumCulled = false; // instances move every frame; bounds go stale
+      }
+      body.castShadow = true;
+      this.bodyInsts.push(body);
+      this.glassInsts.push(glass);
+    });
+    this.wheelInst = new THREE.InstancedMesh(rivalWheelGeo, rivalRubberMat, count * 4);
+    this.rimInst = new THREE.InstancedMesh(rivalRimGeo, rivalRimMat, count * 4);
+    this.trimInst = new THREE.InstancedMesh(rivalTrimGeo, rivalChromeMat, count);
+    this.headInst = new THREE.InstancedMesh(rivalHeadGeo, rivalHeadMat, count);
+    this.tailInst = new THREE.InstancedMesh(rivalTailGeo, rivalTailMat, count);
+    for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst]) {
       inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       inst.frustumCulled = false; // instances move every frame; bounds go stale
     }
-    this.bodyInst.castShadow = true;
-    for (let i = 0; i < count; i++) this.bodyInst.setColorAt(i, _col.setHex(RIVAL_COLORS[i % RIVAL_COLORS.length]));
-    if (this.bodyInst.instanceColor) this.bodyInst.instanceColor.needsUpdate = true;
-    scene.add(this.bodyInst, this.cabinInst, this.wheelInst);
+    for (let i = 0; i < count; i++) {
+      _col.setHex(RIVAL_COLORS[i % RIVAL_COLORS.length]);
+      const lum = 0.2126 * _col.r + 0.7152 * _col.g + 0.0722 * _col.b;
+      if (lum > 0.55) _col.multiplyScalar(0.55 / lum);
+      this.bodyInsts[this.variantOf[i]].setColorAt(this.slotOf[i], _col);
+    }
+    for (const inst of this.bodyInsts) {
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    }
+    scene.add(
+      ...this.bodyInsts, ...this.glassInsts,
+      this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst,
+    );
 
     for (let i = 0; i < count; i++) {
       const personality = personalities?.[i % personalities.length] ?? 'steady';
@@ -378,7 +564,8 @@ export class RivalFleet {
 
   /**
    * Snap rival #idx onto the banked ribbon at its arc + lateral, writing the
-   * three instance matrices (body, cabin, 4 wheels with yaw × spin).
+   * variant body + glass matrices, the 4 wheel matrices (yaw × spin, shared
+   * with the rims) and the canonical trim / lamp matrices.
    */
   private place(r: Rival, idx: number): void {
     const s = this.spine.samples[this.arcToIndex(r.s)];
@@ -389,12 +576,12 @@ export class RivalFleet {
 
     _p.set(x, y, z);
     _m.compose(_p, _qBase, _one);
-    this.bodyInst.setMatrixAt(idx, _m);
-
-    _off.copy(CABIN_OFFSET).applyQuaternion(_qBase);
-    _p.set(x + _off.x, y + _off.y, z + _off.z);
-    _m.compose(_p, _qBase, _one);
-    this.cabinInst.setMatrixAt(idx, _m);
+    const v = this.variantOf[idx], slot = this.slotOf[idx];
+    this.bodyInsts[v].setMatrixAt(slot, _m);
+    this.glassInsts[v].setMatrixAt(slot, _m);
+    this.trimInst.setMatrixAt(idx, _m);
+    this.headInst.setMatrixAt(idx, _m);
+    this.tailInst.setMatrixAt(idx, _m);
 
     _qSpin.setFromAxisAngle(_xAxis, r.wheelSpin);
     _qSpin.premultiply(_qBase); // yaw, then spin about the (yawed) axle
@@ -404,22 +591,27 @@ export class RivalFleet {
       _p.set(x + _off.x, y + _off.y, z + _off.z);
       _m.compose(_p, _qSpin, _one);
       this.wheelInst.setMatrixAt(idx * 4 + w, _m);
+      this.rimInst.setMatrixAt(idx * 4 + w, _m);
     }
   }
 
   /** Upload this frame's instance matrices once, after all writes. */
   private flush(): void {
-    this.bodyInst.instanceMatrix.needsUpdate = true;
-    this.cabinInst.instanceMatrix.needsUpdate = true;
+    for (const inst of this.bodyInsts) inst.instanceMatrix.needsUpdate = true;
+    for (const inst of this.glassInsts) inst.instanceMatrix.needsUpdate = true;
     this.wheelInst.instanceMatrix.needsUpdate = true;
+    this.rimInst.instanceMatrix.needsUpdate = true;
+    this.trimInst.instanceMatrix.needsUpdate = true;
+    this.headInst.instanceMatrix.needsUpdate = true;
+    this.tailInst.instanceMatrix.needsUpdate = true;
   }
 
   dispose(): void {
-    this.scene.remove(this.bodyInst, this.cabinInst, this.wheelInst);
-    this.bodyInst.dispose();
-    this.cabinInst.dispose();
-    this.wheelInst.dispose();
-    this.bodyMat.dispose(); // fleet-owned; geometry + dark material are shared
+    const all = [...this.bodyInsts, ...this.glassInsts,
+      this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst];
+    this.scene.remove(...all);
+    for (const inst of all) inst.dispose();
+    this.paintMat.dispose(); // fleet-owned; geo + shared materials are module-level
     this.rivals.length = 0;
   }
 }

@@ -10,19 +10,24 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 // normalises scale/ground contact. Files that never arrived simply fall back
 // to the procedural geometry in the per-track props modules.
 
-export type PropKind = 'pine' | 'snowpine' | 'rock' | 'shrub' | 'cactus' | 'grass';
+export type PropKind =
+  'pine' | 'snowpine' | 'rock' | 'shrub' | 'cactus' | 'grass' | 'palm';
 
 /** Target height (m) per kind after normalisation. */
 const TARGET_HEIGHT: Record<PropKind, number> = {
   pine: 5.5, snowpine: 5, rock: 1.4, shrub: 0.9, cactus: 1.8, grass: 0.7,
+  palm: 7,
 };
 
 // Partial on purpose: a kind with no file stays procedural AND never 404s
 // (house rule: console clean). 'grass' is intentionally absent — the dune
 // cones are already one cheap instanced draw.
+// Phase 19: palm.glb — CC0 date palm (ermixox, blendswap 32410), trunk curve
+// + frond mesh decimated to ~1000 tris, materials renamed PalmTrunk/PalmGreen
+// so tintFor() below colours the parts (the pack ships flat white).
 const FILES: Partial<Record<PropKind, string>> = {
   pine: 'pine.glb', snowpine: 'snow-pine.glb', rock: 'rock.glb',
-  shrub: 'shrub.glb', cactus: 'cactus.glb',
+  shrub: 'shrub.glb', cactus: 'cactus.glb', palm: 'palm.glb',
 };
 
 const cache = new Map<PropKind, { geo: THREE.BufferGeometry; mat: THREE.Material }>();
@@ -79,6 +84,7 @@ function tintFor(mat: THREE.MeshStandardMaterial | undefined): THREE.Color {
   if (/rock/.test(name)) return new THREE.Color(0x7b746c);
   if (/bush/.test(name)) return new THREE.Color(0x6d7c4a);
   if (/cactus/.test(name)) return new THREE.Color(0x123018);
+  if (/trunk/.test(name)) return new THREE.Color(0x6b543c); // palm trunks
   return mat && mat.color ? mat.color.clone() : new THREE.Color(0x888888);
 }
 

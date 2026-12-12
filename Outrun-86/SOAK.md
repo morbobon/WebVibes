@@ -857,6 +857,74 @@ atmosphere & FX / cars / chiptune) + integrator wiring in main.ts.
   large blob (sun + flare + env glow stacking); FPS 13–46 on this software-GL
   box (target-hardware measurement pending, BACKLOG #5).
 
+## Phase 19 — model quality pass: ×10 trees, ×10 buildings, leafy
+landscapes, realistic traffic (2026-12-12)
+
+Operator directive: improve model quality/realism — especially trees — add
+60× more trees, 10× more city buildings, more landscape variation, better
+textures (procedural methods sanctioned as the fallback); mid-flight adds:
+much bigger trees with variation, shadows + leaves on trees/vegetation, and
+significantly more realistic rival/civvy/police cars. Four parallel batches
+(trees / city / landscape / cars) + integration (palm GLB, wiring, docs).
+
+- **Trees (vegetation.ts + NEW treeModels.ts):** procedural rebuild —
+  conifers get five jagged skirt tiers (fbm rim lobes + zig-zag hem + apex
+  lean) plus 15 displaced leaf-cluster tufts replicated at the rim noise
+  (216 tris); broadleaf gets three strongly-displaced icosahedron lobes +
+  24 opaque leaf cards (328 tris); bushes gain a spike octave. Geometry
+  resized ×1.2–1.45 with super-proportional trunks: forest conifers mean
+  ≈12.8 m (7.5–18.8), broadleaf ≈10.6 m. Per-instance ±36% scale spread,
+  lean ±2.6°, widened tint jitter. castShadow on both LODs + bush + rock.
+  Density: TREE_DENSITY_MULT 3.75 with three LOD bands (NEAR ≤42 m full
+  detail + decals, MID ≤68 m simplified, FAR = 12-tri opaque silhouette at
+  6× mid per-cell rate out to the terrain edge). Achieved ×10.0 forest
+  belts / ×9.45 overall — 19,919 → 188,150 trees. 60× proven infeasible:
+  60× forest = 510k trees; far tier alone would need ~391k tris/chunk at
+  12-tri silhouettes (942k even at 6 tris) vs the 900k/chunk line. Worst
+  chunk 890k tris; ≤9 draws/chunk; deterministic (audit ×2 byte-identical).
+- **City (cityProps.ts):** 16 → 160 lots/chunk (~1,460/track; live audit
+  2,996 active instances / 12 draws). Footprint classes + setback tiers +
+  street-wall podiums + parapets + water towers + antennas; heights
+  15–130 m with lateral skyline bias; four facade canvas variants (slab
+  lines, mullions, concrete grain, grime smear, weathering mottle via
+  textures.ts fbm) assigned by height band; per-variant lit probability.
+  Facade emissive re-clamped 1.6 → 1.5 (peak texel 0.72/0.80 under the
+  pinned-1.0 bloom rule). Corridor clearance + spacing rejection kept.
+- **Landscape (terrain.ts + zones.ts):** four new zone kinds (scree, dunes,
+  tundra, mesa) on a seam-safe world-space zone field; six landform
+  features (ridged ridge-lines/escarpments ×19 m, directional dune ripples,
+  incised wash channels −6.5 m, contour terraces, drift bowls, rock
+  outcrops) gated per blended weight and scale with terrainAmp; four
+  ground-texture family kits (organic/rock/snow/arid: 256² albedo-
+  multiplier + roughness + matching normal) blended per-vertex through
+  onBeforeCompile — one terrain draw per chunk unchanged. UV tile bug fix
+  (per-chunk span → world-stable 8 m tiles). Seam crossfade measured
+  (nordic 0.86→0.14 wrap: t=0.99 vs t=0.01 tint identical).
+- **Cars (cruiserMesh.ts + rivals.ts + traffic.ts mesh sections):**
+  cardboard boxes → bevelled extruded side-profile silhouettes (hood slope,
+  raked windshield, deck) + fender flares/skirts; three body variants per
+  fleet (rivals sedan/coupe/wagon, civvies sedan/wagon/pickup); hero
+  material language at instanced cost (clearcoat 0.8 metallic paint with
+  capped per-instance tints, tinted glass canopy, chrome trim, rubber +
+  rims, lamps under the bloom rule); police sedan upgraded (push bar,
+  grille, merged tyres 4→1). Also fixes the latent half-buried rival/civvy
+  body the phase-18 evidence shots showed. Typical mix 44 → 57 draws.
+- **Palm (integration, mine):** CC0 date palm (ermixox, blendswap 32410)
+  converted through the bpy-module pipeline (pip bpy + PYTHONSAFEPATH —
+  the .assets inspect.py shadows stdlib inspect and double-inits glog);
+  trunk+fronds one GLB, 1,004 tris, materials renamed for the name-based
+  tint; propAssets 'palm' kind + bayProps fallback wiring; manifest entry.
+  Verified in scene: HTTP 200 + 22× 1,004-tri instanced mesh on the bay.
+- **Verification:** tsc --noEmit strict clean; city all-pass draw audit
+  **864 ≤ 2,000** (phase 18: 688); six-track soak **0/0** (car + respawn
+  finite, 0 new console errors) on the new terrain; 0 console errors on
+  all six tracks; forest/horizon density, leaf detail, tree shadows and
+  the new car silhouettes confirmed on camera. Evidence:
+  evidence/phase19/before|interim|trees|after.
+- **Polish items (unchanged from 18):** bright-mood ridge silhouette band;
+  sunset title sun blob. FPS on this software-GL box 26–37 (target-hardware
+  measurement pending, BACKLOG #5).
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)
