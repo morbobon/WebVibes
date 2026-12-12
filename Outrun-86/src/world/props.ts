@@ -4,6 +4,7 @@ import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, slopeAt, mulberry32 } from './terrain';
 import { getProp } from './propAssets';
+import { getContactGeometry, makeContactMaterial } from './lightPool';
 
 // Week-3 v1: near instanced props only (pines + rocks), seeded rejection
 // sampling outside the road corridor with a slope limit (TDD §4.2). The far
@@ -37,6 +38,7 @@ const pineMat = new THREE.MeshStandardMaterial({ color: 0x1d3323, roughness: 1 }
 const rockMat = new THREE.MeshStandardMaterial({ color: 0x4a4d52, roughness: 1 });
 pineMat.userData.shared = true;
 rockMat.userData.shared = true;
+const contactMat = makeContactMaterial(0.4); // module-level: never per chunk
 
 /**
  * Scatter chunk props in (along, lateral) spline space: rejection sampling
@@ -60,9 +62,14 @@ export function buildPropsChunk(
 
   const pines: THREE.Matrix4[] = [];
   const rocks: THREE.Matrix4[] = [];
+  // Phase 12 grounding: every scatter lands with a soft contact decal so the
+  // prop sits in the ground instead of hovering over it (the sun only shadows
+  // props inside the ±26 m key frustum; the decal grounds all of them).
+  const contacts: THREE.Matrix4[] = [];
   const scatter = (
     out: THREE.Matrix4[], count: number,
     minLat: number, maxLat: number, minScale: number, maxScale: number,
+    contactR: number,
   ): void => {
     for (let k = 0; k < count; k++) {
       for (let attempt = 0; attempt < 6; attempt++) {
@@ -73,17 +80,21 @@ export function buildPropsChunk(
         const z = sm.z + sm.sz * lat;
         if (slopeAt(x, z, def, lat, sm.bank) > 0.42) continue; // no trees on cliffs
         const scale = THREE.MathUtils.lerp(minScale, maxScale, rnd());
-        pos.set(x, heightAt(x, z, def, lat, sm.bank) - 0.15, z);
+        const hy = heightAt(x, z, def, lat, sm.bank);
+        pos.set(x, hy - 0.15, z);
         q.setFromAxisAngle(up, rnd() * Math.PI * 2);
         scl.set(scale, scale * THREE.MathUtils.lerp(0.85, 1.25, rnd()), scale);
         out.push(m.clone().compose(pos, q, scl));
+        pos.set(x, hy + 0.02, z);
+        scl.set(contactR * scale, 1, contactR * scale);
+        contacts.push(m.clone().compose(pos, q, scl));
         break;
       }
     }
   };
 
-  scatter(pines, def.pinesPerChunk, def.corridorHalf + 4, def.terrainHalfWidth - 6, 0.7, 1.5);
-  scatter(rocks, def.rocksPerChunk, def.corridorHalf + 2, def.terrainHalfWidth - 4, 0.5, 2.2);
+  scatter(pines, def.pinesPerChunk, def.corridorHalf + 4, def.terrainHalfWidth - 6, 0.7, 1.5, 1.6);
+  scatter(rocks, def.rocksPerChunk, def.corridorHalf + 2, def.terrainHalfWidth - 4, 0.5, 2.2, 1.3);
 
   const instanced = (geo: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[]): void => {
     if (mats.length === 0) return;
@@ -97,6 +108,13 @@ export function buildPropsChunk(
   instanced(pine?.geo ?? getPineGeometry(), pine?.mat ?? pineMat, pines);
   const rock = getProp('rock');
   instanced(rock?.geo ?? getRockGeometry(), rock?.mat ?? rockMat, rocks);
+
+  if (contacts.length > 0) {
+    const cm = new THREE.InstancedMesh(getContactGeometry(), contactMat, contacts.length);
+    contacts.forEach((mm, i) => cm.setMatrixAt(i, mm));
+    cm.instanceMatrix.needsUpdate = true;
+    group.add(cm);
+  }
 
   return { group };
 }

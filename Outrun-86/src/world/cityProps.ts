@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
-import { makePoolMaterial } from './lightPool';
+import { getContactGeometry, makeContactMaterial, makePoolMaterial } from './lightPool';
 
 // Night-city roadside dressing for the "City Lights" track (TDD §4.2):
 // skyscrapers with emissive window grids, street lamps along both road edges,
@@ -160,7 +160,13 @@ function getStreakGeometry(): THREE.BufferGeometry {
   return streakGeo;
 }
 const streetPoolMat = makePoolMaterial(0xffc078, 0.55);
-const streetStreakMat = makePoolMaterial(0xffb46b, 0.3);
+// Phase 12: streaks carry per-instance colour (instanceColor) — lamp warm,
+// neon hue, window dim — so ONE instanced draw covers every wet-road
+// reflection source instead of one draw per source.
+const streetStreakMat = makePoolMaterial(0xffffff, 1);
+const lampStreakCol = new THREE.Color(0xffb46b).multiplyScalar(0.3);
+const windowStreakCol = new THREE.Color(0.32, 0.26, 0.17);
+const contactMat = makeContactMaterial(0.42);
 
 // ── shared neon-sign assets ──────────────────────────────────────────────────
 // Four neon colours, instanced per material (one InstancedMesh per material
@@ -194,6 +200,7 @@ function getSignGeometry(): THREE.BufferGeometry {
 interface Building {
   x: number; z: number; y: number;   // world base position
   sx: number; sz: number;            // spline side vector at the building
+  tx: number; tz: number;            // spline tangent (for streak yaw)
   lat: number; side: number;         // signed lateral + road side
   w: number; d: number; h: number;
 }
@@ -231,6 +238,10 @@ export function buildCityPropsChunk(
   const trim: THREE.Matrix4[] = [];
   const antennas: THREE.Matrix4[] = [];
   const stores: THREE.Matrix4[] = [];
+  // Phase 12: contact decals under footprints + per-instance-coloured wet-road
+  // reflection streaks (lamps / neon / window bands all share one draw).
+  const contacts: THREE.Matrix4[] = [];
+  const streaks: { mm: THREE.Matrix4; col: THREE.Color }[] = [];
   for (let k = 0; k < BUILDINGS; k++) {
     const side = k % 2 === 0 ? 1 : -1;
     const w = THREE.MathUtils.lerp(8, 16, rnd());
@@ -251,7 +262,7 @@ export function buildCityPropsChunk(
     q.setFromAxisAngle(up, yaw);
     scl.set(w, h, d);
     byMat[k % facades.length].push(m.clone().compose(pos, q, scl));
-    buildings.push({ x, z, y, sx: sm.sx, sz: sm.sz, lat, side, w, d, h });
+    buildings.push({ x, z, y, sx: sm.sx, sz: sm.sz, tx: sm.tx, tz: sm.tz, lat, side, w, d, h });
 
     // Facade detail (phase 10): parapet rim, roof clutter, rooftop antenna,
     // road-facing storefront glow band, and an occasional wide podium base —
@@ -288,6 +299,22 @@ export function buildCityPropsChunk(
       scl.set(w + 4, THREE.MathUtils.lerp(5, 9, rnd()), d + 4);
       byMat[k % facades.length].push(m.clone().compose(pos, q, scl));
     }
+
+    // Phase 12 grounding + wet-road reflection: contact decal under the
+    // footprint, and a dim warm streak on the road edge below the lit facade.
+    pos.set(x, y + 0.03, z);
+    scl.set(w / 2 + 1.2, 1, d / 2 + 1.2);
+    contacts.push(m.clone().compose(pos, q, scl));
+    const wLat = side * (def.roadWidth / 2 - 1.0);
+    const wx = x - sm.sx * lat + sm.sx * wLat;
+    const wz = z - sm.sz * lat + sm.sz * wLat;
+    pos.set(wx, heightAt(wx, wz, def, wLat, sm.bank) + 0.02, wz);
+    scl.set(1, 1, 2.2);
+    streaks.push({
+      mm: m.clone().compose(pos, q.setFromAxisAngle(up, Math.atan2(sm.tx, sm.tz)), scl),
+      col: windowStreakCol,
+    });
+    q.setFromAxisAngle(up, yaw);
   }
 
   const instanced = (
@@ -312,7 +339,6 @@ export function buildCityPropsChunk(
   const poles: THREE.Matrix4[] = [];
   const heads: THREE.Matrix4[] = [];
   const pools: THREE.Matrix4[] = [];
-  const streaks: THREE.Matrix4[] = [];
   for (let i = i0; i <= i1; i += lampStep) {
     const sm = spine.samples[i];
     for (const side of [1, -1]) {
@@ -335,13 +361,13 @@ export function buildCityPropsChunk(
       const sy = heightAt(sx2, sz2, def, slat, sm.bank);
       pos.set(sx2, sy + 0.02, sz2);
       scl.set(1, 1, 1);
-      streaks.push(m.clone().compose(pos, q, scl));
+      streaks.push({ mm: m.clone().compose(pos, q, scl), col: lampStreakCol });
     }
   }
   instanced(getPoleGeometry(), poleMat, poles, false);
   instanced(getHeadGeometry(), lampMat, heads, false);
   instanced(getStreetPoolGeometry(), streetPoolMat, pools, false);
-  instanced(getStreakGeometry(), streetStreakMat, streaks, false);
+  if (contacts.length > 0) instanced(getContactGeometry(), contactMat, contacts, false);
 
   // ── neon signs: a handful, on road-facing building sides ──────────────────
   // Phase 8: was one Mesh per sign — up to 6 per chunk × 7 active chunks ≈ 42
@@ -359,10 +385,33 @@ export function buildCityPropsChunk(
     pos.set(b.x - b.side * b.sx * off, b.y + sy, b.z - b.side * b.sz * off);
     q.setFromAxisAngle(up, Math.atan2(b.sx, b.sz) + (rnd() - 0.5) * 0.15);
     scl.set(sw, sh, 0.25);
-    byNeon[Math.floor(rnd() * neons.length)].push(m.clone().compose(pos, q, scl));
+    const bucket = Math.floor(rnd() * neons.length);
+    byNeon[bucket].push(m.clone().compose(pos, q, scl));
+    // Phase 12: the sign's wet-road reflection streak, in the sign's hue.
+    const nLat = b.side * (def.roadWidth / 2 - 1.0);
+    const nx = b.x - b.sx * b.lat + b.sx * nLat;
+    const nz = b.z - b.sz * b.lat + b.sz * nLat;
+    pos.set(nx, heightAt(nx, nz, def, nLat, 0) + 0.03, nz);
+    scl.set(1.2, 1, 1.6);
+    streaks.push({
+      mm: m.clone().compose(pos, q.setFromAxisAngle(up, Math.atan2(b.tx, b.tz)), scl),
+      col: new THREE.Color(NEON_COLORS[bucket]).multiplyScalar(0.45),
+    });
     signs++;
   }
   neons.forEach((mat, i) => instanced(getSignGeometry(), mat, byNeon[i], false));
+
+  // Wet-road reflection streaks — ONE instanced draw, per-instance colour
+  // (instanceColor): lamp warm under the lamps, the sign's hue under neon,
+  // dim warm under the window bands. Must run AFTER the neon loop: that loop
+  // pushes the last streaks, so instancing earlier would silently drop them.
+  if (streaks.length > 0) {
+    const si = new THREE.InstancedMesh(getStreakGeometry(), streetStreakMat, streaks.length);
+    streaks.forEach((s, i) => { si.setMatrixAt(i, s.mm); si.setColorAt(i, s.col); });
+    si.instanceMatrix.needsUpdate = true;
+    if (si.instanceColor) si.instanceColor.needsUpdate = true;
+    group.add(si);
+  }
 
   return { group };
 }

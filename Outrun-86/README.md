@@ -1,6 +1,6 @@
 # OUTRUN // 86
 
-![OUTRUN // 86 — City Lights in the rain: rain-slick asphalt carrying street-lamp light pools and reflection streaks, neon window towers, delineator posts along the kerbs](screenshot.jpeg)
+![OUTRUN // 86 — City Lights in the rain at speed: rain-slick asphalt carrying source-coloured reflection streaks and street-lamp light pools, grounded building bases, neon window towers, delineator posts along the kerbs](screenshot.jpeg)
 
 **Status: Week 14 of 14 — roadmap complete. Touch controls + PWA install,
 MP auto-reconnect, final soak and the evidenced launch checklist (see
@@ -98,6 +98,15 @@ same treatment); terrain vertex colours picked up ~60 m macro blotches so
 the ground stops reading clay-flat; and the shadow frustum tightened to ±26
 m around the car-following key for ~1.5 × contact-shadow texel density.
 City 134 / mountains 73 draws, soak and smoke green, threshold still pinned.
+**Grounding pass:** the sun only shadows inside its ±26 m frustum, so every
+prop outside it floated — instanced radial contact decals now sit under the
+pines, rocks, building footprints and palms; the wet-road streaks became
+source-coloured through one instanced draw per chunk via `instanceColor`
+(warm under lamps, the sign's hue under neon, dim under window bands), after
+catching a streak-mesh-built-before-the-neon-loop bug that dropped the neon
+streaks; and the bay's painted cross-card palms are now merged low-poly
+vertex-coloured palms in a single instanced draw. Bay 90 / city 123 /
+mountains 76 draws, six-track soak 0 resets / 0 falls, threshold still pinned.
 The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest
 shipped. **Week 14 — reach & soak (roadmap complete):** on-screen **touch
 pads** (steer / GAS / BRK / handbrake / reset / pause, plus a drag-mode shift

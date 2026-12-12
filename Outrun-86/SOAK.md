@@ -642,6 +642,30 @@ loop".
   city / 73 mountains vs ≤ 2,000; six-track soak re-run 0 resets / 0 falls /
   lateral inside bound; 0 console errors; `tsc --noEmit` strict clean.
 
+## Phase 12 — grounding + source-coloured reflections (2026-12-12)
+
+- Contact decals: instanced radial-alpha black discs (shared `lightPool`
+  FX: `getContactGeometry` / `makeContactMaterial`) under every scattered
+  pine and rock, every building footprint, and every palm. The sun key only
+  shadows inside its ±26 m frustum, so everything outside floated; the
+  decals ground the whole chunk ring at one extra instanced draw per chunk.
+- Wet-road streaks became source-coloured: ONE instanced draw per chunk via
+  `instanceColor` (three r187 defines `USE_COLOR` whenever `instancingColor`
+  is set, so plain `MeshBasicMaterial` carries it) — lamp warm under the
+  lamps, the sign's hue under neon (×0.45), dim warm under window bands.
+  Ordering bug caught in review: the streak mesh was built before the neon
+  loop pushed its streaks, silently dropping them; instancing now runs after
+  the loop. Probe on the shipping build: 174/174 streak instances coloured.
+- Bay palms: the alpha cross-card + trunk cylinder pair (two draws, painted
+  stick fronds) is one merged low-poly palm — tapered trunk + eight drooping
+  frond strips, vertex-coloured, ~90 tris — in a single instanced draw plus
+  its contact decal.
+- Evidence: mid-drive shots (city 105 km/h with pools + streaks under rain,
+  bay promenade palms, mountains contact blobs under the pines); six-track
+  soak re-run 0 resets / 0 falls, max |lateral| 0.5–5.6 vs bounds 9–10;
+  draws bay 90 / city 123 / mountains 76 vs ≤2,000; 0 console errors;
+  `tsc --noEmit` strict clean.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

@@ -5,10 +5,10 @@ import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
 import { getProp } from './propAssets';
 import { buildOceanChunk } from '../render/shaders/ocean';
-import { makePoolMaterial } from './lightPool';
+import { getContactGeometry, makeContactMaterial, makePoolMaterial } from './lightPool';
 
 // Week 8 — seaside dressing for "The Bay" (TDD §4.2): the animated ocean slice
-// on the +lateral side, painted cross-card palms on the land side and the
+// on the +lateral side, low-poly instanced palms on the land side and the
 // sea-side promenade strip, warm boardwalk light pools along the promenade
 // edge, and a few dune-grass clumps. Parallels cityProps: seeded mulberry32
 // per chunk, scatter in (along, lateral) spline space, module-level shared
@@ -20,113 +20,55 @@ import { makePoolMaterial } from './lightPool';
 // lightPool FX) — they tint the promenade without crossing the pinned 1.0
 // threshold; nothing else on this track exceeds 1.
 
-// ── shared palm assets ───────────────────────────────────────────────────────
-// ONE 128×128 canvas paints trunk + fronds for every palm; the cross-card is
-// two intersecting quads sharing it, alpha-tested (cheap, no sort needed).
-let palmTex: THREE.CanvasTexture | null = null;
-function getPalmTexture(): THREE.CanvasTexture {
-  if (palmTex) return palmTex;
-  const c = document.createElement('canvas');
-  c.width = 128; c.height = 128;
-  const ctx = c.getContext('2d')!;
-  ctx.clearRect(0, 0, 128, 128);
-  const rnd = mulberry32(90210); // fixed seed: every palm card is identical
-
-  // trunk: tapered, slightly leaning, banded
-  ctx.strokeStyle = '#6d4c33';
-  ctx.lineWidth = 9;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(64, 126);
-  ctx.quadraticCurveTo(60, 84, 66, 46);
-  ctx.stroke();
-  ctx.strokeStyle = '#57402a';
-  ctx.lineWidth = 2;
-  for (let i = 0; i < 7; i++) { // trunk rings
-    const y = 118 - i * 11;
-    ctx.beginPath();
-    ctx.moveTo(58 - i * 0.4, y);
-    ctx.lineTo(70 - i * 0.4, y - 2);
-    ctx.stroke();
-  }
-
-  // fronds: eight drooping arcs fanning from the crown
-  const cx = 66, cy = 44;
+// ── shared palm assets (phase 12) ─────────────────────────────────────────────
+// The week-8 cross-card read as a stick trunk with tiny painted fronds
+// (screenshot review). Budget-correct middle ground: ONE merged low-poly palm
+// — tapered trunk cylinder + eight drooping frond strips, vertex-coloured,
+// ~90 tris — and one instanced draw per chunk where the card+trunk pair cost
+// two. Fixed seed: every palm identical, like the old card.
+function tintGeometry(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const n = geo.getAttribute('position').count;
+  const c = new THREE.Color(hex);
+  const arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+let palmGeo: THREE.BufferGeometry | null = null;
+function getPalmGeometry(): THREE.BufferGeometry {
+  if (palmGeo) return palmGeo;
+  const parts: THREE.BufferGeometry[] = [];
+  const trunk = new THREE.CylinderGeometry(0.13, 0.26, 6.4, 5);
+  trunk.translate(0, 3.2, 0); // base at y = 0
+  parts.push(tintGeometry(trunk, 0x6d4c33));
+  const rnd = mulberry32(4451);
   for (let i = 0; i < 8; i++) {
-    const ang = -Math.PI * 0.95 + (i / 7) * Math.PI * 0.9; // fan upward/outward
-    const len = 40 + rnd() * 14;
-    const ex = cx + Math.cos(ang) * len;
-    const ey = cy + Math.sin(ang) * len * 0.55 + 14; // droop
-    ctx.strokeStyle = i % 2 === 0 ? '#2e6b34' : '#3d7d3a';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.quadraticCurveTo(
-      cx + Math.cos(ang) * len * 0.5,
-      cy + Math.sin(ang) * len * 0.4 - 8,
-      ex, ey,
-    );
-    ctx.stroke();
-    // leaflets: short strokes along the frond
-    ctx.lineWidth = 2;
-    for (let j = 1; j <= 5; j++) {
-      const t = j / 6;
-      const px = cx + (ex - cx) * t;
-      const py = cy + (ey - cy) * t - Math.sin(t * Math.PI) * 6;
-      ctx.beginPath();
-      ctx.moveTo(px, py);
-      ctx.lineTo(px + Math.cos(ang + 1.2) * 7, py + Math.sin(ang + 1.2) * 7 + 3);
-      ctx.moveTo(px, py);
-      ctx.lineTo(px + Math.cos(ang - 1.2) * 7, py + Math.sin(ang - 1.2) * 7 + 3);
-      ctx.stroke();
+    const frond = new THREE.PlaneGeometry(0.5, 3.1, 1, 4);
+    frond.translate(0, 1.55, 0); // base at origin, strip extends +Y
+    const pa = frond.getAttribute('position') as THREE.BufferAttribute;
+    for (let v = 0; v < pa.count; v++) {
+      const y = pa.getY(v);
+      const t = y / 3.1; // 0 at base → 1 at tip
+      pa.setX(v, pa.getX(v) * (1 - t * 0.75)); // taper to a point
+      pa.setY(v, y - t * t * 1.4); // droop curve
     }
+    frond.computeVertexNormals();
+    const fan = new THREE.Matrix4()
+      .makeRotationY((i / 8) * Math.PI * 2 + rnd() * 0.3)
+      .multiply(new THREE.Matrix4().makeRotationX(-0.55 - rnd() * 0.35))
+      .multiply(new THREE.Matrix4().makeTranslation(0, 6.2, 0));
+    frond.applyMatrix4(fan);
+    parts.push(tintGeometry(frond, i % 2 === 0 ? 0x2e6b34 : 0x3d7d3a));
   }
-
-  palmTex = new THREE.CanvasTexture(c);
-  palmTex.colorSpace = THREE.SRGBColorSpace;
-  palmTex.userData.shared = true; // module-level: chunk teardown must not dispose
-  return palmTex;
+  palmGeo = mergeGeometries(parts)!;
+  palmGeo.userData.shared = true; // module-level: chunk teardown must not dispose
+  return palmGeo;
 }
-
-// Cross-card: two quads at 90°, base at y = 0, ~7 m tall, ~5 m wide.
-let palmCardGeo: THREE.BufferGeometry | null = null;
-function getPalmCardGeometry(): THREE.BufferGeometry {
-  if (palmCardGeo) return palmCardGeo;
-  const H = 7, W = 5;
-  const a = new THREE.PlaneGeometry(W, H);
-  a.translate(0, H / 2, 0);
-  const b = a.clone();
-  b.rotateY(Math.PI / 2);
-  palmCardGeo = mergeGeometries([a, b])!;
-  palmCardGeo.userData.shared = true;
-  return palmCardGeo;
-}
-
-// Separate instanced trunk cylinder (brown), base at y = 0.
-let palmTrunkGeo: THREE.BufferGeometry | null = null;
-function getPalmTrunkGeometry(): THREE.BufferGeometry {
-  if (palmTrunkGeo) return palmTrunkGeo;
-  palmTrunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 6.4, 6);
-  palmTrunkGeo.translate(0, 3.2, 0); // base at y = 0
-  palmTrunkGeo.userData.shared = true;
-  return palmTrunkGeo;
-}
-
-let palmCardMat: THREE.MeshStandardMaterial | null = null;
-function getPalmCardMaterial(): THREE.MeshStandardMaterial {
-  if (palmCardMat) return palmCardMat;
-  palmCardMat = new THREE.MeshStandardMaterial({
-    map: getPalmTexture(),
-    alphaTest: 0.5, // cheap cutout — no transparency sort, no depthWrite fight
-    side: THREE.DoubleSide,
-    roughness: 1,
-  });
-  palmCardMat.userData.shared = true;
-  return palmCardMat;
-}
-
-const palmTrunkMat = new THREE.MeshStandardMaterial({ color: 0x6d4c33, roughness: 1 });
-palmTrunkMat.userData.shared = true;
+const palmMat = new THREE.MeshStandardMaterial({
+  vertexColors: true, side: THREE.DoubleSide, roughness: 1,
+});
+palmMat.userData.shared = true;
+const palmContactMat = makeContactMaterial(0.35);
 
 // ── shared boardwalk light-pool assets ───────────────────────────────────────
 let poolGeo: THREE.BufferGeometry | null = null;
@@ -193,8 +135,8 @@ export function buildBayPropsChunk(
   };
 
   // 2 — palms: land side (−lateral, outside corridor) + sea-side promenade
-  const cards: THREE.Matrix4[] = [];
-  const trunks: THREE.Matrix4[] = [];
+  const palms: THREE.Matrix4[] = [];
+  const palmContacts: THREE.Matrix4[] = [];
   const PALMS = 10 + Math.floor(rnd() * 5); // 10–14 per chunk
   for (let k = 0; k < PALMS; k++) {
     const onPromenade = rnd() < 0.3; // a few straggle onto the sea-side strip
@@ -214,11 +156,14 @@ export function buildBayPropsChunk(
     q.setFromAxisAngle(up, rnd() * Math.PI * 2);
     pos.set(x, y, z);
     scl.set(scale, scale * (0.9 + rnd() * 0.3), scale);
-    cards.push(m.clone().compose(pos, q, scl));
-    trunks.push(m.clone().compose(pos, q, scl));
+    palms.push(m.clone().compose(pos, q, scl));
+    // Phase 12 grounding: soft contact decal under the trunk.
+    pos.set(x, y + 0.06, z);
+    scl.set(1.2 * scale, 1, 1.2 * scale);
+    palmContacts.push(m.clone().compose(pos, q, scl));
   }
-  instanced(getPalmCardGeometry(), getPalmCardMaterial(), cards, true);
-  instanced(getPalmTrunkGeometry(), palmTrunkMat, trunks, true);
+  instanced(getPalmGeometry(), palmMat, palms, true);
+  if (palmContacts.length > 0) instanced(getContactGeometry(), palmContactMat, palmContacts, false);
 
   // 3 — boardwalk light pools: warm emissive discs on the promenade edge,
   //     ~30 m spacing, seeded subset (some slots skipped)

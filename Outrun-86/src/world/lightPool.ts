@@ -25,6 +25,33 @@ export function getRadialTexture(): THREE.CanvasTexture {
   return radialTex;
 }
 
+let contactGeo: THREE.BufferGeometry | null = null;
+/** Unit-radius flat disc; instances scale X/Z to the footprint (ellipse). */
+export function getContactGeometry(): THREE.BufferGeometry {
+  if (!contactGeo) {
+    contactGeo = new THREE.CircleGeometry(1, 18);
+    contactGeo.rotateX(-Math.PI / 2); // lie flat, normal up
+    contactGeo.userData.shared = true;
+  }
+  return contactGeo;
+}
+
+/** Soft black contact shadow: radial alpha × opacity, normal blending, no
+ *  depth write. Grounds props/buildings that only catch the sun's shadow when
+ *  they happen to sit inside the ±26 m key frustum — everywhere else they
+ *  floated, which the screenshot review called out as the ungrounded read. */
+export function makeContactMaterial(opacity: number): THREE.MeshBasicMaterial {
+  const m = new THREE.MeshBasicMaterial({
+    color: 0x000000,
+    transparent: true,
+    opacity,
+    map: getRadialTexture(),
+    depthWrite: false,
+  });
+  m.userData.shared = true;
+  return m;
+}
+
 /** Additive radial pool material; `intensity` scales the warm tint below 1. */
 export function makePoolMaterial(hex: number, intensity: number): THREE.MeshBasicMaterial {
   const m = new THREE.MeshBasicMaterial({
