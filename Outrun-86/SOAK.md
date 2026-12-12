@@ -724,6 +724,35 @@ loop".
   vs bounds 9–10); 0 console errors; `tsc --noEmit` strict clean; bloom
   threshold untouched.
 
+## Phase 15 — screen-space ambient occlusion (2026-12-12)
+
+- Custom SSAO instead of three's SSAOPass/SAOPass: those render beauty into
+  a byte-type target (clipping HDR emissives before the pinned 1.0 bloom
+  threshold) and drop the composer target's MSAA. Instead: a half-res depth
+  prepass (override MeshDepthMaterial, RGBADepthPacking into RGBA8), a
+  half-res 12-tap view-space hemisphere AO with a per-pixel static rotation
+  hash and a range window (thin poles cannot halo), normals from
+  screen-space derivatives of the reconstructed view position (no normal
+  buffer, no extra scene pass), and a full-res composite inserted between
+  RenderPass and the 1.35 clamp.
+- Emissive-preserving mask on pre-clamp luminance (smoothstep 0.95–1.5):
+  neon (≈4) and the sunlit white car keep their bloom; diffuse crevices and
+  contacts darken. A 4-tap gather in the composite smooths the half-res AO
+  without a separate blur pass; AO fades to 1 beyond 25 m.
+- Transparent FX (rain streaks, splash rings, pools, contact decals) are
+  hidden from the depth prepass via a pooled traverse — their depth would
+  speckle everything behind them.
+- Budget: city 356 draws all-passes (mirror + prepass + AO + composer) vs
+  the ≤2,000 cap; desert 151; CPU submit 1.25 ms with AO vs 0.73 ms without;
+  quiet frame EMA unchanged (16.67) and the res ladder stays at 1.0.
+- Auto-shed: if the res ladder parks at the 0.75 floor for 240 frames
+  (honest GPU overload after the phase-14 vsync fix), AO sheds first and
+  re-arms after 600 frames of headroom — the pair cannot oscillate.
+- Evidence: city + desert A/B pairs (contact pooling under the car, darker
+  rock/rail bases, no halos, no speckle); six-track soak 0 resets / 0 falls
+  (max |lateral| 0.5–5.6 vs bounds 9–10); 0 console errors; `tsc --noEmit`
+  strict clean; threshold untouched.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

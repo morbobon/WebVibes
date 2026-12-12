@@ -6,6 +6,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createCRTPass } from './post/crtPass';
 import { createGradePass } from './post/gradePass';
 import { createHdrClampPass } from './post/hdrClampPass';
+import { SsaoSystem } from './ssao';
 
 // TDD §3.1 — the whole post chain:
 //   RenderPass → UnrealBloom (threshold 1.0 on the HalfFloat HDR buffer, so only
@@ -58,6 +59,13 @@ export class RenderKit {
   private warmup = WARMUP_FRAMES;
   private frameMsEma = 16.7;
   private minMs = Infinity;   // fastest frame seen: estimates the vsync period
+  // Phase 15 — SSAO gate state: user switch, shed flag (ladder at floor =
+  // honest GPU overload after the vsync fix), and the hysteresis counters.
+  private readonly ssao = new SsaoSystem();
+  private aoUserOn = true;
+  private aoShed = false;
+  private floorFrames = 0;
+  private headroomFrames = 0;
   private hotFrames = 0;
   private coolFrames = 0;
 
@@ -77,6 +85,10 @@ export class RenderKit {
     const rt = new THREE.WebGLRenderTarget(w, h, { samples: 4, type: THREE.HalfFloatType }); // MSAA + HDR
     this.composer = new EffectComposer(this.renderer, rt);
     this.composer.addPass(new RenderPass(scene, camera));
+    // Phase 15: AO composite right after the beauty pass — before the 1.35
+    // clamp and the threshold-1.0 bloom, so its emissive mask reads pre-clamp
+    // HDR luminance and neon keeps glowing through occlusion.
+    this.composer.insertPass(this.ssao.composite, 1);
     // Clamp linear HDR before bloom so nothing can whiteout the frame through
     // the threshold-1.0 bloom (operator, 2026-12-12). 2.0 still let a sunlit
     // white car (albedo × sun × sky-env legitimately > 1) halo whole; 1.35 caps
@@ -117,6 +129,21 @@ export class RenderKit {
 
   /** Phase 14: mirror RT texture for the wet-road shader. */
   get reflectTexture(): THREE.Texture { return this.reflectRT!.texture; }
+
+  /** Phase 15: depth prepass + AO compute; call before render(). */
+  renderAO(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
+    if (!this.aoUserOn || this.aoShed) return;
+    this.ssao.render(this.renderer, scene, camera);
+  }
+
+  /** Phase 15: user switch for the AO composite (A/B audits use it). */
+  setAOEnabled(on: boolean): void {
+    this.aoUserOn = on;
+    this.ssao.composite.enabled = on && !this.aoShed;
+  }
+
+  /** Phase 15 A/B hook: current gate state. */
+  get aoActive(): boolean { return this.aoUserOn && !this.aoShed; }
 
   /** Drawing-buffer size in device pixels (reflection UV space). */
   get drawSize(): THREE.Vector2 { return this.renderer.getDrawingBufferSize(this._size); }
@@ -188,6 +215,17 @@ export class RenderKit {
     } else if (this.coolFrames > COOL_FRAMES && this.resStep > 0) {
       this.resStep--; this.coolFrames = 0; this.applySize();
     }
+
+    // Phase 15: shed AO first when the ladder parks at its floor (with the
+    // vsync-aware hysteresis that means honest, sustained GPU overload);
+    // re-arm only after sustained headroom, so the pair cannot oscillate.
+    if (this.resStep === RES_STEPS.length - 1) { this.floorFrames++; this.headroomFrames = 0; }
+    else { this.headroomFrames++; this.floorFrames = 0; }
+    if (this.floorFrames > 240 && !this.aoShed) {
+      this.aoShed = true; this.ssao.composite.enabled = false;
+    } else if (this.headroomFrames > 600 && this.aoShed) {
+      this.aoShed = false; this.ssao.composite.enabled = this.aoUserOn;
+    }
   }
 
   render(): void {
@@ -212,6 +250,8 @@ export class RenderKit {
     const bh = Math.max(2, Math.floor((h * dpr) / 2));
     if (!this.reflectRT) this.reflectRT = new THREE.WebGLRenderTarget(bw, bh, { type: THREE.HalfFloatType });
     else this.reflectRT.setSize(bw, bh);
+    // Phase 15: AO depth + occlusion buffers share the half-res size.
+    this.ssao.setSize(bw, bh);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }

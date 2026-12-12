@@ -763,6 +763,9 @@ async function boot(): Promise<void> {
       } else if (reflectUniforms.uReflectStrength.value !== 0) {
         reflectUniforms.uReflectStrength.value = 0;
       }
+      // Phase 15: depth prepass + AO compute before the composer chain
+      // (composite pass reads the AO target mid-chain).
+      kit.renderAO(scene, camera);
 
       hud.update(mode === 'drive' ? car.speed : 0, fps);
       kit.render();
