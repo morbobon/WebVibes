@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, slopeAt, mulberry32 } from './terrain';
+import { getProp } from './propAssets';
 
 // Week-3 v1: near instanced props only (pines + rocks), seeded rejection
 // sampling outside the road corridor with a slope limit (TDD §4.2). The far
@@ -92,8 +93,10 @@ export function buildPropsChunk(
     inst.instanceMatrix.needsUpdate = true;
     group.add(inst);
   };
-  instanced(getPineGeometry(), pineMat, pines);
-  instanced(getRockGeometry(), rockMat, rocks);
+  const pine = getProp('pine');
+  instanced(pine?.geo ?? getPineGeometry(), pine?.mat ?? pineMat, pines);
+  const rock = getProp('rock');
+  instanced(rock?.geo ?? getRockGeometry(), rock?.mat ?? rockMat, rocks);
 
   return { group };
 }

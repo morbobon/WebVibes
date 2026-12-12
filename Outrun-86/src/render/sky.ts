@@ -46,10 +46,13 @@ export const MOODS: Record<MoodId, Mood> = {
     fog: { color: 0x3d1e2a, near: 150, far: 850 },
     background: 0x3d1e2a,
     exposure: 0.55,
-    hemi: { sky: 0x8a5560, ground: 0x24161c, intensity: 0.5 },
+    hemi: { sky: 0x8a5560, ground: 0x24161c, intensity: 0.42 },
     // Light elevation is a deliberate compromise: the sky sun sits at 4°
     // (OutRun horizon), the key light at 26° so shadows stay readable.
-    sun: { color: 0xffa263, intensity: 2.4, elevationDeg: 26, azimuthDeg: 205 },
+    // Intensity 1.7 (was 2.4): white hero paint at 2.4 pushed linear radiance
+    // past the HDR clamp into the bloom halo on the title orbit ("blinded on
+    // start" complaint). Threshold stays 1.0 — the light rig is the fix.
+    sun: { color: 0xffa263, intensity: 1.7, elevationDeg: 26, azimuthDeg: 205 },
     addon: {
       elevation: 4, azimuth: 205, turbidity: 6,
       rayleigh: 2.2, mieCoefficient: 0.005, mieDirectionalG: 0.85,
@@ -354,6 +357,10 @@ export class SkyRig {
     // Phase 8 fill: opposite azimuth, lifted — rims silhouettes off the sky.
     this.fill.position.copy(carPos).addScaledVector(this.tmpDir, -180);
     this.fill.position.y += 70;
+    // The opposite-azimuth direction can dip below the horizon (probe saw
+    // y = −8), which lit the car's sills from underneath and pooled a bloom
+    // halo under the car on the title orbit. A fill belongs above the horizon.
+    this.fill.position.y = Math.max(this.fill.position.y, 60);
     this.fill.target.position.copy(carPos);
   }
 

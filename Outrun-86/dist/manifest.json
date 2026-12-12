@@ -7,6 +7,34 @@
       "source": "https://blendswap.com/blend/21185 — koumis",
       "author": "koumis",
       "url": "https://blendswap.com/blend/21185"
+    },
+    {
+      "name": "Pine trees, snow variant (world props)",
+      "license": "CC-BY 4.0 (uploader-declared; pack ships a CC-BY 3.0 notice)",
+      "source": "https://blendswap.com/blend/13225 — NielsB",
+      "author": "NielsB",
+      "url": "https://blendswap.com/blend/13225"
+    },
+    {
+      "name": "Lowpoly rocks (world props)",
+      "license": "CC-BY 4.0 (uploader-declared; pack ships a CC-BY 3.0 notice)",
+      "source": "https://blendswap.com/blend/18521 — CGSky",
+      "author": "CGSky",
+      "url": "https://blendswap.com/blend/18521"
+    },
+    {
+      "name": "Low poly bushes (world props)",
+      "license": "CC-BY 4.0 (uploader-declared; pack ships a CC-BY 3.0 notice)",
+      "source": "https://blendswap.com/blend/10856 — OliverMH",
+      "author": "OliverMH",
+      "url": "https://blendswap.com/blend/10856"
+    },
+    {
+      "name": "Retrowave neon cactus (world props)",
+      "license": "CC0 1.0 (uploader-declared)",
+      "source": "https://blendswap.com/blend/27329 — matthodgesmusic",
+      "author": "matthodgesmusic",
+      "url": "https://blendswap.com/blend/27329"
     }
   ],
   "libraries": [
@@ -16,7 +44,8 @@
     { "name": "ws", "license": "MIT", "source": "https://github.com/websockets/ws" }
   ],
   "original": [
-    "roads, terrain, foliage, sky domes, clouds, particles, light pools, impostors: 100% procedural",
+    "roads, terrain, sky domes, clouds, particles, light pools, impostors: 100% procedural",
+    "foliage/rock scattering, placement, LOD and instancing: 100% original code; prop meshes listed above",
     "audio: 100% Web Audio synthesis (engine, siren, chiptune/synthwave sequencer)",
     "HUD, pixel gauge cluster, chiptune sequencer, CRT pass: original code and palette work"
   ]

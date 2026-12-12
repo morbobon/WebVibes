@@ -557,6 +557,36 @@ loop".
 - Audit: draw calls 70 mountains / 94 city vs ≤ 2,000 cap; console clean;
   `tsc --noEmit` strict clean; title + drive screenshots operator-reviewed.
 
+## Phase 9 — world asset pass + title-glow kill (2026-12-12)
+
+- Five BlendSwap prop packs converted headlessly (Blender 5.3, per-object GLB
+  export, keep-only-target determinism after selection-based exports silently
+  emitted 132-byte empty GLBs for hidden first objects): pine 324 tris, snow
+  pine 704, rock 604, bush 48, neon cactus 3,360 — 143 KB total, all
+  Draco-free, all credited in `public/manifest.json` + in-game credits
+  (CC-BY: NielsB 13225, CGSky 18521, OliverMH 10856; CC0: matthodgesmusic
+  27329). Palm pack converted but not instanced: bay palms are 10–14/chunk
+  and a 26k-tri model per palm busts the budget — alpha-cutout cards stay.
+- Loader (`world/propAssets.ts`): packs ship flat-white base colours (no
+  textures survive the export — verified per-material), so vertex colours are
+  tinted by material name and normalised to per-kind target heights; boot
+  resolves GLBs before the first chunk build (3.5 s cap) or the first track
+  would stream cones until a track swap.
+- Title rim glow ("blinded on start", residual halo) root-caused in three
+  layers, all material-side, threshold 1.0 untouched: controller lamp
+  emissives were 5 / 1.8 (house clamp is 1.1 / 0.85); the shadowless fill
+  light dipped below the horizon (probe y = −8.2) and lit car sills from
+  underneath into a bloom pool; sunlit near-white albedo (~0.9 × irradiance
+  ~1.8) crossed the threshold. Fixes: clamp, `fill.position.y ≥ 60`, and
+  `capNearWhite` (0.65 luminance) on shell materials AND wheel vertex
+  colours. Title orbit now reads satin white paint, zero halo, both phases.
+- Soak (synchronous fast-forward, ring.update interleaved), 30 sim-seconds
+  per track with centering steer: mountains 0 resets / 0 falls / max lat
+  5.01 of 6; city 0/0/6.07 of 7; nordic 0/0/4.88; desert 0/0/5.58; bay 0/0/
+  5.58; highland 0/0/5.07. Console clean; 66 draws mountains, 98 city.
+- Audit: `tsc --noEmit` strict clean; draw calls 66–98 vs ≤ 2,000 cap;
+  `scripts/glbtest.mjs` verifies GLB parse + merge per file (node, three).
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

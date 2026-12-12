@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
+import { getProp } from './propAssets';
 
 // Nordic Winter Pass roadside dressing for the "Nordic Winter Pass" track
 // (TDD §4.2): snow-laden pines, an ice-crack frozen-lake plane on the
@@ -229,8 +230,13 @@ export function buildNordicPropsChunk(
       break;
     }
   }
-  instanced(getPineGeometry(), snowPineMat, crowns);
-  instanced(getTrunkGeometry(), trunkMat, trunks);
+  const snow = getProp('snowpine');
+  if (snow) {
+    instanced(snow.geo, snow.mat, crowns); // baked trunk+foliage in one draw
+  } else {
+    instanced(getPineGeometry(), snowPineMat, crowns);
+    instanced(getTrunkGeometry(), trunkMat, trunks);
+  }
 
   // ── ice-crack lake plane on the +lateral side ─────────────────────────────
   addLakeSlice(group, def, spine, i0, i1, mulberry32(def.seed + chunkIndex * 7919 + 1));

@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
+import { getProp } from './propAssets';
 import { buildOceanChunk } from '../render/shaders/ocean';
 
 // Week 8 — seaside dressing for "The Bay" (TDD §4.2): the animated ocean slice
@@ -256,7 +257,8 @@ export function buildBayPropsChunk(
     scl.set(s, s * (0.7 + rnd() * 0.6), s);
     clumps.push(m.clone().compose(pos, q, scl));
   }
-  instanced(getGrassGeometry(), grassMat, clumps, false);
+  const grass = getProp('grass');
+  instanced(grass?.geo ?? getGrassGeometry(), grass?.mat ?? grassMat, clumps, false);
 
   return { group };
 }

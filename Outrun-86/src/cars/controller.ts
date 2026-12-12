@@ -171,10 +171,12 @@ export class Car {
       envMapIntensity: 1.1,
       sheen: 0.6, sheenColor: new THREE.Color(0x8fb8ff),
     });
-    // Emissive intensities > 1 → the only things the bloom threshold catches
-    // (TDD §3.1).
-    const tailMat = new THREE.MeshStandardMaterial({ color: 0x330008, emissive: 0xff3355, emissiveIntensity: 5 });
-    const headMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xbfe4ff, emissiveIntensity: 1.8 });
+    // House clamp (heroModel.ts mirrors it for GLB lamps): threshold 1.0 is
+    // pinned, so lamps live just at it — white ≤ 0.85, coloured ≤ 1.1. The
+    // old 5 / 1.8 put a bloom halo around the whole car on the title orbit
+    // ("blinded on start"); the strip still reads lit, it just stops glowing.
+    const tailMat = new THREE.MeshStandardMaterial({ color: 0x330008, emissive: 0xff3355, emissiveIntensity: 1.1 });
+    const headMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xbfe4ff, emissiveIntensity: 0.85 });
 
     // Phase 7: the silhouette is an extruded side profile with bevels — wedge
     // nose, raked deck, rounded edges — instead of a cardboard box. Profile u

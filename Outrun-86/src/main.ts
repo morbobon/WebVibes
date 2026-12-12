@@ -5,6 +5,7 @@ import type { ChunkBuilder } from './world/track';
 import { TRACKS, type TrackDef } from './world/trackDef';
 import { buildTerrainChunk, fbm } from './world/terrain';
 import { buildPropsChunk } from './world/props';
+import { loadWorldProps } from './world/propAssets';
 import { buildCityPropsChunk } from './world/cityProps';
 import { buildBayPropsChunk } from './world/bayProps';
 import { buildHighlandPropsChunk } from './world/highlandProps';
@@ -52,6 +53,14 @@ declare global {
 
 async function boot(): Promise<void> {
   await initRapier(); // WASM decode before the first frame (TDD §1)
+  // World asset pass: resolve prop GLBs BEFORE the first chunk build, or the
+  // first track (title included) would stream cones and keep them until a
+  // track swap. 3.5 s cap: a slow CDN must never stall the title — the
+  // procedural fallback geometry stays in that case.
+  await Promise.race([
+    loadWorldProps(),
+    new Promise((r) => setTimeout(r, 3500)),
+  ]);
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x05070c);

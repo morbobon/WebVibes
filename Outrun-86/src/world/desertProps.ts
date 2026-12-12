@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
+import { getProp } from './propAssets';
 
 // Week 13 — Desert Highway roadside dressing (TDD §4.2 track table): saguaro
 // cacti, red-rock outcrops and dry brush under a noon sky. Parallels
@@ -106,11 +107,14 @@ export function buildDesertPropsChunk(
     return out;
   };
 
-  instanced(getCactusGeometry(), cactusMat,
+  const cactus = getProp('cactus');
+  instanced(cactus?.geo ?? getCactusGeometry(), cactus?.mat ?? cactusMat,
     scatter(6 + Math.floor(rnd() * 5), def.corridorHalf + 6, [0.8, 1.4], 1));
-  instanced(getRockGeometry(), rockMat,
+  const rock = getProp('rock');
+  instanced(rock?.geo ?? getRockGeometry(), rock?.mat ?? rockMat,
     scatter(10 + Math.floor(rnd() * 7), def.corridorHalf + 2, [0.6, 2.2], 1));
-  instanced(getShrubGeometry(), shrubMat,
+  const shrub = getProp('shrub');
+  instanced(shrub?.geo ?? getShrubGeometry(), shrub?.mat ?? shrubMat,
     scatter(18 + Math.floor(rnd() * 9), def.corridorHalf + 2, [0.7, 1.5], 1));
 
   return { group };

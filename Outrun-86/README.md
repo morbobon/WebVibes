@@ -1,6 +1,6 @@
 # OUTRUN // 86
 
-![OUTRUN // 86 — Week 9-10, City Lights under C64/Synth mode: CRT scanlines and barrel vignette over a rain-soaked neon skyline, chunky pixel gauge cluster, instanced traffic ahead](screenshot.jpeg)
+![OUTRUN // 86 — The Mountains at sunset: real BlendSwap pine and boulder props instanced along the ridge, hero car under material discipline with no bloom halo](screenshot.jpeg)
 
 **Status: Week 14 of 14 — roadmap complete. Touch controls + PWA install,
 MP auto-reconnect, final soak and the evidenced launch checklist (see
@@ -62,6 +62,20 @@ desert is a standalone stage, saved seasons keep their round indices). The
 manifest-driven: `public/manifest.json` carries every asset license (TDD risk
 §4) plus library and original-work attributions, and the overlay swallows all
 input while open so no keypress leaks to the title or pause menus behind it.
+**World asset pass:** the cone/dodecahedron placeholder foliage is gone. Five
+BlendSwap packs (pine + snow pine CC-BY, rocks CC-BY, bushes CC-BY, neon
+cactus CC0) were converted headlessly through Blender 5.3 to Draco-free GLBs
+(48–3,360 tris each, 143 KB total) and load through the same instancing path
+as the procedural scatter — one `InstancedMesh` per kind, vertex-colour baked
+because the packs ship flat-white base colours (textures never survive the
+`.blend` → glTF export), so the loader tints by material name and caps
+near-white albedo under the pinned bloom threshold. Boot resolves the GLBs
+before the first chunk build (3.5 s cap, procedural fallback on slow CDN or
+missing file); the look pass that went with it killed the title-orbit rim
+glow for good: lamp emissives clamped to the house values, the shadowless
+fill light kept above the horizon, and sunlit white paint capped at 0.65
+luminance. Six-track soak: 30 sim-seconds each, 0 resets, 0 falls, lateral
+held inside the guardrail bound, 0 console errors, 66–98 draw calls.
 The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest
 shipped. **Week 14 — reach & soak (roadmap complete):** on-screen **touch
 pads** (steer / GAS / BRK / handbrake / reset / pause, plus a drag-mode shift

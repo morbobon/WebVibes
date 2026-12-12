@@ -130,6 +130,9 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
         const lum = 0.2126 * e.r + 0.7152 * e.g + 0.0722 * e.b;
         s.emissiveIntensity = Math.min(s.emissiveIntensity ?? 1, lum > 0.5 ? 0.85 : 1.1);
       }
+      // See capNearWhite: sunlit near-white surfaces must stay under the
+      // pinned 1.0 bloom threshold.
+      if (s.color) capNearWhite(s.color);
     }
   }
 
@@ -189,7 +192,11 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
         if (count <= 0) continue;
         const pg = primGeometry(geo, g.start, count).applyMatrix4(W);
         const mat = mats[g.materialIndex ?? 0] as THREE.MeshStandardMaterial | undefined;
-        prims.push({ geo: pg, color: mat?.color ? mat.color.clone() : new THREE.Color(0x222222) });
+        // Wheel prims bake to vertex colours, so the shell clamp above never
+        // sees them — cap here too (white rims bloomed at every wheel arch).
+        const col = mat?.color ? mat.color.clone() : new THREE.Color(0x222222);
+        capNearWhite(col);
+        prims.push({ geo: pg, color: col });
         const pa = pg.getAttribute('position') as THREE.BufferAttribute;
         for (let i = 0; i < pa.count; i++) box.expandByPoint(new THREE.Vector3(pa.getX(i), pa.getY(i), pa.getZ(i)));
       }
@@ -255,4 +262,17 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   for (const w of wheels) w.center.applyMatrix4(lift);
 
   return { body, wheels, forwardFlip };
+}
+
+/**
+ * House clamp helper: near-white albedo (~0.9) multiplied by sunset
+ * irradiance (key + hemi + fill, ~1.8 on a sun-facing side) lands above the
+ * pinned 1.0 bloom threshold, so an ordinary sunlit white surface haloed
+ * (title orbit "rim glow" / "blinded on start"). Capping near-white
+ * luminance at 0.65 keeps white paint reading white while lit radiance stays
+ * under threshold. Applied to shell materials AND wheel vertex colours.
+ */
+function capNearWhite(c: THREE.Color): void {
+  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  if (lum > 0.6) c.multiplyScalar(0.65 / lum);
 }
