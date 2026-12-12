@@ -11,6 +11,7 @@ import { buildBayPropsChunk } from './world/bayProps';
 import { buildHighlandPropsChunk } from './world/highlandProps';
 import { buildNordicPropsChunk } from './world/nordicProps';
 import { buildDesertPropsChunk } from './world/desertProps';
+import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
 import { updateOcean } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
 import { addRidgeImpostor, ridgeSetMood } from './render/effects/impostors';
@@ -24,6 +25,7 @@ import { TitleScreen } from './ui/titleScreen';
 import { initRapier, PhysicsWorld } from './physics/world';
 import { RapierVehicle, KNOBS } from './physics/vehicle';
 import { Car } from './cars/controller';
+import { applyEnvironment } from './cars/environment'; // phase 18 car IBL bake
 import { HandlingLab } from './dev/lab';
 import { TrafficFleet } from './ai/traffic';
 import { RivalFleet, type RivalPersonality } from './ai/rivals';
@@ -39,6 +41,7 @@ import { loadSave, patchSave, type SaveData, type SettingsSave, type TierPref } 
 import { EngineSynth } from './audio/engine';
 import { SirenSynth } from './audio/siren';
 import { Chiptune } from './audio/chiptune';
+import { SONG_IDS } from './audio/songs';
 import { AudioMix } from './audio/mix';
 import { PauseMenu } from './ui/pauseMenu';
 import { Credits } from './ui/credits';
@@ -90,6 +93,10 @@ async function boot(): Promise<void> {
       : buildPropsChunk(def, sp, chunkIndex);
     const group = new THREE.Group();
     group.add(road.group, terrain.group, props.group);
+    // Phase 18 — instanced vegetation (grass/trees/bushes/rocks), zone-banded
+    // with a seam-safe crossfade; ≤6 instanced draws/chunk. Wind sway is one
+    // shared-uniform float write in updateWind (zero per-frame allocations).
+    if (def.id !== 'drag') group.add(buildVegetationChunk(def, sp, chunkIndex));
     return {
       group,
       colliders: [...road.colliders, ...terrain.colliders],
@@ -104,7 +111,17 @@ async function boot(): Promise<void> {
   );
   const ridge = addRidgeImpostor(scene);
   /** Mood application with ridge re-grade (phase 7: haze follows the sky). */
-  const applyMood = (id: MoodId): void => { sky.setMood(id); ridgeSetMood(ridge, id); };
+  const applyMood = (id: MoodId): void => {
+    sky.setMood(id);
+    ridgeSetMood(ridge, id);
+    kit.setMoodHaze(id); // phase 18: retint/re-strength the horizon haze bands
+    // Phase 18 — car realism pass: H's gradient+sun-glow bake becomes the
+    // scene IBL (clearcoat glints, wet-road streaks) AFTER sky.setMood so it
+    // wins; night/dusk moods switch the headlights on. `car` is defined below
+    // but this closure only runs after boot, so the reference is safe.
+    applyEnvironment(scene, kit.renderer, id);
+    car.setLightsOn(id === 'night' || id === 'twilight');
+  };
   // Phase 7: ground skirt + valley-wall ring. The terrain strips stop at
   // terrainHalfWidth and beyond them the sky showed through ("the low terrain
   // just ends", operator shot). First skirt attempt was a single fogged disc:
@@ -256,6 +273,7 @@ async function boot(): Promise<void> {
     siren = new SirenSynth(audioCtx, mix.sfxOut);
     // §3.8 #3: music bed under the engine, ducked by engine level.
     chiptune = new Chiptune(audioCtx, mix.musicOut);
+    chiptune.setSong(saveData.settings.song); // phase 18: persisted song choice
     mix.setVolumes(saveData.settings.master, saveData.settings.music, saveData.settings.sfx);
     if (saveData.c64) chiptune.start();
   };
@@ -265,6 +283,13 @@ async function boot(): Promise<void> {
     if (!mix) return;
     const s = saveData.settings;
     mix.setVolumes(s.master, s.music, s.sfx);
+  };
+
+  /** Phase 18: push the persisted song choice into the chiptune sequencer.
+   *  Called from the pause-menu MUSIC SOURCE row and the M hotkey; before the
+   *  first user gesture there is no context yet, so the choice simply waits. */
+  const applySong = (): void => {
+    if (chiptune) chiptune.setSong(saveData.settings.song);
   };
 
   /** Week 11 accessibility: reduced motion pins the chase-cam FOV; the CVD-safe
@@ -351,7 +376,10 @@ async function boot(): Promise<void> {
       hud.setRace(1, 2);
       hud.setCountdown(null);
       mp = new MPClient(scene, spine);
-      qr = new QuickRace(spine, vehicle, new RemoteFleet(scene, spine, mp), SPRINT_CONFIG);
+      // Phase 18: closed circuits lap; a sprint config on a loop ends the
+      // race at the grid (lap >= 0 feeds true on the first sample).
+      qr = new QuickRace(spine, vehicle, new RemoteFleet(scene, spine, mp),
+        spineIsClosed(spine) ? LAP_CONFIG(2) : SPRINT_CONFIG);
       qr.start(playerArc());
       mp.connect('default', 'RACER');
     } else if (modeId === 'timeTrial') {
@@ -395,9 +423,10 @@ async function boot(): Promise<void> {
         spineIsClosed(spine) ? LAP_CONFIG(2) : SPRINT_CONFIG);
       qr.start(playerArc());
     }
-    // Week 6 — downtown civvies + light phases ride along on City Lights.
+    // Phase 18 — civvies + opposing flow ride along on EVERY stage track
+    // (rural cruise band, roadWidth-derived lanes/counts, light grid city-only).
     // (Championship rounds already line traffic up inside startRound.)
-    if (spine.def.id === 'city' && !traffic) traffic = new TrafficFleet(scene, spine);
+    if (spine.def.id !== 'drag' && !traffic) traffic = new TrafficFleet(scene, spine);
   };
 
   /** Championship: line up round N's race on its venue track (§6.2). */
@@ -407,7 +436,7 @@ async function boot(): Promise<void> {
     if (spine.def.id !== trackId) rebuildWorld(TRACKS[trackId]);
     qr?.dispose(); qr = null;
     traffic?.dispose();
-    traffic = spine.def.id === 'city' ? new TrafficFleet(scene, spine) : null;
+    traffic = spine.def.id !== 'drag' ? new TrafficFleet(scene, spine) : null;
     mode = 'drive';
     activeModeId = 'championship';
     applyMood(spine.def.mood);
@@ -448,6 +477,7 @@ async function boot(): Promise<void> {
       saveData = patchSave({ settings: { ...saveData.settings, ...patch } });
       applyAudioSettings();
       applyAccessibility();
+      applySong();
     },
     getTier: () => saveData.tier,
     setTier: (tier) => { saveData = patchSave({ tier }); applyTier(tier); },
@@ -460,6 +490,13 @@ async function boot(): Promise<void> {
     if (credits.isOpen) return; // Week 13: the credits overlay owns the keyboard
     if (e.code === 'Escape' || e.code === 'KeyP') { togglePause(); return; }
     if (e.code === 'Digit9') { setC64(!saveData.c64); return; } // §3.8 easter egg
+    if (e.code === 'KeyM') {
+      // Phase 18: cycle the chiptune song registry (theme ↔ MSS cover …).
+      const next = SONG_IDS[(SONG_IDS.indexOf(saveData.settings.song) + 1) % SONG_IDS.length];
+      saveData = patchSave({ settings: { ...saveData.settings, song: next } });
+      applySong();
+      return;
+    }
     if (mode === 'result' && (e.code === 'Enter' || e.code === 'NumpadEnter')) {
       advanceFromResult();
     }
@@ -651,11 +688,19 @@ async function boot(): Promise<void> {
       weather.update(frameDt, camera.position, car.renderPos); // particles follow the car; splash rides the road under it
       oceanT += frameDt;
       updateOcean(oceanT);
+      updateWind(oceanT); // vegetation wind — shares the monotonic world-anim clock
+      // Phase 18 FX — flare gate → haze → skidmarks → smoke. Reads the current
+      // camera pose + wheel-slip telemetry; idle-hidden when the car is parked
+      // (title), so it is safe to call every frame regardless of mode.
+      kit.updateFx(frameDt, vehicle, camera.position, car.renderYaw);
 
       // audio: engine RPM/load/wind; siren only in the pursuit (§5.2)
       if (mode !== 'title' && engine) {
         const rpm01 = THREE.MathUtils.clamp(Math.abs(car.speed) / 70, 0, 1);
         engine.update(rpm01, input.throttle ? 1 : 0.35, rpm01);
+        // Phase 18 — exhaust-tip heat glow tracks engine load (throttle + revs);
+        // emissive stays ≤0.9 so it never trips the pinned 1.0 bloom threshold.
+        car.setExhaustHeat(input.throttle ? 0.55 + 0.45 * rpm01 : 0.2 * (1 - rpm01));
         chiptune?.setEngineLevel(rpm01); // music duck under the engine (§3.8 #3)
         const dir = mw?.director;
         siren?.update(
@@ -671,6 +716,7 @@ async function boot(): Promise<void> {
       if (mode !== 'title') {
         if (mw) {
           hud.setHeat(mw.result === null ? mw.heat : null);
+          hud.setLap(null);
         } else if (qr) {
           if (qr.phase === 'countdown') {
             hud.setCountdown(String(Math.min(3, Math.ceil(qr.countdownLeft))));
@@ -682,6 +728,10 @@ async function boot(): Promise<void> {
           hud.setRace(qr.position, activeModeId === 'multiplayer'
             ? Math.max(2, qr.director.racers.length)
             : modeInfo(activeModeId).rivals + 1);
+          // Phase 18: lap counter on closed circuits (both lap configs are 2).
+          const lap = qr.director.player;
+          hud.setLap(qr.director.isLoop && lap
+            ? `LAP ${Math.min(lap.lap + 1, 2)}/2` : null);
         } else if (tt && mode === 'drive') {
           hud.setDrag(null);
           hud.setSplit(ttLine(tt));

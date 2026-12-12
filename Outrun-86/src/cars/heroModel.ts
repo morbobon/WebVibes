@@ -2,23 +2,57 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { makeGrainTexture } from '../render/textures';
 
 // Phase 8 / direction (b): the hero car is a real asset (BlendSwap Audi R8 LMS,
 // CC0 — provenance in public/manifest.json). This module turns the source GLB
 // into game-ready pieces inside a small draw-call budget:
 //   - body parts (Audi/Spoiler/Text/Windows under Car rig/…/Body) merged per
 //     material (≤ ~4 calls),
-//   - each wheel (tyre + rim + disc prims, plus the brake node) baked into ONE
-//     geometry with vertex colours carrying the per-prim colours, so four
-//     spinning wheels cost four calls instead of a dozen material groups,
+//   - each wheel baked into ONE geometry with vertex colours carrying the
+//     per-prim colours, so four spinning wheels cost four draw calls,
 //   - wheel centres + axle axes measured from the rig nodes; the vehicle
 //     controller binds spin/steer to those centres.
 // Everything outside `Car rig` in the source file is studio junk, ignored.
+//
+// Realism pass (CARS batch) — material + detail upgrade on the same pipeline:
+//   • paint: MeshPhysicalMaterial, clearcoat 1.0 / clearcoatRoughness 0.05,
+//     metalness 0.7, roughness 0.3 with a subtle grain roughnessMap (±8 %),
+//     envMapIntensity 1.2. Source palette kept; capNearWhite still pins
+//     sunlit albedo under the 1.0 bloom threshold. NOTE: this deliberately
+//     reverses the Phase-8 "mirror killer" clamp (metalness ≤0.1 / env ≤0.3 /
+//     clearcoat 0) — the realism pass owns the glint now; emissive lamp clamps
+//     and capNearWhite stay.
+//   • glass: dark tinted MeshPhysicalMaterial (opacity 0.55, NO transmission
+//     pass — the cheap blend), env reflections on.
+//   • chrome/trim: metalness 1.0 / roughness 0.16.
+//   • wheels: baked prims split by luminance into tyre (rubber, roughness
+//     0.95) + rim (metallic) geometries; the controller parents the rim mesh
+//     to the tyre mesh, so the spin/steer hooks are unchanged. Un-splittable
+//     assets fall back to the old single vertex-coloured wheel mesh.
+//   • detail (3 extra meshes — aero kit merged into one): front splitter,
+//     side skirts, rear diffuser, hood vents (merged, aeroMat), exhaust tips
+//     (setExhaustHeat gate), headlight lenses (setLightsOn gate). Placement
+//     is measured from the normalised shell bounds + one vertex pass over the
+//     body (nose deck, centreline hood, sills, rear).
+//
+// DRAW-CALL TABLE (hero, GLB path): body ≤4 + wheels 4→8 (tyre+rim split) +
+// 3 detail meshes = ≤15, i.e. +8 vs Phase 8 (budget was ~10). Un-splittable
+// wheels fall back to 4 calls → +4. The procedural fallback lives in
+// controller.ts (+3: aero kit, exhaust tips, hood scoop; wheels stay 4×2).
+// ENV: scene reflections come from cars/environment.ts — one 256² PMREM bake
+// per mood, cached, never per frame.
 
 export interface HeroWheel {
   /** Axle centre in car-shell space. */
   center: THREE.Vector3;
-  geometry: THREE.BufferGeometry; // axle along X, centred on origin
+  /** Tyre prims (dark side of the luminance split): axle along X, centred
+   *  on the origin. When the split failed (all prims one tone) this is the
+   *  full wheel geometry and rimGeometry is undefined. */
+  geometry: THREE.BufferGeometry;
+  /** Rim/hub/disc prims (metallic side), same pivot space. Undefined →
+   *  controller falls back to the single vertex-coloured wheel mesh. */
+  rimGeometry?: THREE.BufferGeometry;
   front: boolean;
 }
 
@@ -28,6 +62,17 @@ export interface HeroCar {
   wheels: HeroWheel[];
   /** -1 when the source forward had to be rotated onto -Z (flip steer/spin). */
   forwardFlip: number;
+  /** Realism-pass detail meshes (shell space) + light/heat setters. */
+  extras: HeroExtras;
+}
+
+export interface HeroExtras {
+  /** Detail meshes in car-shell space — add to the body shell group. */
+  readonly group: THREE.Group;
+  /** Headlight gate: added lenses + the GLB's own front lamps. */
+  setLightsOn(on: boolean): void;
+  /** Exhaust-tip heat glow, 0..1 (emissive only — no particles). */
+  setExhaustHeat(v: number): void;
 }
 
 /** One primitive group of a geometry as a standalone non-indexed geometry. */
@@ -63,6 +108,278 @@ const avg = (v: number[]): number => v.reduce((a, b) => a + b, 0) / Math.max(1, 
 // normalised form so the lookups survive either spelling.
 const dn = (s?: string): string => (s ?? '').replace(/_/g, ' ').toLowerCase();
 
+/** Shared luminance → near-white clamp (bloom threshold is pinned at 1.0). */
+function capNearWhite(c: THREE.Color): void {
+  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  if (lum > 0.55) c.multiplyScalar(0.55 / lum);
+}
+
+// ── paint roughness map (built once, shared by every hero paint material) ──
+let roughTex: THREE.DataTexture | null = null;
+/**
+ * Fine grain remapped into a narrow band just under 1.0. roughnessMap
+ * MULTIPLIES the base roughness, so the map modulates ±8 % around it —
+ * paint imperfection / orange-peel, not visible noise (roughness 0.3 →
+ * ~0.25..0.30 effective). Built from the render toolkit's grain.
+ */
+export function paintRoughnessTexture(): THREE.DataTexture {
+  if (roughTex) return roughTex;
+  const grain = makeGrainTexture({ size: 256, seed: 0xc4a17, contrast: 0.9 });
+  const d = grain.image.data as Uint8Array;
+  for (let i = 0; i < d.length; i += 4) {
+    const v = Math.round(THREE.MathUtils.clamp(0.92 + (d[i] / 255 - 0.5) * 0.16, 0, 1) * 255);
+    d[i] = v; d[i + 1] = v; d[i + 2] = v;
+  }
+  grain.needsUpdate = true;
+  grain.userData.shared = true;
+  roughTex = grain;
+  return grain;
+}
+
+// ── material classification / restyle (realism pass) ───────────────────────
+interface BodyClass { count: number; lamp: boolean; glass: boolean; }
+interface LampInfo { mat: THREE.MeshStandardMaterial; base: number; }
+
+function classifyBody(body: THREE.Mesh[]): {
+  cls: Map<THREE.Material, BodyClass>;
+  paintMat: THREE.Material | null;
+  box: THREE.Box3;
+} {
+  const box = new THREE.Box3();
+  const cls = new Map<THREE.Material, BodyClass>();
+  for (const m of body) {
+    m.geometry.computeBoundingBox();
+    box.union(m.geometry.boundingBox!);
+    const mat = m.material as THREE.Material;
+    let c = cls.get(mat);
+    if (!c) { c = { count: 0, lamp: false, glass: false }; cls.set(mat, c); }
+    c.count += m.geometry.getAttribute('position').count;
+    const std = mat as THREE.MeshStandardMaterial;
+    if (!std.isMeshStandardMaterial) continue;
+    if (std.emissive && std.emissive.getHex() !== 0) c.lamp = true;
+    if (std.transparent || std.opacity < 0.95 || /window|glass/i.test(mat.name)) c.glass = true;
+  }
+  // The dominant non-lamp, non-glass material is the paint. (The source
+  // asset ships mirror-chrome PAINT — metalness ~1 — so paint is picked by
+  // vertex count first, chrome by metalness only among the leftovers.)
+  let paintMat: THREE.Material | null = null;
+  let best = 0;
+  for (const [mat, c] of cls) {
+    if (c.lamp || c.glass) continue;
+    if (c.count > best) { best = c.count; paintMat = mat; }
+  }
+  return { cls, paintMat, box };
+}
+
+function restyleBody(
+  body: THREE.Mesh[],
+  cls: Map<THREE.Material, BodyClass>,
+  paintMat: THREE.Material | null,
+  box: THREE.Box3,
+): { headLamps: LampInfo[]; tailLamps: LampInfo[] } {
+  const midZ = (box.min.z + box.max.z) / 2; // shell space: front is -Z
+  const headLamps: LampInfo[] = [];
+  const tailLamps: LampInfo[] = [];
+  // roughnessMap needs UVs on every paint mesh; skip the map if any lacks them.
+  let roughMap: THREE.Texture | null = null;
+  if (paintMat) {
+    let uvOk = true;
+    for (const m of body) {
+      if ((m.material as THREE.Material) === paintMat && !m.geometry.getAttribute('uv')) { uvOk = false; break; }
+    }
+    if (uvOk) roughMap = paintRoughnessTexture();
+  }
+  const swap = new Map<THREE.Material, THREE.Material>();
+  const center = new THREE.Vector3();
+  for (const m of body) {
+    const src = m.material as THREE.MeshStandardMaterial;
+    if (!src.isMeshStandardMaterial) continue;
+    const c = cls.get(src)!;
+    if (c.lamp) {
+      // House clamp (unchanged from Phase 8): the asset ships light bars at
+      // emissiveIntensity > 1 — above the pinned 1.0 bloom threshold — so
+      // white lamps stay at 0.85 (bright surface, no halo) and coloured at
+      // 1.1 (faint excess, taillights still halo at night).
+      const e = src.emissive!;
+      const lum = 0.2126 * e.r + 0.7152 * e.g + 0.0722 * e.b;
+      const base = Math.min(src.emissiveIntensity, lum > 0.5 ? 0.85 : 1.1);
+      src.emissiveIntensity = base;
+      if (src.color) capNearWhite(src.color);
+      m.geometry.boundingBox!.getCenter(center);
+      (center.z < midZ ? headLamps : tailLamps).push({ mat: src, base });
+      continue;
+    }
+    let out: THREE.Material;
+    if (src === paintMat) {
+      const p = new THREE.MeshPhysicalMaterial({
+        color: src.color ? src.color.clone() : new THREE.Color(0xbfc3c9),
+        map: src.map ?? null,
+        metalness: 0.7, roughness: 0.3, roughnessMap: roughMap,
+        clearcoat: 1.0, clearcoatRoughness: 0.05,
+        envMapIntensity: 1.2, side: src.side,
+      });
+      if (p.color) capNearWhite(p.color);
+      out = p;
+    } else if (c.glass) {
+      // Cheap dark glass: opacity blend, NO transmission pass (transmission
+      // would force an extra scene render per frame).
+      out = new THREE.MeshPhysicalMaterial({
+        color: 0x121a28, metalness: 0, roughness: 0.08,
+        transparent: true, opacity: 0.55, envMapIntensity: 1.2, side: src.side,
+      });
+    } else if (src.metalness >= 0.55) {
+      // chrome / polished trim: mirrors, surrounds, exhaust hardware.
+      const ch = new THREE.MeshStandardMaterial({
+        color: src.color ? src.color.clone() : new THREE.Color(0x84898f),
+        map: src.map ?? null,
+        metalness: 1.0, roughness: 0.16, envMapIntensity: 1.2, side: src.side,
+      });
+      if (ch.color) capNearWhite(ch.color);
+      out = ch;
+    } else {
+      // dark trim / carbon: keeps its source colour, satin finish.
+      const dk = new THREE.MeshStandardMaterial({
+        color: src.color ? src.color.clone() : new THREE.Color(0x14161c),
+        map: src.map ?? null,
+        metalness: 0.25, roughness: 0.5, envMapIntensity: 0.8, side: src.side,
+      });
+      if (dk.color) capNearWhite(dk.color);
+      out = dk;
+    }
+    const prev = swap.get(src);
+    if (prev) m.material = prev;
+    else { m.material = out; swap.set(src, out); src.dispose(); }
+  }
+  return { headLamps, tailLamps };
+}
+
+// ── detail extras (splitter / skirts / diffuser / exhaust / lenses / vents) ─
+function buildHeroExtras(
+  body: THREE.Mesh[], wheels: HeroWheel[], box: THREE.Box3, headLamps: LampInfo[],
+): HeroExtras {
+  const group = new THREE.Group();
+  group.name = 'heroExtras';
+  const lenZ = box.max.z - box.min.z;
+  const noseZ = box.min.z;
+  const tailZ = box.max.z;
+  const wBox = box.max.x - box.min.x;
+
+  // Axle positions from the wheel nodes (front = -Z after forwardFlip).
+  const fronts = wheels.filter((w) => w.front);
+  const rears = wheels.filter((w) => !w.front);
+  const frontAxleZ = avg(fronts.map((w) => w.center.z));
+  const rearAxleZ = avg(rears.map((w) => w.center.z));
+
+  // ONE vertex pass over the body anchors every detail: nose deck height +
+  // width (headlights/splitter), centreline hood height (vents — the centre
+  // filter keeps fender crowns out), sill width (skirts), rear width
+  // (diffuser/exhaust). Load-time only; zero per-frame cost.
+  const noseCut = noseZ + lenZ * 0.22;
+  const hoodCut = frontAxleZ + 0.55;
+  const sillLo = frontAxleZ - 0.3;
+  const sillHi = rearAxleZ + 0.3;
+  const tailCut = tailZ - 0.7;
+  const centreFilter = wBox * 0.18;
+  let noseY = -Infinity, noseW = -Infinity;
+  let hoodY = -Infinity;
+  let sillW = -Infinity, rearW = -Infinity;
+  for (const m of body) {
+    const pos = m.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = pos.array as Float32Array;
+    for (let i = 0; i < pos.count; i++) {
+      const x = arr[i * 3], y = arr[i * 3 + 1], z = arr[i * 3 + 2];
+      const ax = Math.abs(x);
+      if (z < noseCut) {
+        if (y > noseY) noseY = y;
+        if (ax > noseW) noseW = ax;
+      } else if (z < hoodCut) {
+        if (ax < centreFilter && y > hoodY) hoodY = y;
+      }
+      if (z >= sillLo && z <= sillHi && y >= 0.08 && y <= 0.6 && ax > sillW) sillW = ax;
+      if (z > tailCut && ax > rearW) rearW = ax;
+    }
+  }
+  if (!Number.isFinite(noseY)) noseY = box.max.y * 0.62;
+  if (!Number.isFinite(hoodY)) hoodY = box.max.y * 0.5;
+  if (!Number.isFinite(noseW)) noseW = wBox / 2;
+  if (!Number.isFinite(sillW)) sillW = wBox / 2;
+  if (!Number.isFinite(rearW)) rearW = wBox / 2;
+
+  const mark = <T extends { userData: unknown }>(g: T): T => { (g.userData as Record<string, unknown>).shared = true; return g; };
+  const aeroMat = mark(new THREE.MeshStandardMaterial({
+    color: 0x14161c, metalness: 0.3, roughness: 0.55, envMapIntensity: 0.7,
+  }));
+  const exhaustMat = mark(new THREE.MeshStandardMaterial({
+    color: 0x84898f, metalness: 1.0, roughness: 0.22, envMapIntensity: 1.1,
+    emissive: 0xff5a1e, emissiveIntensity: 0,
+  }));
+  const lensMat = mark(new THREE.MeshStandardMaterial({
+    color: 0x1a2028, metalness: 0.2, roughness: 0.12, envMapIntensity: 1.0,
+    emissive: 0xcfe6ff, emissiveIntensity: 0,
+  }));
+
+  // Aero kit — splitter, skirts, diffuser, hood vents: ONE merged mesh (one
+  // draw call). All parts are static in shell space, so placement is baked
+  // into the geometry instead of per-mesh transforms.
+  const aeroParts: THREE.BufferGeometry[] = [
+    // front splitter — hugs the nose underside.
+    new THREE.BoxGeometry(noseW * 1.76, 0.035, 0.42).translate(0, 0.05, noseZ + 0.19),
+  ];
+  // side skirts — pair between the axles.
+  const skirtLen = Math.abs(rearAxleZ - frontAxleZ) + 0.5;
+  const skirtMidZ = (frontAxleZ + rearAxleZ) / 2;
+  const skirtX = sillW - 0.03;
+  aeroParts.push(
+    new THREE.BoxGeometry(0.07, 0.11, skirtLen).translate(-skirtX, 0.12, skirtMidZ),
+    new THREE.BoxGeometry(0.07, 0.11, skirtLen).translate(skirtX, 0.12, skirtMidZ),
+  );
+  // rear diffuser — plate + fins.
+  aeroParts.push(
+    new THREE.BoxGeometry(rearW * 1.4, 0.03, 0.34).translate(0, 0.05, tailZ - 0.16),
+  );
+  for (const fx of [-0.3, -0.1, 0.1, 0.3]) {
+    aeroParts.push(
+      new THREE.BoxGeometry(0.045, 0.13, 0.3).translate(rearW * 2 * fx, 0.11, tailZ - 0.14),
+    );
+  }
+  // hood vents — slats sunk into the measured centreline hood.
+  const ventZ = THREE.MathUtils.clamp(frontAxleZ + 0.25, noseCut + 0.1, hoodCut - 0.1);
+  aeroParts.push(
+    new THREE.BoxGeometry(0.14, 0.03, 0.4).translate(-0.17, hoodY - 0.005, ventZ),
+    new THREE.BoxGeometry(0.14, 0.03, 0.4).translate(0.17, hoodY - 0.005, ventZ),
+  );
+  group.add(new THREE.Mesh(mark(mergeGeometries(aeroParts, false)!), aeroMat));
+
+  // Exhaust tips — merged pair; emissive heat comes from setExhaustHeat.
+  const tipX = rearW * 0.22;
+  group.add(new THREE.Mesh(mark(mergeGeometries([
+    new THREE.CylinderGeometry(0.05, 0.055, 0.16, 10).rotateX(Math.PI / 2).translate(-tipX, 0.24, tailZ - 0.02),
+    new THREE.CylinderGeometry(0.05, 0.055, 0.16, 10).rotateX(Math.PI / 2).translate(tipX, 0.24, tailZ - 0.02),
+  ], false)!), exhaustMat));
+
+  // Headlight lenses — merged pair at the measured nose deck; the
+  // setLightsOn gate owns their emissiveIntensity.
+  const lensY = Math.max(0.3, noseY * 0.85);
+  group.add(new THREE.Mesh(mark(mergeGeometries([
+    new THREE.BoxGeometry(0.4, 0.07, 0.06).translate(-noseW * 0.6, lensY, noseZ + 0.02),
+    new THREE.BoxGeometry(0.4, 0.07, 0.06).translate(noseW * 0.6, lensY, noseZ + 0.02),
+  ], false)!), lensMat));
+
+  const extras: HeroExtras = {
+    group,
+    setLightsOn(on: boolean): void {
+      lensMat.emissiveIntensity = on ? 0.85 : 0;
+      for (const l of headLamps) l.mat.emissiveIntensity = on ? l.base : l.base * 0.12;
+    },
+    setExhaustHeat(v: number): void {
+      exhaustMat.emissiveIntensity = THREE.MathUtils.clamp(v, 0, 1) * 0.9;
+    },
+  };
+  // Baseline: lamps dark until the integrator gates them on for night moods.
+  extras.setLightsOn(false);
+  return extras;
+}
+
 export async function loadHeroCar(url: string): Promise<HeroCar> {
   // The processed asset is Draco-compressed (public/draco carries three's
   // decoder, copied from node_modules — offline-safe, lazy: boot payload
@@ -97,44 +414,6 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
     const merged = mergeGeometries(geos, false);
     if (merged) body.push(new THREE.Mesh(merged, mat));
   }
-  // Material sanity: the source asset ships mirror-chrome paint and trim
-  // (metalness ~1, roughness ~0.1, clearcoat), which reflects the sky dome as
-  // a nuclear white blob and throws sun-glint starbursts through the bloom
-  // pass. Floor the roughness, cap metalness and env intensity, drop the
-  // clearcoat — the car keeps its silhouette and colour, stops being a mirror.
-  const seenMat = new Set<THREE.Material>();
-  for (const m of body) {
-    const mats = Array.isArray(m.material) ? m.material : [m.material];
-    for (const mat of mats) {
-      if (seenMat.has(mat)) continue;
-      seenMat.add(mat);
-      const s = mat as THREE.MeshStandardMaterial;
-      if (!s.isMeshStandardMaterial) continue;
-      // 0.6 / 0.1 / 0.3: at the low mood sun (4° elevation) any metallic lobe
-      // peaks far above the bloom threshold and the mirror-aligned view blobs
-      // the whole car front. Real car paint is a dielectric (pigment +
-      // clearcoat), so metalness ~0.1 keeps a hint of sheen and kills the
-      // glint; roughness 0.6 satin; env 0.3 trims the sky reflection.
-      s.roughness = Math.max(s.roughness, 0.6);
-      s.metalness = Math.min(s.metalness, 0.1);
-      s.envMapIntensity = Math.min(s.envMapIntensity, 0.3);
-      const pc = s as THREE.MeshPhysicalMaterial;
-      if (pc.clearcoat !== undefined) pc.clearcoat = 0;
-      // The asset ships light bars at emissiveIntensity > 1 — above the 1.0
-      // bloom threshold — so every front-facing view bloomed the headlights
-      // into a white blob (operator: "I get blinded every time it starts").
-      // White lamps stay under threshold (bright surface, no halo); coloured
-      // lamps keep a faint 0.1 excess so taillights still halo at night.
-      if (s.emissive && s.emissive.getHex() !== 0) {
-        const e = s.emissive;
-        const lum = 0.2126 * e.r + 0.7152 * e.g + 0.0722 * e.b;
-        s.emissiveIntensity = Math.min(s.emissiveIntensity ?? 1, lum > 0.5 ? 0.85 : 1.1);
-      }
-      // See capNearWhite: sunlit near-white surfaces must stay under the
-      // pinned 1.0 bloom threshold.
-      if (s.color) capNearWhite(s.color);
-    }
-  }
 
   // ── wheels: the "Circle*" rig meshes, clustered into 4 corners ────────────
   // The source rig's naming can't pick wheels: names get sanitised (spaces →
@@ -145,6 +424,12 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   // quadrant of their centre. Names only settle front-vs-rear, via the owning
   // ancestor (steer pivots for the front pair, a back pivot for the rear).
   // Brake discs live beside the wheels and stay out — they hide in the well.
+  //
+  // Realism pass: prims are additionally split by luminance — dark prims bake
+  // to the tyre geometry (rubber material), bright prims to the rim geometry
+  // (metallic material, parented to the tyre mesh by the controller). If the
+  // asset's wheels can't be split (one tone), rimGeometry stays undefined and
+  // the old single vertex-coloured wheel path is used.
   const underBody = (o: THREE.Object3D): boolean => {
     for (let p = o.parent; p && p !== root; p = p.parent) if (p === bodyRoot) return true;
     return false;
@@ -180,7 +465,8 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   for (const meshes of corners.values()) {
 
     const box = new THREE.Box3();
-    const prims: { geo: THREE.BufferGeometry; color: THREE.Color }[] = [];
+    const tyrePrims: { geo: THREE.BufferGeometry; color: THREE.Color }[] = [];
+    const rimPrims: { geo: THREE.BufferGeometry; color: THREE.Color }[] = [];
     for (const mesh of meshes) {
       const W = new THREE.Matrix4().copy(mesh.matrixWorld);
       const geo = mesh.geometry;
@@ -192,11 +478,12 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
         if (count <= 0) continue;
         const pg = primGeometry(geo, g.start, count).applyMatrix4(W);
         const mat = mats[g.materialIndex ?? 0] as THREE.MeshStandardMaterial | undefined;
-        // Wheel prims bake to vertex colours, so the shell clamp above never
-        // sees them — cap here too (white rims bloomed at every wheel arch).
+        // Wheel prims bake to vertex colours, so the shell restyle never sees
+        // them — cap here too (white rims bloomed at every wheel arch).
         const col = mat?.color ? mat.color.clone() : new THREE.Color(0x222222);
         capNearWhite(col);
-        prims.push({ geo: pg, color: col });
+        const lum = 0.2126 * col.r + 0.7152 * col.g + 0.0722 * col.b;
+        (lum < 0.2 ? tyrePrims : rimPrims).push({ geo: pg, color: col });
         const pa = pg.getAttribute('position') as THREE.BufferAttribute;
         for (let i = 0; i < pa.count; i++) box.expandByPoint(new THREE.Vector3(pa.getX(i), pa.getY(i), pa.getZ(i)));
       }
@@ -208,10 +495,19 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
     if (axle === 'y') fix.makeRotationZ(Math.PI / 2);
     else if (axle === 'z') fix.makeRotationY(Math.PI / 2);
     const toPivot = fix.clone().multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z));
-    for (const p of prims) paint(p.geo.applyMatrix4(toPivot), p.color);
+    for (const p of tyrePrims) paint(p.geo.applyMatrix4(toPivot), p.color);
+    for (const p of rimPrims) paint(p.geo.applyMatrix4(toPivot), p.color);
+    const split = tyrePrims.length > 0 && rimPrims.length > 0;
+    const geometry = split
+      ? mergeGeometries(tyrePrims.map((p) => p.geo), false)!
+      : mergeGeometries([...tyrePrims, ...rimPrims].map((p) => p.geo), false)!;
+    const rimGeometry = split
+      ? mergeGeometries(rimPrims.map((p) => p.geo), false)!
+      : undefined;
     wheels.push({
       center,
-      geometry: mergeGeometries(prims.map((p) => p.geo), false)!,
+      geometry,
+      rimGeometry,
       front: frontOf(meshes[0]),
     });
   }
@@ -238,7 +534,7 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   // needs the same scale as the body (flip * pre), else wheels render ~40 %
   // oversized and punch through the bodywork.
   const geomFix = flip.clone().multiply(pre);
-  for (const w of wheels) { w.center.applyMatrix4(toShell); w.geometry.applyMatrix4(geomFix); }
+  for (const w of wheels) { w.center.applyMatrix4(toShell); w.geometry.applyMatrix4(geomFix); if (w.rimGeometry) w.rimGeometry.applyMatrix4(geomFix); }
 
   // front must face -Z (car forward): steer/rear z ordering decides the flip
   const frontZ = avg(wheels.filter((w) => w.front).map((w) => w.center.z));
@@ -261,20 +557,10 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   for (const m of body) m.geometry.applyMatrix4(lift);
   for (const w of wheels) w.center.applyMatrix4(lift);
 
-  return { body, wheels, forwardFlip };
-}
+  // ── realism pass: restyle materials in shell space, then hang the details ─
+  const { cls, paintMat, box } = classifyBody(body);
+  const { headLamps } = restyleBody(body, cls, paintMat, box);
+  const extras = buildHeroExtras(body, wheels, box, headLamps);
 
-/**
- * House clamp helper: near-white albedo (~0.9) multiplied by sunset
- * irradiance lands above the pinned 1.0 bloom threshold, so an ordinary
- * sunlit white surface haloed (title orbit "rim glow" / "blinded on start").
- * The cap is per-channel-luminance: the sunset key's warm red channel (~1.7)
- * times a 0.65-albedo surface still crossed 1.0 and pooled warm under the
- * sills, so the cap target is 0.55 — white paint still reads white under
- * sunset light, lit radiance stays under threshold. Applied to shell
- * materials AND wheel vertex colours.
- */
-function capNearWhite(c: THREE.Color): void {
-  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-  if (lum > 0.55) c.multiplyScalar(0.55 / lum);
+  return { body, wheels, forwardFlip, extras };
 }

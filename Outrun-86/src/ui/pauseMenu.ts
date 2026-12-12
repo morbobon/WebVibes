@@ -6,6 +6,7 @@
 // QUIT TO TITLE. DOM-event-driven only — the render loop never touches it.
 
 import type { SettingsSave, TierPref } from '../game/save';
+import { SONGS, SONG_IDS, type SongId } from '../audio/songs';
 
 export interface PauseMenuHooks {
   getSettings(): SettingsSave;
@@ -25,6 +26,7 @@ export class PauseMenu {
   private readonly sliders: Record<SliderKey, HTMLInputElement>;
   private readonly checks: Record<CheckKey, HTMLInputElement>;
   private readonly tierSel: HTMLSelectElement;
+  private readonly songSel: HTMLSelectElement;
   private isOpen = false;
 
   constructor(private readonly hooks: PauseMenuHooks) {
@@ -42,6 +44,7 @@ export class PauseMenu {
           <div class="set-row"><label>MASTER</label><input type="range" min="0" max="100" step="1" data-s="master"><output data-o="master"></output></div>
           <div class="set-row"><label>MUSIC</label><input type="range" min="0" max="100" step="1" data-s="music"><output data-o="music"></output></div>
           <div class="set-row"><label>SFX</label><input type="range" min="0" max="100" step="1" data-s="sfx"><output data-o="sfx"></output></div>
+          <div class="set-row"><label>MUSIC SOURCE</label><select data-s="song"></select></div>
           <div class="set-row"><label>REDUCED MOTION</label><input type="checkbox" data-s="reducedMotion"></div>
           <div class="set-row"><label>COLORBLIND STROBES</label><input type="checkbox" data-s="colorblind"></div>
           <div class="set-row"><label>QUALITY</label><select data-s="tier"><option value="auto">AUTO</option><option value="low">LOW</option><option value="medium">MEDIUM</option><option value="high">HIGH</option></select></div>
@@ -59,6 +62,15 @@ export class PauseMenu {
       colorblind: this.root.querySelector('[data-s="colorblind"]') as HTMLInputElement,
     };
     this.tierSel = this.root.querySelector('[data-s="tier"]') as HTMLSelectElement;
+    this.songSel = this.root.querySelector('[data-s="song"]') as HTMLSelectElement;
+    // Populate MUSIC SOURCE from the song registry (title + id stay in sync
+    // with songs.ts; adding a song there surfaces it here with no UI edit).
+    for (const id of SONG_IDS) {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = SONGS[id].title.toUpperCase();
+      this.songSel.appendChild(opt);
+    }
 
     this.sliders.master.addEventListener('input', () => this.slide('master'));
     this.sliders.music.addEventListener('input', () => this.slide('music'));
@@ -71,6 +83,11 @@ export class PauseMenu {
     });
     this.tierSel.addEventListener('change', () => {
       this.hooks.setTier(this.tierSel.value as TierPref);
+    });
+    // Phase 18: chiptune song selection (M hotkey cycles the same field).
+    this.songSel.addEventListener('change', () => {
+      const id = this.songSel.value as SongId;
+      if (SONG_IDS.includes(id)) this.hooks.setSettings({ song: id });
     });
     const bind = (act: string, fn: () => void): void => {
       this.root.querySelector(`[data-p="${act}"]`)!.addEventListener('pointerdown', (e) => { e.stopPropagation(); fn(); });
@@ -103,6 +120,7 @@ export class PauseMenu {
     this.checks.reducedMotion.checked = s.reducedMotion;
     this.checks.colorblind.checked = s.colorblind;
     this.tierSel.value = this.hooks.getTier();
+    this.songSel.value = s.song;
   }
 
   show(): void {

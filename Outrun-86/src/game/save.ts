@@ -30,6 +30,10 @@ export interface SettingsSave {
   reducedMotion: boolean;
   /** Accessibility: blue/orange strobes instead of red/blue (Week 11). */
   colorblind: boolean;
+  /** Chiptune song selection (phase 18): which bed plays under the engine.
+   *  'theme86' = the O//86 theme, 'mss' = the Magical Sound Shower cover.
+   *  Cycled by the M hotkey or the pause-menu MUSIC SOURCE row. */
+  song: 'theme86' | 'mss';
 }
 
 export interface SaveData {
@@ -49,6 +53,7 @@ const num = (v: unknown, d: number): number =>
 
 export const DEFAULT_SETTINGS: SettingsSave = {
   master: 1, music: 0.7, sfx: 0.9, reducedMotion: false, colorblind: false,
+  song: 'theme86',
 };
 
 const DEFAULTS: SaveData = {
@@ -74,6 +79,7 @@ export function loadSave(): SaveData {
         sfx: num(s?.sfx, DEFAULT_SETTINGS.sfx),
         reducedMotion: s?.reducedMotion === true,
         colorblind: s?.colorblind === true,
+        song: s?.song === 'mss' ? 'mss' : 'theme86',
       },
     };
   } catch {

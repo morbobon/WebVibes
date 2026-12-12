@@ -807,6 +807,56 @@ loop".
   `tsc --noEmit` strict clean, threshold untouched. Card shot swapped to the
   SSR diffusion frame.
 
+## Phase 18 — "much more realistic and full alive" pass (2026-12-12)
+
+Operator directive: multilayer textures, SSAO (shipped 15/16), environment
+mapping, dirt/weathering (perlin noise + decals), fog, smoke, skid marks,
+haze, lens flares, ~100× vegetation, wider roads with opposing traffic,
+vastly improved cars, plus all tracks as closed circuits and zone-varied
+terrain. Five parallel batches (road & circuit / green & ground /
+atmosphere & FX / cars / chiptune) + integrator wiring in main.ts.
+
+- **Road & circuit (R):** all six stage spines closed with verified seam
+  surgery (naive-close hairpins 141–150° → seam angles 0.0–1.9°, C¹ closed
+  Catmull-Rom, duplicate-seam gap 0.0); roadWidth 16–18 with derived 4-lane
+  markings (double-yellow centre, lane dashes, per-lane wear) and
+  width-scaled rival stagger / police BLOCK_SLOTS; ~20 wrap sites fixed
+  (banking, nearestIndex, poseAt, chunkOf, ChunkRing circular window,
+  builder seam samples, rival/police/traffic wrap arithmetic). The
+  phase-14/17 `reflectUniforms` + slick mirror/SSR injection was dropped
+  mid-rewrite and restored verbatim from git HEAD after the integration
+  audit caught it (wet roads would have rendered flat).
+- **Green & ground (G):** `zones.ts` seam-safe zone tables + `vegetation.ts`
+  instanced scatter (grass/broadleaf/conifer/rock, ≤6 draws/chunk, wind sway
+  on one shared uniform); ~44× overall instance count (forest belts 25–295×
+  baseline); zone-banded terrain palettes + roughness weathering via
+  `onBeforeCompile`; contact-decal corridor clearance guaranteed.
+- **Atmosphere & FX (F):** `lensFlarePass` (soft-knee ghosts + streaks,
+  inserted between Bloom and Output), `HazeBands` (3 horizon rings, per-mood
+  palette), pooled skidmark ribbon (400 quads) + smoke/dust pool (200
+  instanced), vehicle slip/burnout telemetry getters; worst case +6 draws /
+  ~0.5–0.85 ms. Integration caught + fixed a GLSL bug in the flare pass
+  (`extract(vec4)` call sites needed `.rgb` — the shader failed to compile
+  and the composer chain rendered black; tsc cannot compile GLSL).
+- **Cars (H):** bloom-house clamps intentionally re-opened for clearcoat
+  paint (metalness 0.7, clearcoat 1.0, grain roughness), glass/chrome/rims,
+  aero kit + exhaust tips + headlight lenses, brake-disc glow, per-mood PMREM
+  car environment (`applyEnvironment` after `sky.setMood`), `setLightsOn` at
+  night/dusk, per-frame `setExhaustHeat`.
+- **Chiptune:** song registry (`songs.ts`) + a faithful Magical Sound Shower
+  cover (`mss-data.ts`, transcribed from the SMS MIDI: 150 BPM, F♯/D♯ region,
+  hook/lead/arp/bass roles); M hotkey + pause-menu MUSIC SOURCE row persist
+  through the meta-save.
+- **Verification:** `tsc --noEmit` strict clean; draw audit city all-pass
+  **688 ≤ 2000** cap; six-track soak **0 new errors**, car + respawn finite on
+  all six; `closed` flag true on all six; opposing civvies visible on rural
+  loops; 0 console errors. Evidence: `evidence/phase18/before|after`
+  six-track spawn pairs.
+- **Polish items filed:** bright-mood ridge/valley silhouette reads as a dark
+  horizon band (haze re-grade vs retuned fog); sunset title sun blooms into a
+  large blob (sun + flare + env glow stacking); FPS 13–46 on this software-GL
+  box (target-hardware measurement pending, BACKLOG #5).
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

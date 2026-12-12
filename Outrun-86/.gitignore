@@ -8,3 +8,6 @@ node_modules/
 # wrangler local dev state (miniflare cache, bundled worker tmp) â€” never commit
 .wrangler/
 
+
+# throwaway probe build for browser-verification screenshots — never commit
+dist-probe/

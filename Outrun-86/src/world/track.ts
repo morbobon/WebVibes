@@ -12,19 +12,8 @@ export interface SpineSample {
   s: number;                 // arc length from start
 }
 
-export interface ColliderBox {
-  /** Half extents (x, y, z) in local space. */
-  he: [number, number, number];
-  /** World translation. */
-  t: [number, number, number];
-  /** Yaw (rad) about +Y; local +Z aligned to the segment. */
-  yaw: number;
-}
-
 export interface ColliderSpec {
-  geo?: THREE.BufferGeometry;
-  /** Static cuboid chain (barrier walls); mutually exclusive with geo. */
-  boxes?: ColliderBox[];
+  geo: THREE.BufferGeometry;
   surface: SurfaceId;
 }
 
@@ -44,16 +33,28 @@ const ringFwd = new THREE.Vector3();
  * The spline spine: resampled Catmull-Rom with arc-length table, frames and
  * curvature-driven banking (TDD §4.1). Owns surface lookup + poses; geometry
  * generation lives in the chunk builders (track/terrain/props).
+ *
+ * CLOSED spines (def.closed) are lap circuits: the curve is a closed
+ * Catmull-Rom and the sampler emits a DUPLICATED seam sample — sample n ≡
+ * sample 0 (identical position AND tangent; closed CR is C1), so unique
+ * samples = samples.length − 1 (TrackSpine.uniqueCount). Every index path
+ * that can reach across the seam (banking windows, nearest-sample search,
+ * poseAt, chunkOf, ChunkRing windows) wraps modulo uniqueCount; the chunk
+ * builders keep their `min(samples.length − 1, i0 + per)` windows untouched,
+ * so the seam-straddling tail chunk renders correctly (its last sample IS
+ * the seam sample).
  */
 export class TrackSpine {
   readonly samples: SpineSample[] = [];
   readonly curve: THREE.CatmullRomCurve3;
   readonly length: number;
   readonly chunkCount: number;
+  /** Unique sample count; closed spines duplicate the seam sample (n ≡ 0). */
+  readonly uniqueCount: number;
 
   constructor(readonly def: TrackDef) {
     const pts = def.points.map(([x, z]) => new THREE.Vector3(x, 0, z));
-    this.curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
+    this.curve = new THREE.CatmullRomCurve3(pts, def.closed, 'catmullrom', 0.5);
     this.length = this.curve.getLength();
     const n = Math.max(64, Math.round(this.length / def.sampleSpacing));
     const p = new THREE.Vector3();
@@ -70,26 +71,49 @@ export class TrackSpine {
         bank: 0, curvature: 0, t, s: t * this.length,
       });
     }
+    // Closed curves wrap: getPointAt(1)/getTangentAt(1) land exactly on
+    // sample 0 → the loop above already emitted the duplicated seam sample.
+    this.uniqueCount = def.closed ? this.samples.length - 1 : this.samples.length;
     this.computeBanking();
     this.chunkCount = Math.max(1, Math.ceil(n / Math.round(def.chunkLength / def.sampleSpacing)));
   }
 
   /** Signed curvature from tangent deltas, then superelevation (clamped ±maxBank). */
   private computeBanking(): void {
+    const closed = this.def.closed;
     const n = this.samples.length;
+    const nu = this.uniqueCount;
     const k: number[] = new Array(n).fill(0);
-    for (let i = 1; i < n - 1; i++) {
-      const b = this.samples[i], c = this.samples[i + 1];
-      const cross = b.tx * c.tz - b.tz * c.tx;      // 2D tangent cross
-      const dot = b.tx * c.tx + b.tz * c.tz;
-      const seg = Math.hypot(c.x - b.x, c.z - b.z) || 1;
-      k[i] = Math.atan2(cross, dot) / seg;
+    if (closed) {
+      // Periodic: segment (i, i+1) for every unique sample — the duplicated
+      // seam sample (index nu) closes the ring, so k[0] and k[nu−1] see the
+      // seam segments too.
+      for (let i = 0; i < nu; i++) {
+        const b = this.samples[i], c = this.samples[i + 1];
+        const cross = b.tx * c.tz - b.tz * c.tx;      // 2D tangent cross
+        const dot = b.tx * c.tx + b.tz * c.tz;
+        const seg = Math.hypot(c.x - b.x, c.z - b.z) || 1;
+        k[i] = Math.atan2(cross, dot) / seg;
+      }
+    } else {
+      for (let i = 1; i < n - 1; i++) {
+        const b = this.samples[i], c = this.samples[i + 1];
+        const cross = b.tx * c.tz - b.tz * c.tx;      // 2D tangent cross
+        const dot = b.tx * c.tx + b.tz * c.tz;
+        const seg = Math.hypot(c.x - b.x, c.z - b.z) || 1;
+        k[i] = Math.atan2(cross, dot) / seg;
+      }
     }
     for (let i = 0; i < n; i++) {
-      const lo = Math.max(0, i - 8), hi = Math.min(n - 1, i + 8);
-      let sum = 0;
-      for (let j = lo; j <= hi; j++) sum += k[j];
-      const curv = sum / (hi - lo + 1);
+      let sum = 0, count = 0;
+      if (closed) {
+        // ±8 window wraps modulo the unique count (seam samples included).
+        for (let d = -8; d <= 8; d++) { sum += k[((i + d) % nu + nu) % nu]; count++; }
+      } else {
+        const lo = Math.max(0, i - 8), hi = Math.min(n - 1, i + 8);
+        for (let j = lo; j <= hi; j++) { sum += k[j]; count++; }
+      }
+      const curv = sum / count;
       this.samples[i].curvature = curv;
       this.samples[i].bank = THREE.MathUtils.clamp(
         Math.atan(curv * this.def.bankK), -this.def.maxBank, this.def.maxBank,
@@ -99,13 +123,17 @@ export class TrackSpine {
 
   get roadWidth(): number { return this.def.roadWidth; }
 
-  /** Nearest sample index, moving-hint window with full-scan fallback. */
+  /** Nearest sample index, moving-hint window with full-scan fallback.
+   *  Closed spines wrap the hint window modulo the unique count (a car just
+   *  past the seam still finds its nearest sample across it). */
   nearestIndex(x: number, z: number, hint: number): number {
+    const closed = this.def.closed;
     const n = this.samples.length;
+    const nu = this.uniqueCount;
     const scan = (from: number, to: number): { index: number; dist: number } => {
       let best = from, bestD = Infinity;
       for (let q = from; q <= to; q++) {
-        const i = THREE.MathUtils.clamp(q, 0, n - 1);
+        const i = closed ? ((q % nu) + nu) % nu : THREE.MathUtils.clamp(q, 0, n - 1);
         const s = this.samples[i];
         const d = (s.x - x) * (s.x - x) + (s.z - z) * (s.z - z);
         if (d < bestD) { bestD = d; best = i; }
@@ -113,7 +141,7 @@ export class TrackSpine {
       return { index: best, dist: bestD };
     };
     let found = scan(hint - 16, hint + 16);
-    if (found.dist > 120 * 120) found = scan(0, n - 1);
+    if (found.dist > 120 * 120) found = scan(0, nu - 1);
     return found.index;
   }
 
@@ -129,17 +157,26 @@ export class TrackSpine {
     return { surface, lateral, index };
   }
 
-  /** Pose (position + yaw) at a sample index; y is the road surface. */
+  /** Pose (position + yaw) at a sample index; y is the road surface.
+   *  Closed spines wrap the index modulo the unique count. */
   poseAt(index: number, out?: THREE.Vector3): { pos: THREE.Vector3; yaw: number } {
-    const s = this.samples[THREE.MathUtils.clamp(index, 0, this.samples.length - 1)];
+    const i = this.def.closed
+      ? ((index % this.uniqueCount) + this.uniqueCount) % this.uniqueCount
+      : THREE.MathUtils.clamp(index, 0, this.samples.length - 1);
+    const s = this.samples[i];
     const pos = out ?? new THREE.Vector3();
     pos.set(s.x, 1.0, s.z);
     return { pos, yaw: Math.atan2(-s.tx, -s.tz) };
   }
 
   chunkOf(index: number): number {
-    const per = Math.round(this.def.chunkLength / this.def.sampleSpacing);
-    return Math.floor(index / per);
+    const per = this.samplesPerChunk();
+    let i = index;
+    if (this.def.closed) {
+      const nu = this.uniqueCount;
+      i = ((i % nu) + nu) % nu;
+    }
+    return Math.min(this.chunkCount - 1, Math.floor(i / per));
   }
   samplesPerChunk(): number {
     return Math.round(this.def.chunkLength / this.def.sampleSpacing);
@@ -159,15 +196,29 @@ const ROAD_BASE: Record<SurfaceId, string> = {
   snow: '#c9d3dd',    // packed snow
   ice: '#a9c8da',     // frozen-lake blue
 };
-/** Tiled procedural road strip per surface: dashed centre line + solid edges. */
-function makeRoadTexture(surf: SurfaceId): THREE.CanvasTexture {
-  // Phase 7: 256×512 (2× the old tile) with patch variation, denser aggregate
-  // and wheel-path wear — the old 128×256 read as chunky billboards at speed.
-  // The tile still spans ~24 m of road (vScale in buildRoadChunk); the dash
-  // cycle is now 12 m (3.2 m dash / 8.8 m gap), real highway proportion.
-  // Operator screenshot (2026-12-12): at 256×512 the strip carried ~21 px/m and
-  // the night-rain city road read as a blurry mess. 512×1024 doubles texel
-  // density; drawing happens in the old coordinate space via g.scale.
+/**
+ * Tiled procedural road strip per surface, scaled to the ribbon width:
+ * pxPerM = 256/roadWidth maps metres into the 256-px-wide drawing space, so
+ * every marking lands at its real-world offset — edge lines centred
+ * ±(W/2 − 0.4), centre DOUBLE solid line (two 0.12 m lines 0.3 m apart, warm
+ * yellow) splitting the opposing flows, dashed white lane separators at ±W/4
+ * (3 m dash / 9 m gap), and wheel-path wear ±0.85 m around EACH lane centre.
+ * Lanes derive from the width (stage circuits ≥ 14 m are 4-lane, the 12 m
+ * drag strip 2-lane), which is why the material cache key only needs
+ * roadWidth. Vertically the tile spans 24 m of road at a fixed 21.33 px/m
+ * (512 px) regardless of width; buildRoadChunk drives v from the global arc
+ * length, so the tile phase is continuous across chunks — and across the
+ * seam on closed spines (integer tile count ⇒ v(seam) ≡ 0 mod 1).
+ */
+function makeRoadTexture(surf: SurfaceId, roadWidth: number): THREE.CanvasTexture {
+  // Phase 7: 512×1024 with patch variation, denser aggregate and wheel-path
+  // wear — the old 128×256 read as chunky billboards at speed. Operator
+  // screenshot (2026-12-12): 512×1024 doubles texel density; drawing happens
+  // in the 256×512 coordinate space via g.scale.
+  const pxPerM = 256 / roadWidth;   // horizontal: metres → drawing px
+  const vpxPerM = 512 / 24;         // vertical: the tile spans 24 m of road
+  const px = (m: number): number => m * pxPerM;
+  const lanes = roadWidth >= 14 ? 4 : 2;  // stage circuits 4-lane, drag 2-lane
   const c = document.createElement('canvas');
   c.width = 512; c.height = 1024;
   const g = c.getContext('2d')!;
@@ -177,13 +228,13 @@ function makeRoadTexture(surf: SurfaceId): THREE.CanvasTexture {
   const light = surf === 'snow' || surf === 'ice';
   // large-scale patch variation (repaved panels, sun fade)
   for (let i = 0; i < 26; i++) {
-    const px = Math.random() * 256, py = Math.random() * 512;
+    const px0 = Math.random() * 256, py = Math.random() * 512;
     const pr = 20 + Math.random() * 60;
-    const grad = g.createRadialGradient(px, py, 0, px, py, pr);
+    const grad = g.createRadialGradient(px0, py, 0, px0, py, pr);
     grad.addColorStop(0, Math.random() < 0.5 ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.07)');
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     g.fillStyle = grad;
-    g.fillRect(px - pr, py - pr, pr * 2, pr * 2);
+    g.fillRect(px0 - pr, py - pr, pr * 2, pr * 2);
   }
   // aggregate speckle; snow/ice get light grains, asphalt-family dark ones
   for (let i = 0; i < 2600; i++) {
@@ -192,23 +243,47 @@ function makeRoadTexture(surf: SurfaceId): THREE.CanvasTexture {
     g.fillStyle = light ? `rgba(${v},${v + 4},${v + 8},${a})` : `rgba(${v},${v + 5},${v + 12},${a})`;
     g.fillRect(Math.random() * 256, Math.random() * 512, 2, 2);
   }
-  // wheel-path wear: two darker bands under the tyre tracks (±0.85 m ≈ ±18 px
-  // at 21.3 px/m across the 12 m ribbon)
+  // wheel-path wear: one darker band (±0.85 m) under the tyre tracks of EACH
+  // lane — the ribbon carries opposing traffic, so both directions wear it
   if (!light) {
-    for (const wx of [110, 146]) {
-      const grad = g.createLinearGradient(wx - 13, 0, wx + 13, 0);
+    const hw = px(0.85);
+    for (let li = 0; li < lanes; li++) {
+      const wx = 128 + (-(roadWidth / 2) + ((li + 0.5) * roadWidth) / lanes) * pxPerM;
+      const grad = g.createLinearGradient(wx - hw, 0, wx + hw, 0);
       grad.addColorStop(0, 'rgba(0,0,0,0)');
       grad.addColorStop(0.5, 'rgba(0,0,0,0.10)');
       grad.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = grad;
-      g.fillRect(wx - 13, 0, 26, 512);
+      g.fillRect(wx - hw, 0, hw * 2, 512);
     }
   }
-  g.fillStyle = light ? '#eef2f6' : '#d3d8e0'; // edge lines (8 px = 0.37 m)
-  g.fillRect(8, 0, 8, 512);
-  g.fillRect(240, 0, 8, 512);
-  g.fillStyle = light ? '#b9a24a' : '#cfa93c'; // centre dashes, 2 per 24 m tile
-  for (let y = 0; y < 512; y += 256) g.fillRect(122, y, 12, 68);
+  // edge lines: 0.375 m solid, centred ±(W/2 − 0.4)
+  g.fillStyle = light ? '#eef2f6' : '#d3d8e0';
+  const edgeW = px(0.375);
+  for (const ex of [-(roadWidth / 2 - 0.4), roadWidth / 2 - 0.4]) {
+    const cx = 128 + ex * pxPerM;
+    g.fillRect(cx - edgeW / 2, 0, edgeW, 512);
+  }
+  const warm = light ? '#b9a24a' : '#cfa93c';
+  const dashW = px(0.5);
+  if (lanes === 4) {
+    // centre double solid line (two 0.12 m lines, 0.3 m apart) + dashed white
+    // separators at the lane boundaries ±W/4 — 3 m dash / 9 m gap, 2 per tile
+    g.fillStyle = warm;
+    for (const cx0 of [-0.15, 0.15]) {
+      const cx = 128 + cx0 * pxPerM;
+      g.fillRect(cx - px(0.06), 0, px(0.12), 512);
+    }
+    g.fillStyle = light ? '#eef2f6' : '#d3d8e0';
+    for (const sx of [-roadWidth / 4, roadWidth / 4]) {
+      const cx = 128 + sx * pxPerM;
+      for (let y = 0; y < 512; y += 256) g.fillRect(cx - dashW / 2, y, dashW, 3 * vpxPerM);
+    }
+  } else {
+    // 2-lane strip (drag): single dashed centre line, old-school proportion
+    g.fillStyle = warm;
+    for (let y = 0; y < 512; y += 256) g.fillRect(128 - dashW / 2, y, dashW, 3 * vpxPerM);
+  }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -221,16 +296,14 @@ function makeRoadTexture(surf: SurfaceId): THREE.CanvasTexture {
 // module-wide and flagged `userData.shared` so chunk teardown never disposes
 // them (geometry stays per-chunk, disposed normally). `def.surfaces` t-ranges
 // reach both the wheel friction path (collider split in buildRoadChunk) and
-// the visible ribbon.
-// Phase 11 realism: 'wet' is rain-slick asphalt, not damp tarmac — 0.16 lets
-// the PMREM sky env streak across the road the way a water film does (city
-// neon windows read in the reflection at grazing angles). Ice keeps its own
-// lower roughness; everything else stays matte.
+// the visible ribbon. ROAD & CIRCUIT BATCH: the cache key is now
+// `${surf}|${roadWidth}` — the ribbon width drives the marking geometry, so
+// every width gets its own baked strip + material.
 const SURFACE_ROUGH: Record<SurfaceId, number> = {
-  asphalt: 0.95, wet: 0.16, gravel: 0.98, dirt: 0.98, snow: 0.85, ice: 0.3,
+  asphalt: 0.95, wet: 0.55, gravel: 0.98, dirt: 0.98, snow: 0.85, ice: 0.3,
 };
-const surfaceTexs = new Map<SurfaceId, THREE.CanvasTexture>();
-const surfaceMats = new Map<SurfaceId, THREE.MeshStandardMaterial>();
+const surfaceTexs = new Map<string, THREE.CanvasTexture>();
+const surfaceMats = new Map<string, THREE.MeshStandardMaterial>();
 const SURFACE_SEED: Record<SurfaceId, number> = {
   asphalt: 11, wet: 12, gravel: 13, dirt: 14, snow: 15, ice: 16,
 };
@@ -238,7 +311,9 @@ const SURFACE_SEED: Record<SurfaceId, number> = {
 // The kit renders a half-res mirrored scene into its reflection RT; the wet
 // ribbon mixes it in at grazing angles (fresnel × distance fade) so neon
 // towers and lamps streak across rain-slick asphalt the way a water film
-// would. Strength 0 on non-flat tracks skips the pass entirely.
+// would. Strength 0 on non-flat tracks skips the pass entirely. Per-fragment
+// and topology-agnostic — restored verbatim from the phase-17 build (HEAD);
+// closed circuits change nothing here (the ribbon is still just triangles).
 export const reflectUniforms = {
   tReflect: { value: null as THREE.Texture | null },
   uReflectStrength: { value: 0 },
@@ -248,21 +323,19 @@ export const reflectUniforms = {
   uSsrStrength: { value: 0 },
   uResolution: { value: new THREE.Vector2(1, 1) },
 };
-function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
-  let m = surfaceMats.get(surf);
+function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMaterial {
+  const key = `${surf}|${roadWidth}`;
+  let m = surfaceMats.get(key);
   if (!m) {
-    let t = surfaceTexs.get(surf);
-    if (!t) { t = makeRoadTexture(surf); surfaceTexs.set(surf, t); }
+    let t = surfaceTexs.get(key);
+    if (!t) { t = makeRoadTexture(surf, roadWidth); surfaceTexs.set(key, t); }
     // Phase 8: tiled normal map gives the strip aggregate relief under the
     // key light (flat matte plastic was part of the "junior dev" read).
-    // Phase 11: a water film flattens the aggregate (normalScale down on the
-    // slick surfaces) and reflects the env (wet picks up sky/neon streaks).
     const slick = surf === 'wet' || surf === 'ice';
-    const ns = slick ? 0.22 : 0.55;
     m = new THREE.MeshStandardMaterial({
       map: t, roughness: SURFACE_ROUGH[surf],
       normalMap: makeTileableNormalMap(SURFACE_SEED[surf], 256, 1.1),
-      normalScale: new THREE.Vector2(ns, ns),
+      normalScale: new THREE.Vector2(0.55, 0.55),
       envMapIntensity: surf === 'wet' ? 1.15 : 1,
     });
     if (slick) {
@@ -312,58 +385,9 @@ uniform vec2 uResolution;`)
       };
     }
     m.userData.shared = true;
-    surfaceMats.set(surf, m);
+    surfaceMats.set(key, m);
   }
   return m;
-}
-
-// ── phase 10: roadside delineators (shared geometry/materials) ──────────────
-let delineatorGeo: THREE.BufferGeometry | null = null;
-function getDelineatorGeometry(): THREE.BufferGeometry {
-  if (!delineatorGeo) {
-    delineatorGeo = new THREE.CylinderGeometry(0.05, 0.07, 0.9, 5);
-    delineatorGeo.translate(0, 0.45, 0); // base at y = 0
-    delineatorGeo.userData.shared = true;
-  }
-  return delineatorGeo;
-}
-let delineatorMat: THREE.MeshStandardMaterial | null = null;
-function getDelineatorMat(): THREE.MeshStandardMaterial {
-  if (!delineatorMat) {
-    delineatorMat = new THREE.MeshStandardMaterial({ color: 0xd9d9d2, roughness: 0.9 });
-    delineatorMat.userData.shared = true;
-  }
-  return delineatorMat;
-}
-let reflectorGeo: THREE.BufferGeometry | null = null;
-function getReflectorGeometry(): THREE.BufferGeometry {
-  if (!reflectorGeo) {
-    reflectorGeo = new THREE.BoxGeometry(0.14, 0.12, 0.08);
-    reflectorGeo.userData.shared = true;
-  }
-  return reflectorGeo;
-}
-let reflectorMat: THREE.MeshStandardMaterial | null = null;
-function getReflectorMat(): THREE.MeshStandardMaterial {
-  if (!reflectorMat) {
-    // Reflector glint: a touch over the bloom threshold so the posts twinkle
-    // at night like real delineators; the threshold itself stays pinned at 1.
-    reflectorMat = new THREE.MeshStandardMaterial({
-      color: 0x330a06, emissive: 0xff4433, emissiveIntensity: 1.05,
-    });
-    reflectorMat.userData.shared = true;
-  }
-  return reflectorMat;
-}
-function instancedShared(
-  group: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material,
-  mats: THREE.Matrix4[],
-): void {
-  if (mats.length === 0) return;
-  const inst = new THREE.InstancedMesh(geo, mat, mats.length);
-  mats.forEach((mm, i) => inst.setMatrixAt(i, mm));
-  inst.instanceMatrix.needsUpdate = true;
-  group.add(inst);
 }
 
 // Edge barrier per mood (operator, 2026-12-12: "there should be no way to
@@ -400,8 +424,12 @@ export function buildRoadChunk(
   const group = new THREE.Group();
   if (i1 <= i0) return { group, colliders: [] };
 
-  const segs = i1 - i0;
-  const vScale = spine.length / 24; // texture tile ~every 24 m
+  // Texture phase from the GLOBAL arc length: tileCount tiles span the whole
+  // spine, so each tile covers ~24 m of road and the dash cycle is continuous
+  // across chunks — and across the seam on closed spines (tileCount is an
+  // integer, so v(seam) ≡ 0 mod 1). The old per-chunk `vScale = length/24`
+  // made tiles ~3 m tall and phase-jumped at every chunk boundary.
+  const tileCount = Math.max(1, Math.round(spine.length / 24));
 
   // Zone surface of sample i (mirrors surfaceAt's t-range scan; the ribbon is
   // on-road by definition, so no gravel-shoulder override here).
@@ -443,7 +471,7 @@ export function buildRoadChunk(
     const indices: number[] = [];
     for (let i = runStart; i <= runEnd; i++) {
       pushFrame(positions, i, def.roadWidth / 2, 0.02);
-      const v = ((i - i0) / segs) * vScale;
+      const v = (spine.samples[i].s / spine.length) * tileCount;
       uvs.push(0, v, 1, v);
     }
     // Winding: L_j, R_j, L_{j+1} / R_j, R_{j+1}, L_{j+1} — normals up
@@ -458,8 +486,7 @@ export function buildRoadChunk(
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setIndex(indices);
     geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, roadMaterial(surf));
-    mesh.name = 'road'; // phase 14: the mirror pass hides the road itself
+    const mesh = new THREE.Mesh(geo, roadMaterial(surf, def.roadWidth));
     mesh.receiveShadow = true;
     group.add(mesh);
     colliders.push({ geo, surface: surf });
@@ -471,9 +498,12 @@ export function buildRoadChunk(
   // boundary (operator, 2026-12-12). Rails follow the banking like the ribbon.
   const railPos: number[] = [];
   const railIdx: number[] = [];
+  const wallPos: number[] = [];
+  const wallIdx: number[] = [];
   const half = def.roadWidth / 2 + 0.25;
   for (const side of [1, -1]) {
     const railBase = railPos.length / 3;
+    const wallBase = wallPos.length / 3;
     for (let i = i0; i <= i1; i++) {
       const s = spine.samples[i];
       const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
@@ -481,10 +511,13 @@ export function buildRoadChunk(
       const z = s.z + s.sz * cb * half * side;
       const lift = sb * half * side;
       railPos.push(x, 0.35 + lift, z, x, 0.75 + lift, z);
+      wallPos.push(x, -0.5 + lift, z, x, 1.6 + lift, z);
     }
     for (let i = i0; i < i1; i++) {
       const r0 = railBase + (i - i0) * 2;
       railIdx.push(r0, r0 + 1, r0 + 2, r0 + 1, r0 + 3, r0 + 2);
+      const w0 = wallBase + (i - i0) * 2;
+      wallIdx.push(w0, w0 + 1, w0 + 2, w0 + 1, w0 + 3, w0 + 2);
     }
   }
   const railGeo = new THREE.BufferGeometry();
@@ -492,55 +525,10 @@ export function buildRoadChunk(
   railGeo.setIndex(railIdx);
   railGeo.computeVertexNormals();
   group.add(new THREE.Mesh(railGeo, barrierMat(def.id)));
-
-  // Phase 10 roadside density: delineator posts with reflector caps every
-  // ~24 m just outside the rail band — the classic OutRun edge cue, and the
-  // density the camera lingers on at speed. Two instanced draws per chunk,
-  // shared module-level geometry/materials (userData.shared).
-  const postStep = Math.max(1, Math.round(24 / def.sampleSpacing));
-  const postLat = half + 0.65;
-  const posts: THREE.Matrix4[] = [];
-  const caps: THREE.Matrix4[] = [];
-  const pm = new THREE.Matrix4();
-  const pq = new THREE.Quaternion();
-  const ppos = new THREE.Vector3();
-  const punit = new THREE.Vector3(1, 1, 1);
-  const pUp = new THREE.Vector3(0, 1, 0);
-  for (const side of [1, -1]) {
-    for (let i = i0; i <= i1; i += postStep) {
-      const s = spine.samples[i];
-      const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
-      const lift = sb * postLat * side;
-      ppos.set(s.x + s.sx * cb * postLat * side, lift, s.z + s.sz * cb * postLat * side);
-      pq.setFromAxisAngle(pUp, Math.atan2(s.tx, s.tz));
-      posts.push(pm.clone().compose(ppos, pq, punit));
-      ppos.y = lift + 0.86;
-      caps.push(pm.clone().compose(ppos, pq, punit));
-    }
-  }
-  instancedShared(group, getDelineatorGeometry(), getDelineatorMat(), posts);
-  instancedShared(group, getReflectorGeometry(), getReflectorMat(), caps);
-  // Invisible wall: a chain of static cuboids, one per sample segment, NOT a
-  // trimesh. Probe (2026-12-12): the trimesh wall raycast-visible but the
-  // chassis cuboid slid straight through at 18 m/s — the car only rests on
-  // the road because the wheel raycasts hold it; convex-vs-trimesh narrow
-  // phase never caught the vertical quads. Cuboid-vs-cuboid is solid.
-  const boxes: ColliderBox[] = [];
-  for (const side of [1, -1]) {
-    for (let i = i0; i < i1; i++) {
-      const a = spine.samples[i];
-      const b = spine.samples[i + 1];
-      const ax = a.x + a.sx * half * side, az = a.z + a.sz * half * side;
-      const bx = b.x + b.sx * half * side, bz = b.z + b.sz * half * side;
-      const dx = bx - ax, dz = bz - az;
-      boxes.push({
-        he: [0.15, 1.05, Math.hypot(dx, dz) / 2 + 0.05],
-        t: [(ax + bx) / 2, 0.55 + Math.sin(a.bank) * half * side, (az + bz) / 2],
-        yaw: Math.atan2(dx, dz),
-      });
-    }
-  }
-  colliders.push({ boxes, surface: 'asphalt' });
+  const wallGeo = new THREE.BufferGeometry();
+  wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+  wallGeo.setIndex(wallIdx);
+  colliders.push({ geo: wallGeo, surface: 'asphalt' });
 
   // start / finish strips
   const stripMat = new THREE.MeshStandardMaterial({ color: 0xd8dce4, roughness: 0.8 });
@@ -564,7 +552,10 @@ export function buildRoadChunk(
     group.add(new THREE.Mesh(g, stripMat));
   };
   if (chunkIndex === 0) addStrip(0, 3);
-  if (chunkIndex === spine.chunkCount - 1) addStrip(spine.samples.length - 4, spine.samples.length - 1);
+  // Closed circuits carry the start/finish strip ONCE, at the seam (samples
+  // 0..3 live in chunk 0) — the tail chunk must NOT repeat it, or the finish
+  // line would be painted twice at the loop's end.
+  if (!def.closed && chunkIndex === spine.chunkCount - 1) addStrip(spine.samples.length - 4, spine.samples.length - 1);
 
   return { group, colliders };
 }
@@ -599,21 +590,33 @@ export class ChunkRing<A = unknown> {
     // draw-call cap that motivated this trim was retired 2026-12-12 (TDD §3.9,
     // mid-range PC band); the window stays because the extra margin was
     // visually dead, not because of budget.
+    // Closed circuits wrap the window modulo the chunk count (the chunk one
+    // behind the car across the seam is chunk count−1, not nonexistent −1).
     const back = 1, ahead = 3;
-    const lo = Math.max(0, this.carChunk - back);
-    const hi = Math.min(this.spine.chunkCount - 1, this.carChunk + ahead);
+    const count = this.spine.chunkCount;
+    const closed = this.spine.def.closed;
+    const win = new Set<number>();
+    for (let d = -back; d <= ahead; d++) {
+      win.add(closed
+        ? ((this.carChunk + d) % count + count) % count
+        : THREE.MathUtils.clamp(this.carChunk + d, 0, count - 1));
+    }
 
-    // queue missing chunks in distance order
+    // queue missing chunks in distance order (circular distance when closed)
     const wanted: number[] = [];
-    for (let c = lo; c <= hi; c++) if (!this.groups.has(c) && !this.queue.includes(c)) wanted.push(c);
-    wanted.sort((a, b) => Math.abs(a - this.carChunk) - Math.abs(b - this.carChunk));
+    for (const c of win) if (!this.groups.has(c) && !this.queue.includes(c)) wanted.push(c);
+    const cdist = (c: number): number => {
+      const d = Math.abs(c - this.carChunk);
+      return closed ? Math.min(d, count - d) : d;
+    };
+    wanted.sort((a, b) => cdist(a) - cdist(b));
     this.queue.push(...wanted);
 
     // teardown outside the window
     for (const c of [...this.groups.keys()]) {
-      if (c < lo || c > hi) this.dispose(c);
+      if (!win.has(c)) this.dispose(c);
     }
-    this.queue = this.queue.filter(c => c >= lo && c <= hi);
+    this.queue = this.queue.filter(c => win.has(c));
 
     // build one chunk per frame (amortised ≤ 8 ms/frame, TDD §4.4)
     const next = this.queue.shift();
@@ -630,11 +633,15 @@ export class ChunkRing<A = unknown> {
     //    car) once the car is ~56 m into it — invisible asphalt;
     //  - never hide a chunk at or ahead of the car's chunk, so a forward
     //    ribbon whose far edge wraps behind the camera plane on a hairpin
-    //    can't blank out while still in view. Only the trailing chunk culls.
+    //    can't blank out while still in view. Only the trailing chunk culls
+    //    (closed circuits: the one behind wraps to chunk count−1).
     const camPos = this.camera.position;
     this.camera.getWorldDirection(ringFwd);
     for (const [c, group] of this.groups) {
-      if (c >= this.carChunk) { group.visible = true; continue; }
+      const behind = closed
+        ? ((c - this.carChunk + count) % count) === count - 1
+        : c < this.carChunk;
+      if (!behind) { group.visible = true; continue; }
       const endIdx = Math.min(this.spine.samples.length - 1, (c + 1) * this.spine.samplesPerChunk());
       const s = this.spine.samples[endIdx];
       const dx = s.x - camPos.x, dz = s.z - camPos.z;

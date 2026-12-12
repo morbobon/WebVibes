@@ -6,6 +6,7 @@ import { heightAt, mulberry32 } from './terrain';
 import { getProp } from './propAssets';
 import { buildOceanChunk } from '../render/shaders/ocean';
 import { getContactGeometry, makeContactMaterial, makePoolMaterial } from './lightPool';
+import { weatherSurface } from './props';
 
 // Week 8 — seaside dressing for "The Bay" (TDD §4.2): the animated ocean slice
 // on the +lateral side, low-poly instanced palms on the land side and the
@@ -68,6 +69,10 @@ const palmMat = new THREE.MeshStandardMaterial({
   vertexColors: true, side: THREE.DoubleSide, roughness: 1,
 });
 palmMat.userData.shared = true;
+// GREEN & GROUND: sea-spray grime on the lower trunk (local y 0.5–3.4 of the
+// 0..7.6 palm; fronds sit above the band and stay clean). Diffuse-only mix —
+// no emissive anywhere on the bay track.
+weatherSurface(palmMat, { repeat: [1, 1], strength: 0.42, tint: 0x6a6252, dirtBand: [0.5, 3.4] });
 const palmContactMat = makeContactMaterial(0.35);
 
 // ── shared boardwalk light-pool assets ───────────────────────────────────────
@@ -137,7 +142,10 @@ export function buildBayPropsChunk(
   // 2 — palms: land side (−lateral, outside corridor) + sea-side promenade
   const palms: THREE.Matrix4[] = [];
   const palmContacts: THREE.Matrix4[] = [];
-  const PALMS = 10 + Math.floor(rnd() * 5); // 10–14 per chunk
+  // GREEN & GROUND: count raised ×2 (draw budget unchanged — one instanced
+  // mesh + one contact mesh); vegetation.ts adds the zone-driven coast layer
+  // (dune grass, scrub, coastal broadleaf, rocks) on top.
+  const PALMS = 22 + Math.floor(rnd() * 9); // 22–31 per chunk
   for (let k = 0; k < PALMS; k++) {
     const onPromenade = rnd() < 0.3; // a few straggle onto the sea-side strip
     const idx = Math.floor(THREE.MathUtils.lerp(i0, i1, rnd()));
@@ -185,9 +193,10 @@ export function buildBayPropsChunk(
   instanced(getPoolGeometry(), poolMat, pools, false);
 
   // 4 — dune grass: small sandy cones on the beach shoulder (sea side,
-  //     between promenade and water edge)
+  //     between promenade and water edge). GREEN & GROUND: clumps ×4 — the
+  //     vegetation.ts coast layer carries the inland dune meadow.
   const clumps: THREE.Matrix4[] = [];
-  const CLUMPS = 14;
+  const CLUMPS = 56;
   for (let k = 0; k < CLUMPS; k++) {
     const idx = Math.floor(THREE.MathUtils.lerp(i0, i1, rnd()));
     const sm = spine.samples[idx];

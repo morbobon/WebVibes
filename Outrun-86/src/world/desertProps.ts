@@ -107,15 +107,18 @@ export function buildDesertPropsChunk(
     return out;
   };
 
+  // GREEN & GROUND: counts raised ×3–4 toward the ×100 vegetation goal (draw
+  // budget unchanged — three instanced meshes + the vegetation.ts drywash
+  // layer: dry brush + straw grass + wash pebbles per the desert zone table).
   const cactus = getProp('cactus');
   instanced(cactus?.geo ?? getCactusGeometry(), cactus?.mat ?? cactusMat,
-    scatter(6 + Math.floor(rnd() * 5), def.corridorHalf + 6, [0.8, 1.4], 1));
+    scatter(22 + Math.floor(rnd() * 11), def.corridorHalf + 6, [0.8, 1.4], 1));
   const rock = getProp('rock');
   instanced(rock?.geo ?? getRockGeometry(), rock?.mat ?? rockMat,
-    scatter(10 + Math.floor(rnd() * 7), def.corridorHalf + 2, [0.6, 2.2], 1));
+    scatter(36 + Math.floor(rnd() * 17), def.corridorHalf + 2, [0.6, 2.2], 1));
   const shrub = getProp('shrub');
   instanced(shrub?.geo ?? getShrubGeometry(), shrub?.mat ?? shrubMat,
-    scatter(18 + Math.floor(rnd() * 9), def.corridorHalf + 2, [0.7, 1.5], 1));
+    scatter(56 + Math.floor(rnd() * 30), def.corridorHalf + 2, [0.7, 1.5], 1));
 
   return { group };
 }

@@ -1,6 +1,15 @@
 // Track definitions: seed → reproducible bakes (TDD §4.1). Week 3 ships The
-// Mountains (point-to-point valley→pass serpentine); the Bay / City Lights /
-// Highland / Nordic defs land with their look passes (Weeks 4-8).
+// Mountains (valley→pass serpentine); the Bay / City Lights / Highland /
+// Nordic defs land with their look passes (Weeks 4-8).
+//
+// ROAD & CIRCUIT BATCH — closed-circuit pass: all six stage tracks are now
+// CLOSED lap circuits (`closed: true`) with much wider roads (16–18 m, was
+// 12–14 m) carrying OPPOSING traffic: two lanes per direction split by a
+// centre double line. Civvy traffic is atmosphere only (no player
+// collision). Every width-derived constant — corridorHalf, texture markings,
+// AI lane offsets — derives from `roadWidth` / `lanes`; nothing width-
+// related stays hardcoded. The drag strip remains a point-to-point sprint
+// (`closed: false`, 2 lanes).
 
 import type { MoodId } from '../render/sky';
 
@@ -12,20 +21,41 @@ export interface TrackDef {
   seed: number;
   /** Sky/light mood the track renders in (TDD §3.4 preset table). */
   mood: MoodId;
-  /** Open spline control points (x, z) — point-to-point, start → finish. */
+  /**
+   * Spline control points (x, z). `closed: false` → point-to-point sprint
+   * (start → finish). `closed: true` → lap circuit: the curve wraps (the
+   * last point flows back into the first) and samples 0..3 carry the single
+   * start/finish strip; one lap = one trip around the loop.
+   */
   points: [number, number][];
   sampleSpacing: number;   // m between spine samples (arc-length table)
   chunkLength: number;     // m per chunk (road ribbon + terrain strip + props)
   /**
+   * Closed lap circuit (true) vs point-to-point sprint (false). A closed
+   * spine carries a DUPLICATED seam sample (sample n ≡ sample 0: identical
+   * position and tangent — closed Catmull-Rom is C1), so every existing
+   * `min(samples.length - 1, i0 + per)` chunk window keeps working across
+   * the seam untouched; unique sample count = samples.length − 1.
+   */
+  closed: boolean;
+  /**
+   * Lanes across the ribbon. Stage circuits are 4 (two per direction,
+   * opposing flow split by the centre double line); the drag strip is 2.
+   * AI lane offsets (traffic/rivals/police) and the road texture derive
+   * their markings from this + roadWidth.
+   */
+  lanes: number;
+  /**
    * First spine sample the car may occupy. Point-to-point tracks have no
-   * geometry behind sample 0, and the rear axle sits ~1.4 m behind the chassis
-   * centre — spawning at sample 0 leaves the rear wheels ray-casting into the
-   * void. Respawns clamp to this index for the same reason.
+   * geometry behind sample 0, and the rear axle sits ~1.4 m behind the
+   * chassis centre — spawning at sample 0 leaves the rear wheels ray-casting
+   * into the void (on closed circuits it would straddle the start/finish
+   * strip). Respawns clamp to this index for the same reason.
    */
   spawnIndex: number;
   roadWidth: number;
   terrainHalfWidth: number; // m either side of the spline the terrain strip covers
-  corridorHalf: number;    // m — terrain is flattened to road height inside this
+  corridorHalf: number;    // m — terrain flattened to road height inside (= roadWidth/2 + 2.5)
   bankK: number;           // superelevation gain: bank = atan(curvature · bankK)
   maxBank: number;         // rad clamp on banking
   pinesPerChunk: number;
@@ -39,24 +69,36 @@ export interface TrackDef {
   surfaces: { t0: number; t1: number; surface: SurfaceId }[];
 }
 
+// Valley start → three switchbacks → ridge pass, closed into a lap circuit.
+// Hairpin radii stay ≥ ~45 m so the terrain strip (±100 m) never folds into
+// itself. The return leg loops the SOUTH end of the first traverse: the
+// middle band is topologically sealed from the pass side (traverse → leg A
+// → leg B → second traverse meet at the (495,90)/(548,225)/(480,345)
+// vertices), so a simple closure must swing wide — +82% length / 15 chunks
+// is the search-verified floor (1908-candidate optimizer run, relaxed joint
+// tier), not a tuning miss. Return metrics: A=0.7° B=19 cP0=38 rSeam=122
+// rAll=54, ribbon clearance 39 m.
 export const MOUNTAINS: TrackDef = {
   id: 'mountains',
   name: 'THE MOUNTAINS',
   seed: 8601,
   mood: 'night',
-  // Valley start → three switchbacks → ridge pass. Hairpin radii stay ≥ ~45 m
-  // so the terrain strip (±100 m) never folds into itself.
   points: [
     [0, 0], [180, -15], [360, 0], [495, 90], [548, 225],
     [480, 345], [345, 398], [210, 435], [128, 540], [188, 668],
     [338, 728], [495, 720], [608, 638], [645, 510],
+    // return leg (search-verified): around the traverse's south end, home
+    // to the start line arriving east-north-east
+    [600, 60], [180, -120], [-120, -240], [-180, -120],
   ],
   sampleSpacing: 2,
   chunkLength: 256,
   spawnIndex: 10, // 20 m in — whole chassis + rear axle on the ribbon
-  roadWidth: 12,
+  closed: true,   // lap circuit: the pass loops home to the valley start
+  lanes: 4,
+  roadWidth: 16,
   terrainHalfWidth: 100,
-  corridorHalf: 14,
+  corridorHalf: 10.5, // roadWidth/2 + 2.5
   bankK: 30,
   maxBank: (12 * Math.PI) / 180,
   pinesPerChunk: 55,
@@ -64,11 +106,11 @@ export const MOUNTAINS: TrackDef = {
   surfaces: [],
 };
 
-// Week 6 — City Lights: a night downtown sprint. Wide wet streets, gentle
+// Week 6 — City Lights: a night downtown CIRCUIT. Wide wet streets, gentle
 // grid-like sweeps (no mountain hairpins), skyscraper/neon dressing lands via
-// the city prop builder. A clean horseshoe — every pass stays ≥ 230 m from any
-// other, so the ±90 m terrain strips never fold into each other. Point-to-
-// point for now; a loop variant brings laps.
+// the city prop builder. The start/finish line sits on the main straight;
+// loop ribbons stay ≥ 30 m clear of each other (rails at roadWidth/2 + 0.25)
+// — overlapping ±90 m terrain strips blend because the fBm is world-space.
 export const CITY_LIGHTS: TrackDef = {
   id: 'city',
   name: 'CITY LIGHTS',
@@ -77,13 +119,19 @@ export const CITY_LIGHTS: TrackDef = {
   points: [
     [0, 0], [320, 10], [560, 130], [650, 340],
     [570, 560], [330, 660], [90, 610], [10, 430],
+    // return leg: the west bulge brings the loop home arriving eastward —
+    // the straight close kinked 93° at the start line (naive-closure A/B
+    // sweep). Return metrics: A=0.0° B=3 cP0=28 rSeam=645 rAll=48, sep 134.
+    [-60, 300], [-120, 60],
   ],
   sampleSpacing: 2,
   chunkLength: 256,
   spawnIndex: 10,
-  roadWidth: 14,
+  closed: true,   // lap circuit: downtown loops home to the start line
+  lanes: 4,
+  roadWidth: 18,
   terrainHalfWidth: 90,
-  corridorHalf: 16,
+  corridorHalf: 11.5, // roadWidth/2 + 2.5
   bankK: 16,                 // city streets barely bank
   maxBank: (6 * Math.PI) / 180,
   pinesPerChunk: 0,          // no alpine scatter — the city builder takes over
@@ -92,9 +140,10 @@ export const CITY_LIGHTS: TrackDef = {
   surfaces: [{ t0: 0, t1: 1, surface: 'wet' }], // rain-slicked downtown
 };
 
-// Week 8 — The Bay: coast-hugging sunset sweep. Ocean lives on the +lateral
-// side (bayProps lays the water slice + palms); the seaward half of the road
-// is wet with sea spray. Dunes keep the terrain amp low.
+// Week 8 — The Bay: coast-hugging sunset CIRCUIT. Ocean lives on the
+// +lateral side (bayProps lays the water slice + palms); the seaward half of
+// the road is wet with sea spray. Dunes keep the terrain amp low. The loop
+// closes inland and back to the start line.
 export const THE_BAY: TrackDef = {
   id: 'bay',
   name: 'THE BAY',
@@ -104,13 +153,19 @@ export const THE_BAY: TrackDef = {
     [0, 0], [260, -40], [520, -20], [740, 120], [820, 360],
     [760, 600], [560, 740], [300, 760], [80, 660], [-40, 460],
     [-60, 240],
+    // return leg: inland swing around the west side back to the start —
+    // the straight close kinked 67° at P0. Return metrics: A=1.0° B=16
+    // cP0=27 rSeam=127 rAll=52, sep 190.
+    [-240, 180], [-300, 60], [-180, -60],
   ],
   sampleSpacing: 2,
   chunkLength: 256,
   spawnIndex: 10,
-  roadWidth: 13,
+  closed: true,   // lap circuit: the coast sweep loops home to the start
+  lanes: 4,
+  roadWidth: 17,
   terrainHalfWidth: 70,
-  corridorHalf: 16,
+  corridorHalf: 11, // roadWidth/2 + 2.5
   bankK: 22,
   maxBank: (8 * Math.PI) / 180,
   pinesPerChunk: 0,
@@ -120,6 +175,8 @@ export const THE_BAY: TrackDef = {
 };
 
 // Week 8 — Highland Rally: rolling farmland drift stage, gravel→dirt split.
+// Closed into a lap circuit — the surface split follows arc fraction, so
+// every lap runs the gravel half then the dirt half.
 export const HIGHLAND: TrackDef = {
   id: 'highland',
   name: 'HIGHLAND RALLY',
@@ -127,14 +184,20 @@ export const HIGHLAND: TrackDef = {
   mood: 'overcast',
   points: [
     [0, 0], [260, 20], [480, 140], [560, 340], [460, 520],
-    [220, 560], [60, 440], [20, 240], [120, 80],
+    [220, 560], [60, 440], [20, 240],
+    // the old tail (120, 80) is replaced by the return leg: due west of the
+    // stage, diving south, arriving due east at the line. Return metrics:
+    // A=0.1° B=2 cP0=4 rSeam=946 rAll=51, sep 204.
+    [-240, 120], [-240, 0],
   ],
   sampleSpacing: 2,
   chunkLength: 256,
   spawnIndex: 10,
-  roadWidth: 12,
+  closed: true,   // lap circuit: the farmland stage loops home to the start
+  lanes: 4,
+  roadWidth: 16,
   terrainHalfWidth: 100,
-  corridorHalf: 14,
+  corridorHalf: 10.5, // roadWidth/2 + 2.5
   bankK: 24,
   maxBank: (10 * Math.PI) / 180,
   pinesPerChunk: 0,
@@ -146,7 +209,9 @@ export const HIGHLAND: TrackDef = {
   ],
 };
 
-// Week 8 — Nordic Winter Pass: snow road, frozen-lake ice section, aurora sky.
+// Week 8 — Nordic Winter Pass: snow road, frozen-lake ice section, aurora
+// sky. Closed into a lap circuit — the ice crossing recurs every lap at the
+// same arc fractions.
 export const NORDIC: TrackDef = {
   id: 'nordic',
   name: 'NORDIC WINTER PASS',
@@ -154,14 +219,20 @@ export const NORDIC: TrackDef = {
   mood: 'twilight',
   points: [
     [0, 0], [200, 60], [400, 40], [560, 160], [580, 360],
-    [440, 480], [240, 460], [120, 340], [140, 180],
+    [440, 480], [240, 460],
+    // the old tail ((120,340), (140,180)) is replaced by the return leg:
+    // west of the pass, diving south-east, arriving east at the line.
+    // Return metrics: A=0.0° B=9 cP0=17 rSeam=175 rAll=51, sep 120.
+    [-60, 240], [-180, 120], [-120, 0],
   ],
   sampleSpacing: 2,
   chunkLength: 256,
   spawnIndex: 10,
-  roadWidth: 12,
+  closed: true,   // lap circuit: the pass loops home to the start line
+  lanes: 4,
+  roadWidth: 16,
   terrainHalfWidth: 90,
-  corridorHalf: 14,
+  corridorHalf: 10.5, // roadWidth/2 + 2.5
   bankK: 20,
   maxBank: (9 * Math.PI) / 180,
   pinesPerChunk: 0,
@@ -176,7 +247,8 @@ export const NORDIC: TrackDef = {
 
 // Week 13 — Desert Highway: fast noon sweepers over red-rock mesas with dirt
 // shoulders under a clear dome. Wide radii keep the ±110 m terrain strips
-// clear of each other; point-to-point start → finish.
+// clear; closed into a lap circuit (the dirt-shoulder section recurs each
+// lap at the same arc fractions).
 export const DESERT: TrackDef = {
   id: 'desert',
   name: 'DESERT HIGHWAY',
@@ -184,14 +256,20 @@ export const DESERT: TrackDef = {
   mood: 'day',
   points: [
     [0, 0], [280, 30], [560, 140], [760, 340], [740, 580],
-    [540, 720], [280, 700], [90, 540], [40, 300], [120, 120],
+    [540, 720], [280, 700], [90, 540],
+    // the old tail ((40,300), (120,120)) is replaced by the return leg —
+    // the tightest closure of the six (+9.6%): west, then east to the line.
+    // Return metrics: A=0.2° B=6 cP0=33 rSeam=319 rAll=54, sep 134.
+    [-60, 240], [-120, 60],
   ],
   sampleSpacing: 2,
   chunkLength: 256,
   spawnIndex: 10,
-  roadWidth: 13,
+  closed: true,   // lap circuit: the highway loops home to the start line
+  lanes: 4,
+  roadWidth: 17,
   terrainHalfWidth: 110,
-  corridorHalf: 16,
+  corridorHalf: 11, // roadWidth/2 + 2.5
   bankK: 18,
   maxBank: (8 * Math.PI) / 180,
   pinesPerChunk: 0,
@@ -204,7 +282,8 @@ export const DESERT: TrackDef = {
 };
 
 // Week 8 — Drag Race: a flat 450 m straight (≈400 m running from the grid).
-// Not offered in the title track selector — drag is a mode with its own strip.
+// Not offered in the title track selector — drag is a mode with its own
+// strip. Stays point-to-point (`closed: false`), 2 lanes, no laps.
 export const DRAG_STRIP: TrackDef = {
   id: 'drag',
   name: 'DRAG STRIP',
@@ -214,6 +293,8 @@ export const DRAG_STRIP: TrackDef = {
   sampleSpacing: 2,
   chunkLength: 256,
   spawnIndex: 20,
+  closed: false,  // point-to-point sprint strip — no laps
+  lanes: 2,
   roadWidth: 12,
   terrainHalfWidth: 40,
   corridorHalf: 14,

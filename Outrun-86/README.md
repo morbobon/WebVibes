@@ -151,6 +151,20 @@ ms mean over half-res — frame mean 3.9 ms, 49% of the 8 ms band — so the AO
 buffers ship at full res, with a scale knob for weaker tiers. City and
 desert A/B pairs show the contact pooling with no halos on thin posts;
 six-track soak 0 resets / 0 falls.
+**Phase 18 — "much more realistic and full alive":** five parallel passes land
+together. All six stage tracks become **closed circuits** — verified seam
+surgery turns the naive 141–150° hairpins at the junction into 0.0–1.9° C¹
+seams — roads widen to 16–18 m with derived 4-lane markings and **opposing
+traffic** on every stage; instanced **vegetation (~×44)** of grass, broadleaf,
+conifer and rock bands the terrain by zone and sways in the wind; **lens
+flares, horizon haze, pooled skid marks and smoke/dust** join the FX chain;
+the hero car gains **clearcoat paint, glass, chrome, rims, an aero kit, night
+lamps and exhaust glow** plus a per-mood PMREM environment; and the chiptune
+bed gets a song registry with a faithful **Magical Sound Shower** cover (M
+hotkey / pause-menu row). The wet-road mirror+SSR bridge survives the rewrite
+(restored verbatim after a mid-flight drop), and integration browser-
+verification caught a lens-flare GLSL compile bug that tsc cannot see. Draw
+audit 688 ≤ 2,000 cap, six-track soak 0/0, strict tsc clean.
 The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest
 shipped. **Week 14 — reach & soak (roadmap complete):** on-screen **touch
 pads** (steer / GAS / BRK / handbrake / reset / pause, plus a drag-mode shift

@@ -6,16 +6,43 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createCRTPass } from './post/crtPass';
 import { createGradePass } from './post/gradePass';
 import { createHdrClampPass } from './post/hdrClampPass';
+import { createLensFlarePass } from './post/lensFlarePass';
+import { Skidmarks } from './effects/skidmarks';
+import { Smoke } from './effects/smoke';
+import { HazeBands, type MoodId } from './sky';
+import type { RapierVehicle } from '../physics/vehicle';
 import { SsaoSystem } from './ssao';
 import { SsrPass } from './ssr';
 
 // TDD §3.1 — the whole post chain:
-//   RenderPass → UnrealBloom (threshold 1.0 on the HalfFloat HDR buffer, so only
-//   emissives with intensity > 1 glow — "selective" without the two-pass layer trick)
+//   RenderPass → [AO composite → SSR] → HdrClamp(1.35) → UnrealBloom
+//   (threshold 1.0 on the HalfFloat HDR buffer, so only emissives with
+//   intensity > 1 glow — "selective" without the two-pass layer trick)
+//   → LensFlare (realism pass, 2026-12-12: additive ghost train read off the
+//     post-bloom HDR; +1 fullscreen draw, auto-disabled at the res-ladder floor)
 //   → OutputPass (applies renderer.toneMapping = ACES + sRGB conversion)
 //   → [CRT ShaderPass, disabled until C64/Synth mode toggles it on (§3.8 #1):
 //      appended AFTER OutputPass so it scans the final sRGB image, not linear HDR).
 // Antialiasing comes from MSAA on the composer target (samples: 4), not a pass.
+//
+// Realism pass — ATMOSPHERE & FX batch: RenderKit owns three scene systems,
+// installed at construction (it is their only per-frame driver):
+//   • HazeBands (sky.ts): 3 camera-following fbm haze rings — ≤3 draws.
+//   • Skidmarks: one pooled ribbon draw (400 quads worst case) — +1 draw.
+//   • Smoke: one instanced billboard draw (200 quads) — +1 draw.
+// Combined GPU estimate ≤ ~0.8 ms worst case against the ≤1.5 ms batch budget
+// (audit box: ~4 ms frame inside the 8 ms band). Worst-case added draws: +6.
+//
+// INTEGRATOR CONTRACT (main.ts) — per-frame call order:
+//   1. (sim)    vehicle.step(...)                — unchanged
+//   2. (render) car.applyRenderPose(alpha)       — unchanged
+//   3. (render) kit.updateFx(frameDt, vehicle, camera.position, car.renderYaw)
+//      — after cam.update, beside sky.update; ticks flare gate → haze →
+//      skidmarks → smoke; allocates nothing; safe on the title screen
+//      (parked car → all systems idle-hidden).
+//   4. (render) kit.renderAO / renderReflection / kit.render() — unchanged.
+// Event hooks: kit.setMoodHaze(id) beside sky.setMood(id) (haze palette);
+// kit.setHazeStrength(0..1) / kit.setLensFlare(bool) / kit.clearSkidmarks().
 const RES_STEPS = [1, 0.85, 0.75]; // dynamic-resolution tiers (TDD §3.9)
 const HOT_FRAMES = 120;            // ~2 s above the vsync period +15% → step down
 const COOL_FRAMES = 240;           // ~4 s at/below the vsync period → step back up
@@ -29,6 +56,30 @@ export class RenderKit {
 
   private readonly camera: THREE.PerspectiveCamera;
   private readonly crt = createCRTPass(); // §3.8 #1 — disabled until Synth mode
+  // Realism pass — ATMOSPHERE & FX batch: lens flare (post-bloom, pre-Output)
+  // + the three scene systems owned and ticked by updateFx().
+  private readonly flare = createLensFlarePass();
+  private flareUserOn = true;
+  private readonly haze = new HazeBands();
+  private readonly skidmarks = new Skidmarks();
+  private readonly smoke = new Smoke();
+  // Preallocated FX snapshot: updateFx reads the vehicle getters into this
+  // (zero per-frame allocation) and hands it to skidmarks/smoke. The four
+  // wheelPos vectors are the contact-point scratch the getters fill.
+  private readonly fxSnap = {
+    speed: 0,
+    slip: 0,
+    burnout: 0,
+    surface: 'asphalt' as string,
+    handbrake: false,
+    yaw: 0,
+    wheelSlip: [0, 0, 0, 0],
+    wheelPos: [
+      new THREE.Vector3(), new THREE.Vector3(),
+      new THREE.Vector3(), new THREE.Vector3(),
+    ],
+    wheelGround: [true, true, true, true],
+  };
   // Phase 14 — half-res mirrored planar reflection for wet roads.
   private reflectRT: THREE.WebGLRenderTarget | null = null;
   private readonly reflectCam = new THREE.PerspectiveCamera();
@@ -108,11 +159,23 @@ export class RenderKit {
     // carries ~0.3 excess over threshold across its whole silhouette; 0.55
     // spread that into a halo. Neon (emissive 4) keeps a visible bloom.
     this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.35, 0.4, 1.0)); // strength, radius, HDR threshold
+    // Realism pass: lens flare AFTER bloom, BEFORE OutputPass — reads the
+    // post-clamp/post-bloom linear HDR and additively composites base+flare
+    // (needsSwap = true, the ShaderPass default). Never touches the bloom
+    // threshold or the AO/SSR chain.
+    this.composer.addPass(this.flare);
     this.composer.addPass(new OutputPass());
     // Phase 8: grade + vignette in the sRGB domain, then CRT (Synth mode).
     this.composer.addPass(createGradePass());
     this.crt.enabled = false; // appended last; Synth mode (§3.8) enables it
     this.composer.addPass(this.crt);
+
+    // Realism pass — FX batch: install the scene systems at construction
+    // (scene is in hand here); updateFx() is their only per-frame driver.
+    this.haze.install(scene);
+    this.haze.setMoodPalette('night'); // until main wires kit.setMoodHaze per mood
+    this.skidmarks.install(scene);
+    this.smoke.install(scene);
 
     this.applySize();
   }
@@ -168,6 +231,56 @@ export class RenderKit {
 
   /** Drawing-buffer size in device pixels (reflection UV space). */
   get drawSize(): THREE.Vector2 { return this.renderer.getDrawingBufferSize(this._size); }
+
+  // ── Realism pass — ATMOSPHERE & FX batch ──────────────────────────────────
+
+  /**
+   * Tick every FX system. ONE call per render frame, after
+   * car.applyRenderPose + cam.update and before kit.render (see the header
+   * comment for the exact slot beside sky.update):
+   *   • dt        — frameDt (render clock; hitches are capped downstream)
+   *   • vehicle   — the live RapierVehicle; its FX getters are snapshotted
+   *                 into fxSnap (zero allocation — no THREE object churn)
+   *   • cameraPos — camera.position (haze bands are camera-following)
+   *   • yaw       — car.renderYaw (the render-pose yaw; orients skid quads)
+   * Ticks in order: flare gate → haze → skidmarks → smoke.
+   */
+  updateFx(dt: number, vehicle: RapierVehicle, cameraPos: THREE.Vector3, yaw: number): void {
+    // Flare gate: user switch AND the res-ladder shed state — a fullscreen
+    // tap-heavy pass is the first thing to go when the ladder floors.
+    this.flare.enabled = this.flareUserOn && !this.aoShed;
+    // Snapshot the vehicle FX telemetry into the preallocated state.
+    const s = this.fxSnap;
+    s.speed = vehicle.forwardSpeed;
+    s.burnout = vehicle.getBurnout();
+    s.surface = vehicle.getSurfaceUnder();
+    s.handbrake = vehicle.isHandbrake();
+    s.yaw = yaw;
+    let maxSlip = 0;
+    for (let i = 0; i < 4; i++) {
+      const sl = vehicle.getWheelSlip(i);
+      s.wheelSlip[i] = sl;
+      const a = Math.abs(sl);
+      if (a > maxSlip) maxSlip = a;
+      s.wheelGround[i] = vehicle.getWheelContact(i, s.wheelPos[i]);
+    }
+    s.slip = maxSlip;
+    this.haze.update(dt, cameraPos);
+    this.skidmarks.update(dt, s);
+    this.smoke.update(dt, s);
+  }
+
+  /** Haze-band palette (tint + strength) — call beside sky.setMood(id). */
+  setMoodHaze(id: MoodId): void { this.haze.setMoodPalette(id); }
+
+  /** Master haze strength knob 0..1 (multiplies the mood base; 0 hides all). */
+  setHazeStrength(s: number): void { this.haze.setStrength(s); }
+
+  /** Lens flare user switch (the shed gate still applies per frame). */
+  setLensFlare(on: boolean): void { this.flareUserOn = on; }
+
+  /** Wipe every skid mark (track swap / respawn hook). Allocation-free. */
+  clearSkidmarks(): void { this.skidmarks.clear(); }
 
   /**
    * Phase 14 — half-res mirrored planar reflection. The mirror camera is

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
+import { weatherSurface } from './props';
 
 // Highland Rally roadside dressing for the "Highland Rally" track (TDD §4.2):
 // hay bales, hedgerow cards, wooden fences, barn-ish farm props and crates —
@@ -93,6 +94,13 @@ const crateMat = new THREE.MeshStandardMaterial({ color: 0x8a6a42, roughness: 0.
 wallMat.userData.shared = true;
 roofMat.userData.shared = true;
 crateMat.userData.shared = true;
+// GREEN & GROUND: weathering kit on the farm buildings/props — wall grime on
+// the lower ~60% (local y 0.3–0.6 of the unit box), roof dirt at the eaves
+// only (cone local y −0.5–0.5, band −0.5–0.05), crates and fence wood lightly.
+weatherSurface(wallMat, { repeat: [2, 2], strength: 0.5, tint: 0x6b5a45, dirtBand: [0.3, 0.6] });
+weatherSurface(roofMat, { repeat: [2, 2], strength: 0.4, tint: 0x4a4038, dirtBand: [-0.5, 0.05] });
+weatherSurface(crateMat, { repeat: [1, 1], strength: 0.45, tint: 0x5f4c33, dirtBand: [0.08, 0.45] });
+weatherSurface(woodMat, { repeat: [1, 1], strength: 0.4, tint: 0x57452e, dirtBand: [0.15, 0.55] });
 
 /**
  * One 256 m chunk of Highland Rally farmland dressing in (along, lateral)
@@ -125,9 +133,10 @@ export function buildHighlandPropsChunk(
     group.add(inst);
   };
 
-  // ── hay bales: ~6–10 rolled cylinders scattered outside the corridor ──────
+  // ── hay bales: rolled cylinders scattered outside the corridor ────────────
   const bales: THREE.Matrix4[] = [];
-  const baleCount = 6 + Math.floor(rnd() * 5);
+  // GREEN & GROUND: count raised ×2.3 (one instanced draw, unchanged).
+  const baleCount = 14 + Math.floor(rnd() * 9); // 14–22 per chunk
   for (let k = 0; k < baleCount; k++) {
     for (let attempt = 0; attempt < 6; attempt++) {
       const idx = Math.floor(THREE.MathUtils.lerp(i0, i1, rnd()));
@@ -148,9 +157,11 @@ export function buildHighlandPropsChunk(
   instanced(getBaleGeometry(), baleMat, bales);
 
   // ── hedgerow cards: seeded runs parallel to the road at ~corridorHalf + 6 ─
+  // GREEN & GROUND: runs start earlier and gap tighter (denser hedgerow
+  // country; still one instanced draw).
   const hedges: THREE.Matrix4[] = [];
   for (const side of [1, -1]) {
-    let i = i0 + Math.floor(rnd() * 12);
+    let i = i0 + Math.floor(rnd() * 8);
     while (i < i1) {
       const len = THREE.MathUtils.lerp(12, 30, rnd());
       const endIdx = Math.min(i1, i + Math.max(1, Math.round(len / def.sampleSpacing)));
@@ -163,7 +174,7 @@ export function buildHighlandPropsChunk(
       q.setFromAxisAngle(up, Math.atan2(sm.tx, sm.tz));
       scl.set(0.8, 1.6, (endIdx - i) * def.sampleSpacing);
       hedges.push(m.clone().compose(pos, q, scl));
-      i = endIdx + 2 + Math.floor(rnd() * 6); // gap between runs
+      i = endIdx + 1 + Math.floor(rnd() * 4); // gap between runs
     }
   }
   instanced(getHedgeGeometry(), hedgeMat, hedges);

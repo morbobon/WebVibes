@@ -1,43 +1,135 @@
-// Chiptune music sequencer (TDD §3.8 #3: "C64 / Synth Mode" easter egg).
-// Graph (all persistent nodes built once in the constructor):
-//   bassOsc(per note) ─ bassEnv ─→ bassBus ─┐
-//   leadOsc(per note) ─ leadEnv ─→ leadBus ─┼→ musicBus(ducked) → dest (master/music bus)
-//   noiseSrc(per note) ─ hatEnv ─→ hatFilter(highpass) → hatBus ─┘
-// Scheduling is a lookahead scheduler on a setInterval tick (~25 ms): notes are
-// queued ~150 ms ahead against ctx.currentTime, so the render loop never touches
-// audio params and there are zero per-frame allocations. Short-lived note nodes
-// (osc/noise + env gain) are created per scheduled step and self-disconnect.
+// Chiptune song renderer (TDD §3.8 #3: "C64 / Synth Mode" easter egg).
 //
-// Musical content: 4-bar loop at 132 BPM, 16th-note grid, i–VI–III–VII in A
-// minor (Am–F–C–G). Pulse-wave bass on 8ths (25 % duty PeriodicWave) with an
-// octave pop on the last 8th; triangle arpeggio lead cycling chord tones in a
-// rotating 16-step figure; white-noise hats on the off-beats. The 'synthwave'
-// variant swaps the pulse bass for a saw + sub-sine layer.
+// Architecture: the musical content lives in songs.ts as pure data — SongData
+// (bpm + 16th-note step grid + sections of bars, each bar carrying per-channel
+// NoteEvent lists for bass / lead / arp / chords / kick / snare / hat). This
+// file is only the renderer: a lookahead scheduler walks the current song's
+// steps and turns each event into short-lived Web Audio nodes. Adding a song
+// means writing data in songs.ts — no renderer changes required.
+//
+// Graph (all persistent nodes built once in the constructor):
+//   bass note ──→ bassBus ───────────────────────────────┐
+//   lead note ──→ leadBus ──────────────────────────────┤
+//   arp note ───→ arpBus ───────────────────────────────┼──→ musicBus (ducked) → dest
+//   chord note ─→ chordBus (stab / pad voices) ─────────┤
+//   kick ─→ kickGain ─┐                                  │
+//   snare ─→ snareGain ┼→ drumBus ──────────────────────┤
+//   hat ─→ hatBus → hatFilter (highpass) ─┘             │
+// Scheduling is the same lookahead scheduler as before: a setInterval tick
+// (~25 ms) queues notes ~150 ms ahead against ctx.currentTime, so the render
+// loop never touches audio params and there are zero per-frame allocations.
+// Short-lived note nodes (osc/noise + env gain) are created at schedule time
+// and self-disconnect on ended — the original pattern, unchanged.
+//
+// Voices per variant (both kept meaningful):
+//   c64       — 25 % pulse bass, triangle lead, pulse arp/stabs, triangle pads
+//   synthwave — saw + sub-sine bass, 50 % pulse lead, detuned-saw pads,
+//               same noise drums in both variants
+// Drums: kick = sine osc with a 150→42 Hz pitch drop, snare = highpassed
+// noise burst + short triangle body tone, hat = the existing filtered noise.
+//
+// Pads are per-bar notes with their own soft attack/release envelopes: they
+// retrigger cleanly at every bar/section boundary (never mid-note), so
+// section transitions never click. They are tracked in `padVoices` so
+// setSong/stop can fade them out instead of leaving tails ringing.
 //
 // Mix: music bus sits ~−8 dB under the engine (base gain 0.25) and ducks a
-// further 45 % at full engine level, smoothed with setTargetAtTime only.
-const BPM = 132;
-const STEPS_PER_BAR = 16; // 16th-note grid
-const BAR_COUNT = 4; // i–VI–III–VII
-const TOTAL_STEPS = STEPS_PER_BAR * BAR_COUNT;
-const STEP_DUR = 60 / BPM / 4; // one 16th note ≈ 0.1136 s
+// further 45 % at full engine level, smoothed with setTargetAtTime only;
+// param writes are deduped so a per-frame caller cannot spam them.
+//
+// Public API (unchanged): constructor(ctx, dest), start, stop, setVariant,
+// setEngineLevel, dispose. Added: setSong(id), getSong(). main.ts needs no
+// changes; setSong/getSong are there for the future song picker UI.
 const LOOKAHEAD_S = 0.15; // schedule this far ahead of ctx.currentTime
 const TICK_MS = 25; // scheduler wake-up interval
 const BASE_GAIN = 0.25; // ~−8 dB under the engine synth
 const DUCK_DEPTH = 0.45; // extra attenuation at engine level 1
 
-// A minor: i = Am, VI = F, III = C, VII = G.
-const BASS_ROOTS = [110.0, 87.31, 65.41, 98.0]; // A2, F2, C2, G2
-const ARP_NOTES = [
-  [440.0, 523.25, 659.25, 880.0], // Am: A4 C5 E5 A5
-  [349.23, 440.0, 523.25, 698.46], // F:  F4 A4 C5 F5
-  [523.25, 659.25, 783.99, 1046.5], // C: C5 E5 G5 C6
-  [392.0, 493.88, 587.33, 783.99], // G:  G4 B4 D5 G5
-];
-// Rotating 16-step arpeggio figure over the 4 chord tones (classic chip style).
-const ARP_INDEX = [0, 1, 2, 3, 1, 2, 3, 0, 2, 3, 0, 1, 3, 0, 1, 2];
+import { SONGS, midiToHz } from './songs';
+import type { NoteEvent, SongData, SongId } from './songs';
 
 export type ChiptuneVariant = 'c64' | 'synthwave';
+export type { SongId };
+
+/** The seven renderable channels; matches BarPatterns keys exactly. */
+type ChannelName = 'bass' | 'lead' | 'arp' | 'chords' | 'kick' | 'snare' | 'hat';
+
+const CHANNELS: readonly ChannelName[] = ['bass', 'lead', 'arp', 'chords', 'kick', 'snare', 'hat'];
+
+/** A bar of the loaded song with its events bucketed by step (built once per
+ *  song load, never in the render loop). */
+interface FlatBar {
+  padChords: boolean;
+  events: Record<ChannelName, Array<NoteEvent[] | null>>;
+}
+
+/** A song flattened for the scheduler: bars × steps buckets, step duration,
+ *  total length and the loop-back point. */
+interface FlatSong {
+  song: SongData;
+  bars: FlatBar[];
+  stepDur: number;
+  totalSteps: number;
+  loopFromStep: number;
+}
+
+const makeBuckets = (n: number): Record<ChannelName, Array<NoteEvent[] | null>> => ({
+  bass: new Array<NoteEvent[] | null>(n).fill(null),
+  lead: new Array<NoteEvent[] | null>(n).fill(null),
+  arp: new Array<NoteEvent[] | null>(n).fill(null),
+  chords: new Array<NoteEvent[] | null>(n).fill(null),
+  kick: new Array<NoteEvent[] | null>(n).fill(null),
+  snare: new Array<NoteEvent[] | null>(n).fill(null),
+  hat: new Array<NoteEvent[] | null>(n).fill(null),
+});
+
+/** Flatten a SongData into per-bar, per-step event buckets. Pure data work —
+ *  runs once per song load (constructor / setSong), never per frame. */
+function buildFlat(song: SongData): FlatSong {
+  const stepDur = 60 / song.bpm / song.stepsPerBar;
+  const bars: FlatBar[] = [];
+  for (const section of song.sections) {
+    for (const bar of section.bars) {
+      const events = makeBuckets(song.stepsPerBar);
+      for (const ch of CHANNELS) {
+        const list: NoteEvent[] | undefined = bar[ch];
+        if (!list) continue;
+        const bucket = events[ch];
+        for (const e of list) {
+          if (e.step >= 0 && e.step < song.stepsPerBar) {
+            const slot = bucket[e.step];
+            if (slot) slot.push(e);
+            else bucket[e.step] = [e];
+          }
+        }
+      }
+      bars.push({ padChords: section.pad === true, events });
+    }
+  }
+  // Loop point: first step of section `loopFrom` (default: the beginning).
+  const li =
+    song.loopFrom !== undefined && song.loopFrom >= 0 && song.loopFrom < song.sections.length
+      ? song.loopFrom
+      : 0;
+  let loopFromStep = 0;
+  for (let i = 0; i < li; i++) loopFromStep += song.sections[i].bars.length * song.stepsPerBar;
+  return { song, bars, stepDur, totalSteps: bars.length * song.stepsPerBar, loopFromStep };
+}
+
+/** A sustained pad voice, tracked so setSong/stop can fade it out cleanly. */
+interface PadVoice {
+  gate: GainNode;
+  oscs: OscillatorNode[];
+}
+
+/** Pulse wave of duty 1/div via Fourier coefficients: a_n = 2/(nπ)·sin(nπ/duty). */
+function makePulse(ctx: AudioContext, div: number): PeriodicWave {
+  const H = 24;
+  const real = new Float32Array(H + 1);
+  const imag = new Float32Array(H + 1);
+  for (let n = 1; n <= H; n++) real[n] = (2 / (n * Math.PI)) * Math.sin((n * Math.PI) / div);
+  return ctx.createPeriodicWave(real, imag);
+}
 
 export class Chiptune {
   private readonly ctx: AudioContext;
@@ -46,12 +138,21 @@ export class Chiptune {
   private readonly musicBus: GainNode;
   private readonly bassBus: GainNode;
   private readonly leadBus: GainNode;
-  private readonly hatBus: GainNode;
+  private readonly arpBus: GainNode;
+  private readonly chordBus: GainNode;
+  private readonly drumBus: GainNode;
+  private readonly kickGain: GainNode;
+  private readonly snareGain: GainNode;
+  private readonly snareFilter: BiquadFilterNode;
   private readonly hatFilter: BiquadFilterNode;
+  private readonly hatBus: GainNode;
   private readonly noiseBuf: AudioBuffer;
-  private readonly pulseWave: PeriodicWave;
+  private readonly pulseWave: PeriodicWave; // 25 % duty
+  private readonly pulseWave50: PeriodicWave; // 50 % duty
 
   private variant: ChiptuneVariant = 'c64';
+  private songId: SongId = 'theme86';
+  private flat: FlatSong;
   private engineLevel = 0;
   private appliedGain = -1; // last gain written to musicBus (dedupe param writes)
 
@@ -60,6 +161,9 @@ export class Chiptune {
   private stepIndex = 0;
   private nextStepTime = 0;
   private running = false;
+
+  // Sustained pad voices (faded on song change / stop; see fadeOutPads).
+  private padVoices: PadVoice[] = [];
 
   constructor(ctx: AudioContext, dest: AudioNode) {
     this.ctx = ctx;
@@ -76,11 +180,38 @@ export class Chiptune {
     this.leadBus.gain.value = 0.32;
     this.leadBus.connect(this.musicBus);
 
+    this.arpBus = ctx.createGain();
+    this.arpBus.gain.value = 0.35;
+    this.arpBus.connect(this.musicBus);
+
+    this.chordBus = ctx.createGain();
+    this.chordBus.gain.value = 0.4;
+    this.chordBus.connect(this.musicBus);
+
+    this.drumBus = ctx.createGain();
+    this.drumBus.gain.value = 1;
+    this.drumBus.connect(this.musicBus);
+
+    this.kickGain = ctx.createGain();
+    this.kickGain.gain.value = 0.6;
+    this.kickGain.connect(this.drumBus);
+
+    this.snareGain = ctx.createGain();
+    this.snareGain.gain.value = 0.5;
+    this.snareGain.connect(this.drumBus);
+
+    // Persistent snare noise shaping; per-note envelopes ride on top of it.
+    this.snareFilter = ctx.createBiquadFilter();
+    this.snareFilter.type = 'highpass';
+    this.snareFilter.frequency.value = 1400;
+    this.snareFilter.Q.value = 0.7;
+    this.snareFilter.connect(this.snareGain);
+
     this.hatFilter = ctx.createBiquadFilter();
     this.hatFilter.type = 'highpass';
     this.hatFilter.frequency.value = 6500;
     this.hatFilter.Q.value = 0.7;
-    this.hatFilter.connect(this.musicBus);
+    this.hatFilter.connect(this.drumBus);
 
     this.hatBus = ctx.createGain();
     this.hatBus.gain.value = 0.22;
@@ -96,14 +227,11 @@ export class Chiptune {
       data[i] = (seed / 0xffffffff) * 2 - 1;
     }
 
-    // 25 % duty-cycle pulse wave via Fourier coefficients: a_n = 2/(nπ)·sin(nπd).
-    const H = 24;
-    const real = new Float32Array(H + 1);
-    const imag = new Float32Array(H + 1);
-    for (let n = 1; n <= H; n++) {
-      real[n] = (2 / (n * Math.PI)) * Math.sin((n * Math.PI) / 4);
-    }
-    this.pulseWave = ctx.createPeriodicWave(real, imag);
+    // Pulse waves via Fourier coefficients: a_n = 2/(nπ)·sin(nπ·duty).
+    this.pulseWave = makePulse(ctx, 4); // 25 % duty
+    this.pulseWave50 = makePulse(ctx, 2); // 50 % duty
+
+    this.flat = buildFlat(SONGS[this.songId]);
   }
 
   /** Ramp the music bus in and start the lookahead scheduler. Idempotent. */
@@ -123,11 +251,13 @@ export class Chiptune {
       this.timerId = null;
     }
     this.running = false;
+    this.fadeOutPads();
     this.musicBus.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
     this.appliedGain = -1;
   }
 
-  /** Swap bass timbre: pulse (C64) vs saw + sub sine (synthwave). */
+  /** Swap timbres: c64 (pulse bass / triangle lead / triangle pads) vs
+   *  synthwave (saw+sub bass / pulse lead / detuned-saw pads). */
   setVariant(v: ChiptuneVariant): void {
     this.variant = v;
   }
@@ -141,6 +271,29 @@ export class Chiptune {
     if (Math.abs(l - this.engineLevel) < 0.005) return;
     this.engineLevel = l;
     if (this.running) this.applyDuck(false);
+  }
+
+  /**
+   * Switch songs: rebuild the flattened schedule and restart the scheduler
+   * from bar 0 of the new song. Notes already inside the lookahead window
+   * ring out naturally — every voice has an envelope, so the cut is
+   * click-free — while sustained pads are faded out explicitly. No-op when
+   * this song is already playing.
+   */
+  setSong(id: SongId): void {
+    if (id === this.songId && this.running) return;
+    this.songId = id;
+    this.flat = buildFlat(SONGS[id]);
+    this.fadeOutPads();
+    if (this.running) {
+      this.stepIndex = 0;
+      this.nextStepTime = this.ctx.currentTime + 0.05;
+    }
+  }
+
+  /** The currently loaded song id. */
+  getSong(): SongId {
+    return this.songId;
   }
 
   /** Stop the scheduler, ramp out, detach from the shared bus. */
@@ -161,100 +314,332 @@ export class Chiptune {
 
   private tick = (): void => {
     const now = this.ctx.currentTime;
+    const flat = this.flat;
     while (this.nextStepTime < now + LOOKAHEAD_S) {
       this.scheduleStep(this.stepIndex, this.nextStepTime);
-      this.stepIndex = (this.stepIndex + 1) % TOTAL_STEPS;
-      this.nextStepTime += STEP_DUR;
+      this.stepIndex++;
+      if (this.stepIndex >= flat.totalSteps) this.stepIndex = flat.loopFromStep;
+      this.nextStepTime += flat.stepDur;
     }
   };
 
-  private scheduleStep(step: number, t: number): void {
-    const bar = (step / STEPS_PER_BAR) | 0;
-    const s = step % STEPS_PER_BAR;
+  /** Dispatch every event that starts at this step of the flattened song. */
+  private scheduleStep(absStep: number, t: number): void {
+    const spb = this.flat.song.stepsPerBar;
+    const bar = this.flat.bars[Math.floor(absStep / spb)];
+    const s = absStep % spb;
+    const ev = bar.events;
 
-    // Bass: driving 8th notes, octave pop on the last 8th of the bar.
-    if (s % 2 === 0) {
-      const freq = BASS_ROOTS[bar] * (s === 14 ? 2 : 1);
-      this.scheduleBass(freq, t);
+    const bass = ev.bass[s];
+    if (bass) for (const e of bass) this.scheduleBass(e, t);
+
+    const lead = ev.lead[s];
+    if (lead) for (const e of lead) this.scheduleLead(e, t);
+
+    const arp = ev.arp[s];
+    if (arp) for (const e of arp) this.scheduleArp(e, t);
+
+    const chords = ev.chords[s];
+    if (chords) {
+      for (const e of chords) {
+        if (bar.padChords) this.schedulePad(e, t);
+        else this.scheduleStab(e, t);
+      }
     }
 
-    // Lead: triangle arpeggio on every 16th.
-    this.scheduleLead(ARP_NOTES[bar][ARP_INDEX[s]], t);
+    const kick = ev.kick[s];
+    if (kick) for (const e of kick) this.scheduleKick(e, t);
 
-    // Hats: off-beats (the "and" of each beat).
-    if (s % 4 === 2) this.scheduleHat(t, step);
+    const snare = ev.snare[s];
+    if (snare) for (const e of snare) this.scheduleSnare(e, t, absStep);
+
+    const hat = ev.hat[s];
+    if (hat) for (const e of hat) this.scheduleHat(e, t, absStep);
   }
 
-  private scheduleBass(freq: number, t: number): void {
+  /** Set an oscillator's frequency from a note event, applying optional glide. */
+  private setPitch(osc: OscillatorNode, e: NoteEvent, t: number, gate: number, semitones = 0): void {
+    osc.frequency.setValueAtTime(midiToHz(e.pitch + semitones), t);
+    if (e.glide !== undefined) {
+      osc.frequency.exponentialRampToValueAtTime(midiToHz(e.glide + semitones), t + gate);
+    }
+  }
+
+  /** Fade out all sustained pad voices (clean song change / stop). The gate
+   *  param carries no other automation, so setTargetAtTime here is click-free
+   *  and does not fight the pad envelope's own ramps. */
+  private fadeOutPads(): void {
+    const now = this.ctx.currentTime;
+    for (const v of this.padVoices) {
+      v.gate.gain.setTargetAtTime(0.0001, now, 0.02);
+      for (const o of v.oscs) o.stop(now + 0.12); // last stop() call wins
+    }
+    this.padVoices = [];
+  }
+
+  // --- voices (short-lived per-note nodes; self-disconnect on ended) --------
+
+  private scheduleBass(e: NoteEvent, t: number): void {
     const ctx = this.ctx;
-    const dur = STEP_DUR * 2 * 0.92; // 8th note, slightly detached
+    const vel = e.vel ?? 1;
+    const dur = e.dur * this.flat.stepDur * 0.92; // slightly detached
     const env = ctx.createGain();
     env.gain.setValueAtTime(0, t);
-    env.gain.linearRampToValueAtTime(0.55, t + 0.004);
+    env.gain.linearRampToValueAtTime(0.55 * vel, t + 0.004);
     env.gain.setTargetAtTime(0.0001, t + dur * 0.6, 0.03);
     env.connect(this.bassBus);
 
     const osc = ctx.createOscillator();
     if (this.variant === 'synthwave') {
+      // Saw + sub sine an octave down for the synthwave low end.
       osc.type = 'sawtooth';
-      osc.frequency.value = freq;
+      this.setPitch(osc, e, t, dur);
       osc.connect(env);
       osc.start(t);
       osc.stop(t + dur);
-      // Sub sine an octave down for the synthwave low end.
+      osc.onended = () => {
+        osc.disconnect();
+        env.disconnect();
+      };
       const sub = ctx.createOscillator();
       sub.type = 'sine';
-      sub.frequency.value = freq / 2;
+      this.setPitch(sub, e, t, dur, -12);
       const subEnv = ctx.createGain();
       subEnv.gain.setValueAtTime(0, t);
-      subEnv.gain.linearRampToValueAtTime(0.4, t + 0.006);
+      subEnv.gain.linearRampToValueAtTime(0.4 * vel, t + 0.006);
       subEnv.gain.setTargetAtTime(0.0001, t + dur * 0.6, 0.04);
       sub.connect(subEnv);
       subEnv.connect(this.bassBus);
       sub.start(t);
       sub.stop(t + dur);
-      sub.onended = () => { sub.disconnect(); subEnv.disconnect(); };
+      sub.onended = () => {
+        sub.disconnect();
+        subEnv.disconnect();
+      };
     } else {
+      // c64: 25 % duty pulse-wave bass.
       osc.setPeriodicWave(this.pulseWave);
-      osc.frequency.value = freq;
+      this.setPitch(osc, e, t, dur);
       osc.connect(env);
       osc.start(t);
       osc.stop(t + dur);
+      osc.onended = () => {
+        osc.disconnect();
+        env.disconnect();
+      };
     }
-    osc.onended = () => { osc.disconnect(); env.disconnect(); };
   }
 
-  private scheduleLead(freq: number, t: number): void {
+  private scheduleLead(e: NoteEvent, t: number): void {
     const ctx = this.ctx;
-    const dur = STEP_DUR * 0.85;
+    const vel = e.vel ?? 1;
+    const dur = e.dur * this.flat.stepDur * 0.9;
     const env = ctx.createGain();
     env.gain.setValueAtTime(0, t);
-    env.gain.linearRampToValueAtTime(0.3, t + 0.003);
+    env.gain.linearRampToValueAtTime(0.3 * vel, t + 0.003);
     env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     env.connect(this.leadBus);
 
     const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.value = freq;
+    if (this.variant === 'synthwave') {
+      osc.setPeriodicWave(this.pulseWave50); // brighter 50 % pulse
+    } else {
+      osc.type = 'triangle'; // c64 triangle lead
+    }
+    this.setPitch(osc, e, t, dur);
     osc.connect(env);
     osc.start(t);
     osc.stop(t + dur + 0.02);
-    osc.onended = () => { osc.disconnect(); env.disconnect(); };
+    osc.onended = () => {
+      osc.disconnect();
+      env.disconnect();
+    };
   }
 
-  private scheduleHat(t: number, step: number): void {
+  private scheduleArp(e: NoteEvent, t: number): void {
     const ctx = this.ctx;
-    const dur = 0.035;
+    const vel = e.vel ?? 1;
+    const dur = e.dur * this.flat.stepDur * 0.8;
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0.5, t);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(0.26 * vel, t + 0.002);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    env.connect(this.arpBus);
+
+    const osc = ctx.createOscillator();
+    osc.setPeriodicWave(this.variant === 'synthwave' ? this.pulseWave50 : this.pulseWave);
+    this.setPitch(osc, e, t, dur);
+    osc.connect(env);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+    osc.onended = () => {
+      osc.disconnect();
+      env.disconnect();
+    };
+  }
+
+  private scheduleStab(e: NoteEvent, t: number): void {
+    const ctx = this.ctx;
+    const vel = e.vel ?? 1;
+    const dur = e.dur * this.flat.stepDur * 0.7; // short and punchy
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(0.34 * vel, t + 0.002);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    env.connect(this.chordBus);
+
+    const osc = ctx.createOscillator();
+    osc.setPeriodicWave(this.variant === 'synthwave' ? this.pulseWave50 : this.pulseWave);
+    osc.frequency.value = midiToHz(e.pitch); // stabs don't glide
+    osc.connect(env);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+    osc.onended = () => {
+      osc.disconnect();
+      env.disconnect();
+    };
+  }
+
+  /** Sustained pad voice: per-bar with its own soft attack/release envelope,
+   *  so it retriggers cleanly at every bar/section boundary — never mid-note,
+   *  so it never clicks. Tracked in padVoices for song-change/stop fades. */
+  private schedulePad(e: NoteEvent, t: number): void {
+    const ctx = this.ctx;
+    const vel = e.vel ?? 1;
+    const dur = e.dur * this.flat.stepDur; // sustained: full grid length
+
+    // Gate gain: lets setSong/stop silence this voice smoothly without
+    // touching the envelope's own automation.
+    const gate = ctx.createGain();
+    gate.gain.value = 1;
+    gate.connect(this.chordBus);
+
+    const env = ctx.createGain();
+    // The detuned saw pair sums louder than the single c64 triangle, so the
+    // synthwave peak is lower.
+    const peak = (this.variant === 'synthwave' ? 0.11 : 0.2) * vel;
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(peak, t + 0.08); // soft attack: no click on retrigger
+    env.gain.setTargetAtTime(0.0001, t + dur * 0.8, 0.06); // release before bar end
+    env.connect(gate);
+
+    const oscs: OscillatorNode[] = [];
+    const addOsc = (type: OscillatorType, cents = 0): void => {
+      const o = ctx.createOscillator();
+      o.type = type;
+      o.frequency.value = midiToHz(e.pitch) * Math.pow(2, cents / 1200);
+      o.connect(env);
+      o.start(t);
+      o.stop(t + dur + 0.4); // let the release tail ring, then cut
+      o.onended = () => o.disconnect();
+      oscs.push(o);
+    };
+    if (this.variant === 'synthwave') {
+      addOsc('sawtooth', -7); // detuned pair = fat synthwave pad
+      addOsc('sawtooth', +7);
+    } else {
+      addOsc('triangle'); // c64 pad
+    }
+
+    const voice: PadVoice = { gate, oscs };
+    this.padVoices.push(voice);
+    // When the last oscillator ends, tear down the shared env + gate.
+    const last = oscs[oscs.length - 1];
+    last.onended = () => {
+      last.disconnect();
+      env.disconnect();
+      gate.disconnect();
+      this.padVoices = this.padVoices.filter((v) => v !== voice);
+    };
+  }
+
+  // --- drums (same kit in both variants) ------------------------------------
+
+  private scheduleKick(e: NoteEvent, t: number): void {
+    const ctx = this.ctx;
+    const vel = e.vel ?? 1;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    // Pitch drop 150 → 42 Hz over 90 ms: the classic chip kick thump.
+    osc.frequency.setValueAtTime(150, t);
+    osc.frequency.exponentialRampToValueAtTime(42, t + 0.09);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(0.85 * vel, t + 0.002);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
+    osc.connect(env);
+    env.connect(this.kickGain);
+    osc.start(t);
+    osc.stop(t + 0.16);
+    osc.onended = () => {
+      osc.disconnect();
+      env.disconnect();
+    };
+  }
+
+  private scheduleSnare(e: NoteEvent, t: number, absStep: number): void {
+    const ctx = this.ctx;
+    const vel = e.vel ?? 1;
+
+    // Noise burst ("sizzle"), shaped by the persistent snareFilter.
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const nEnv = ctx.createGain();
+    const nDur = 0.12;
+    nEnv.gain.setValueAtTime(0.5 * vel, t);
+    nEnv.gain.exponentialRampToValueAtTime(0.0001, t + nDur);
+    src.connect(nEnv);
+    nEnv.connect(this.snareFilter);
+    // Deterministic read offset so the kit never drifts or repeats audibly.
+    const offset = ((absStep * 0.137) % 0.9) + 0.01;
+    src.start(t, offset, nDur + 0.02);
+    src.onended = () => {
+      src.disconnect();
+      nEnv.disconnect();
+    };
+
+    // Short triangle body tone for the "crack".
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(200, t);
+    osc.frequency.exponentialRampToValueAtTime(150, t + 0.05);
+    const tEnv = ctx.createGain();
+    tEnv.gain.setValueAtTime(0.3 * vel, t);
+    tEnv.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+    osc.connect(tEnv);
+    tEnv.connect(this.snareGain);
+    osc.start(t);
+    osc.stop(t + 0.09);
+    osc.onended = () => {
+      osc.disconnect();
+      tEnv.disconnect();
+    };
+  }
+
+  private scheduleHat(e: NoteEvent, t: number, absStep: number): void {
+    const ctx = this.ctx;
+    const vel = e.vel ?? 1;
+    // Closed hats stay tight; a longer `dur` opens the hat.
+    const dur = e.dur > 1 ? Math.min(0.25, e.dur * this.flat.stepDur) : 0.035;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.5 * vel, t);
     env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     env.connect(this.hatBus);
 
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuf;
     // Deterministic read offset so the kit never drifts or repeats audibly.
-    const offset = ((step * 0.137) % 0.9) + 0.01;
+    const offset = ((absStep * 0.137) % 0.9) + 0.01;
     src.start(t, offset, dur + 0.01);
-    src.onended = () => { src.disconnect(); env.disconnect(); };
+    src.onended = () => {
+      src.disconnect();
+      env.disconnect();
+    };
   }
 }
+
+
+
+
+
+

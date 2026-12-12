@@ -87,6 +87,17 @@ export class RapierVehicle {
   private readonly curQuat = new THREE.Quaternion();
   private readonly forward = new THREE.Vector3();
   private readonly rightVec = new THREE.Vector3();
+  // ── Realism pass: FX-batch telemetry (READ-ONLY exports; zero physics
+  // behavior change — nothing below feeds back into the solver) ─────────────
+  // Per-wheel normalized longitudinal slip: wheel surface speed (Rapier
+  // integrates `wheelRotation` unbounded — probe-verified 2026-12-12, so a
+  // plain finite difference is wrap-free) vs the contact-patch speed along
+  // the wheel's rolling direction. <0 = sliding/locked, >0 = spinning.
+  private readonly wheelSlip = new Float32Array(4);
+  private readonly prevWheelRot = new Float32Array(4);
+  private readonly cpScratch = { x: 0, y: 0, z: 0 }; // wheelContactPoint target (zero-alloc)
+  private hbHeld = false;  // isHandbrake() snapshot of the last sim step
+  private burnout = 0;     // 0..1 sustained-slip intensity (EMA, getBurnout)
 
   constructor(private readonly physics: PhysicsWorld, private track: TrackSpine) {
     this.hint = track.def.spawnIndex;
@@ -142,6 +153,45 @@ export class RapierVehicle {
     return lv.x * this.forward.x + lv.z * this.forward.z;
   }
 
+  // ── Realism pass: FX-batch getters (READ-ONLY — the FX layer never writes
+  // physics state; renderer.ts updateFx() is the only consumer) ─────────────
+  // Integrator contract: call these from the render frame (not the sim step)
+  // via kit.updateFx(dt, vehicle, cameraPos, yaw), which snapshots them into
+  // preallocated scratch and ticks haze/skidmarks/smoke. Zero allocation.
+
+  /**
+   * Normalized longitudinal slip of wheel i (0..3 = FL, FR, RL, RR):
+   * (wheel surface speed − contact-patch speed) / max(|v|, 3). <0 = sliding/
+   * locked (handbrake drift, brake slide), >0 = spinning. Skidmarks gate on
+   * |slip| ≥ 0.35.
+   */
+  getWheelSlip(i: number): number {
+    return i >= 0 && i < 4 ? this.wheelSlip[i] : 0;
+  }
+
+  /** Sustained-slip intensity 0..1 (lock slides + low-traction throttle
+   *  deficit, ~0.33 s EMA) — drives tire smoke / surface dust. */
+  getBurnout(): number { return this.burnout; }
+
+  /** Surface id under the car (spine surface at the chassis position). */
+  getSurfaceUnder(): SurfaceId { return this.debug.surface; }
+
+  /** Handbrake state of the last sim step. */
+  isHandbrake(): boolean { return this.hbHeld; }
+
+  /**
+   * World-space contact point of wheel i (FX spawn anchor: skid quads and
+   * smoke puffs lay here). Returns false when the wheel is airborne — the
+   * caller must then skip spawning. `out` is filled, never allocated by us.
+   */
+  getWheelContact(i: number, out: THREE.Vector3): boolean {
+    if (i < 0 || i > 3) return false;
+    const cp = this.controller.wheelContactPoint(i, this.cpScratch);
+    if (!cp) return false;
+    out.set(cp.x, cp.y, cp.z);
+    return true;
+  }
+
   /** Spike-strip debuff (§5.2 heat 5): rear grip ×0.3, vmax ×0.45, pull-to-side. */
   spikeT = 0;
   spikeSide = 0;
@@ -191,6 +241,7 @@ export class RapierVehicle {
     const brake = c.brake * KNOBS.brakeForce * traction * stopGuard;
 
     // ── phase 3: catchable handbrake drift — see KNOBS comments ──────────
+    this.hbHeld = c.handbrake; // FX-batch snapshot (isHandbrake)
     const vLat = lv.x * this.rightVec.x + lv.z * this.rightVec.z;
     const betaAbs = Math.abs(Math.atan2(vLat, Math.max(Math.abs(speed), 0.5)));
     this.hbRamp = THREE.MathUtils.clamp(
@@ -282,6 +333,63 @@ export class RapierVehicle {
     }
 
     const av = body.angvel();
+
+    // ── FX-batch telemetry (read-only; zero physics behavior change) ───────
+    // Per-wheel normalized longitudinal slip = (wheel surface speed − contact-
+    // patch speed along the rolling direction) / max(|v|, 3). Surface speed
+    // comes from Rapier's integrated wheelRotation (finite difference — the
+    // value accumulates unbounded, probe-verified, so no wrap handling); the
+    // patch speed adds the ω × r term so yaw at the wheel offsets doesn't
+    // fake slip. NOTE: if the auto-reset above fired this frame, t/forward/
+    // cp are one step stale — a single-frame slip blip the FX layer smooths.
+    {
+      const plv = body.linvel();
+      // Post-step right axis (tmpQuat holds the post-step rotation).
+      this.rightVec.copy(RIGHT_LOCAL).applyQuaternion(this.tmpQuat);
+      for (let i = 0; i < 4; i++) {
+        const rot = this.controller.wheelRotation(i);
+        if (rot === null) continue;
+        let dRot = rot - this.prevWheelRot[i];
+        this.prevWheelRot[i] = rot;
+        if (!Number.isFinite(dRot)) dRot = 0;
+        const surfSpeed = dt > 0 ? (dRot / dt) * KNOBS.radius : 0;
+        const cp = this.controller.wheelContactPoint(i, this.cpScratch);
+        let vx = plv.x;
+        let vy = plv.y;
+        let vz = plv.z;
+        if (cp) {
+          const rx = cp.x - t.x;
+          const ry = cp.y - t.y;
+          const rz = cp.z - t.z;
+          vx += av.y * rz - av.z * ry;
+          vy += av.z * rx - av.x * rz;
+          vz += av.x * ry - av.y * rx;
+        }
+        // Rolling direction: forward rotated by the steer angle (front pair);
+        // positive steer tips toward −X (left), matching setWheelSteering.
+        const delta = i < 2 ? steerAngle : 0;
+        const cd = Math.cos(delta);
+        const sd = Math.sin(delta);
+        const rdx = this.forward.x * cd - this.rightVec.x * sd;
+        const rdy = this.forward.y * cd - this.rightVec.y * sd;
+        const rdz = this.forward.z * cd - this.rightVec.z * sd;
+        const vLong = vx * rdx + vy * rdy + vz * rdz;
+        this.wheelSlip[i] = THREE.MathUtils.clamp(
+          (surfSpeed - vLong) / Math.max(Math.abs(vLong), 3), -4, 4,
+        );
+      }
+      // Burnout = sustained-slip intensity: lock slides (rear |slip| over the
+      // skid threshold) OR throttle-on-low-traction deficit — the arcade
+      // traction layer floors traction at 0.25, so ice/snow/gravel leave a
+      // deficit Rapier's near-rolling wheel integration would never show.
+      const lockRear = Math.max(Math.abs(this.wheelSlip[2]), Math.abs(this.wheelSlip[3]));
+      const lockI = THREE.MathUtils.clamp((lockRear - 0.35) / 1.1, 0, 1);
+      const spin = Math.max(0, c.throttle)
+        * THREE.MathUtils.clamp((0.8 - traction) / 0.55, 0, 1);
+      const target = Math.max(lockI, spin);
+      this.burnout += (target - this.burnout) * Math.min(1, dt * 3); // ~0.33 s EMA
+    }
+
     this.debug.speed = speed;
     this.debug.yawRate = av.y;
     this.debug.contacts = contacts;
@@ -317,6 +425,13 @@ export class RapierVehicle {
     this.chassis.setAngvel({ x: 0, y: 0, z: 0 }, true);
     this.flipTimer = 0;
     this.hint = idx;
+    // FX telemetry: a teleport is a discontinuity — resync the wheel-rotation
+    // baselines and zero slip/burnout so the respawn leaves no spike behind.
+    this.burnout = 0;
+    this.wheelSlip.fill(0);
+    for (let i = 0; i < 4; i++) {
+      this.prevWheelRot[i] = this.controller.wheelRotation(i) ?? 0;
+    }
     this.capturePose();
     this.prevPos.copy(this.curPos);
     this.prevQuat.copy(this.curQuat);

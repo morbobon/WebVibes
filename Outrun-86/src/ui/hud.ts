@@ -14,6 +14,7 @@ export class Hud {
   private readonly bannerEl: HTMLElement;
   private readonly raceEl: HTMLElement;
   private readonly posEl: HTMLElement;
+  private readonly lapEl: HTMLElement;
   private readonly countdownEl: HTMLElement;
   private readonly resultsEl: HTMLElement;
   private readonly treeEl: HTMLElement;
@@ -25,6 +26,7 @@ export class Hud {
   private lastHeat: number | null = null;
   private lastBanner = '';
   private lastPos = '';
+  private lastLap = '';
   private lastCountdown = '';
   private lastSplit = '';
   private pixelMode = false; // C64 cluster on: vector speed stays hidden (§3.8)
@@ -56,6 +58,7 @@ export class Hud {
     this.bannerEl = root.querySelector('#banner')!;
     this.raceEl = root.querySelector('#raceinfo')!;
     this.posEl = root.querySelector('#pos')!;
+    this.lapEl = root.querySelector('#race-sub')!;
     this.countdownEl = root.querySelector('#countdown')!;
     this.resultsEl = root.querySelector('#results')!;
     this.treeEl = root.querySelector('#tree')!;
@@ -93,7 +96,7 @@ export class Hud {
     this.hintEl.classList.toggle('off', !visible || this.pixelMode);
     if (!visible) {
       this.setHeat(null); this.setRace(null); this.setCountdown(null);
-      this.hideResults(); this.setDrag(null); this.setSplit(null);
+      this.hideResults(); this.setDrag(null); this.setSplit(null); this.setLap(null);
     }
   }
 
@@ -137,6 +140,16 @@ export class Hud {
     if (pos === null) return;
     const text = `P${pos}` + (total > 1 ? `/${total}` : '');
     if (text !== this.lastPos) { this.lastPos = text; this.posEl.textContent = text; }
+  }
+
+  /** Phase 18: lap counter for closed-circuit races ("LAP 1/2") in the
+   *  race-info sub-slot; null/'' hides it. Time trial folds laps into its
+   *  split line instead (main.ts builds that text). */
+  setLap(text: string | null): void {
+    const t = text ?? '';
+    if (t === this.lastLap) return;
+    this.lastLap = t;
+    this.lapEl.textContent = t;
   }
 
   /** 3-2-1-GO countdown; null/'' hides. */

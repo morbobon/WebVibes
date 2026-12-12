@@ -1,21 +1,40 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { valueNoise2D, fbm } from './textures';
 
 // TDD §3.4 — mood presets. Sunset/day moods use the Sky addon tuned for the
 // red-pink OutRun look; night moods use the custom dome shader (§3.6 #1 — the
 // addon has no stars). §3.3: one PMREM bake per preset, cached, never per
 // frame. SkyRig also owns the two real lights (§3.2: moon/sun + hemisphere).
+//
+// Realism pass — ATMOSPHERE & FX batch (2026-12-12):
+//   • fog colors/near/far re-tuned per mood to match each sky's horizon (the
+//     fog band IS the horizon blend — a mismatched fog color reads as a gray
+//     wall). Linear Fog stays the default; `fogExp2` is an optional per-mood
+//     knob (density form) for moods that want distance-proportional haze.
+//   • NEW ground-haze layer: HazeBands (below) — 3 camera-following horizontal
+//     rings at y ≈ 2–11 m with tileable fbm alpha (baked once from
+//     textures.ts valueNoise2D/fbm), slowly drifting, tinted per mood
+//     (`haze` palette). ≤3 draws, depthWrite false, transparent → renders
+//     after opaque automatically. RenderKit owns the instance and ticks it
+//     from updateFx(); the grade pass deliberately got NO distance-desat
+//     term — it runs post-OutputPass in sRGB with no depth available, and
+//     the haze bands already carry the distance cue (spec escape clause).
 export type MoodId = 'night' | 'sunset' | 'overcast' | 'twilight' | 'day';
 
 export interface Mood {
   sky: 'dome' | 'addon';
   fog: { color: number; near: number; far: number };
+  /** Optional FogExp2 knob — when set, setMood builds FogExp2 instead of Fog. */
+  fogExp2?: { color: number; density: number };
   background: number;
   /** renderer.toneMappingExposure for this mood (the Sky addon runs hot). */
   exposure: number;
   hemi: { sky: number; ground: number; intensity: number };
   /** Key light; elevation/azimuth (deg) drive the shadow direction. */
   sun: { color: number; intensity: number; elevationDeg: number; azimuthDeg: number };
+  /** Ground-haze palette (HazeBands): horizon-matched tint + base strength. */
+  haze?: { color: number; strength: number };
   dome?: {
     zenith: number; horizon: number; ground: number;
     auroraColor: number; starAmount: number; auroraAmount: number;
@@ -31,11 +50,14 @@ export interface Mood {
 export const MOODS: Record<MoodId, Mood> = {
   night: {
     sky: 'dome',
-    fog: { color: 0x05070c, near: 180, far: 900 },
+    // Fog matched to the dome horizon (0x1b2542), pulled toward the ground
+    // black so the near band stays dark but the far band melts into the sky.
+    fog: { color: 0x131b2e, near: 150, far: 850 },
     background: 0x05070c,
     exposure: 1.15,
     hemi: { sky: 0x35405e, ground: 0x0b0d12, intensity: 0.45 },
     sun: { color: 0xcfd8ff, intensity: 1.2, elevationDeg: 58, azimuthDeg: 56 },
+    haze: { color: 0x1b2542, strength: 0.30 },
     dome: {
       zenith: 0x070b22, horizon: 0x1b2542, ground: 0x05070c,
       auroraColor: 0x2effa2, starAmount: 1.0, auroraAmount: 0.45,
@@ -43,7 +65,9 @@ export const MOODS: Record<MoodId, Mood> = {
   },
   sunset: {
     sky: 'addon',
-    fog: { color: 0x3d1e2a, near: 150, far: 850 },
+    // Addon-sky horizon at rayleigh 2.2 sits warm rose-violet; the old
+    // 0x3d1e2a read as a purple wall against it. Lifted toward the horizon.
+    fog: { color: 0x46242f, near: 150, far: 850 },
     background: 0x3d1e2a,
     exposure: 0.55,
     hemi: { sky: 0x8a5560, ground: 0x24161c, intensity: 0.42 },
@@ -53,6 +77,7 @@ export const MOODS: Record<MoodId, Mood> = {
     // past the HDR clamp into the bloom halo on the title orbit ("blinded on
     // start" complaint). Threshold stays 1.0 — the light rig is the fix.
     sun: { color: 0xffa263, intensity: 1.7, elevationDeg: 26, azimuthDeg: 205 },
+    haze: { color: 0x71404a, strength: 0.45 },
     addon: {
       elevation: 4, azimuth: 205, turbidity: 6,
       rayleigh: 2.2, mieCoefficient: 0.005, mieDirectionalG: 0.85,
@@ -64,11 +89,14 @@ export const MOODS: Record<MoodId, Mood> = {
   // the dome gradient is controllable and stays under the bloom threshold.
   overcast: {
     sky: 'dome',
+    // Already horizon-matched (dome horizon 0x8f7f5e) — kept as tuned.
     fog: { color: 0x77694f, near: 50, far: 360 },
     background: 0x77694f,
     exposure: 0.8,
     hemi: { sky: 0x8f8468, ground: 0x3a332a, intensity: 0.6 },
     sun: { color: 0xffd9a0, intensity: 1.3, elevationDeg: 30, azimuthDeg: 230 },
+    // Dust-haze mood: the strongest haze bands of the five.
+    haze: { color: 0x8f7f5e, strength: 0.60 },
     dome: {
       zenith: 0x4a4a52, horizon: 0x8f7f5e, ground: 0x3a332a,
       auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,
@@ -77,11 +105,14 @@ export const MOODS: Record<MoodId, Mood> = {
   // Week 8 — Nordic Winter Pass: polar twilight with a strong aurora band.
   twilight: {
     sky: 'dome',
-    fog: { color: 0x1a2438, near: 120, far: 650 },
+    // Dome horizon is violet (0x40305e); the old blue 0x1a2438 fought it.
+    // Midway between the two keeps the aurora's green the coolest hue left.
+    fog: { color: 0x2a2c4c, near: 110, far: 620 },
     background: 0x1a2438,
     exposure: 1.05,
     hemi: { sky: 0x5a6a92, ground: 0x2a3040, intensity: 0.55 },
     sun: { color: 0x9fb8ff, intensity: 0.9, elevationDeg: 12, azimuthDeg: 300 },
+    haze: { color: 0x33305a, strength: 0.42 },
     dome: {
       zenith: 0x101a3a, horizon: 0x40305e, ground: 0x1a2438,
       auroraColor: 0x59ffc2, starAmount: 0.8, auroraAmount: 0.8,
@@ -90,11 +121,14 @@ export const MOODS: Record<MoodId, Mood> = {
   // Week 13 — Desert Highway: clear noon, hazy warm horizon, high white sun.
   day: {
     sky: 'dome',
-    fog: { color: 0xd9c9a6, near: 220, far: 1300 },
+    // Fog color IS the dome horizon (0xd9c9a6) — exact match, kept.
+    fog: { color: 0xd9c9a6, near: 200, far: 1300 },
     background: 0xd9c9a6,
     exposure: 0.72,
     hemi: { sky: 0xbfd4e6, ground: 0xc9b489, intensity: 0.7 },
     sun: { color: 0xfff2d0, intensity: 2.6, elevationDeg: 62, azimuthDeg: 140 },
+    // Heat shimmer: warm sand haze hugging the road.
+    haze: { color: 0xd9c9a6, strength: 0.50 },
     dome: {
       zenith: 0x1e5fa8, horizon: 0xd9c9a6, ground: 0xc9b489,
       auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,
@@ -328,8 +362,13 @@ export class SkyRig {
     this.prewarm(id);
 
     this.scene.background = new THREE.Color(mood.background);
-    const fog = new THREE.Fog(mood.fog.color, mood.fog.near, mood.fog.far);
-    this.scene.fog = fog;
+    // Realism pass: linear Fog stays the default; a mood may opt into the
+    // FogExp2 density knob instead (distance-proportional haze, no near/far).
+    if (mood.fogExp2) {
+      this.scene.fog = new THREE.FogExp2(mood.fogExp2.color, mood.fogExp2.density);
+    } else {
+      this.scene.fog = new THREE.Fog(mood.fog.color, mood.fog.near, mood.fog.far);
+    }
     this.renderer.toneMappingExposure = mood.exposure;
 
     this.hemi.color.setHex(mood.hemi.sky);
@@ -376,5 +415,190 @@ export class SkyRig {
     const phi = THREE.MathUtils.degToRad(90 - a.elevation);
     const theta = THREE.MathUtils.degToRad(a.azimuth);
     (u.sunPosition.value as THREE.Vector3).setFromSphericalCoords(1, phi, theta);
+  }
+}
+
+// ── Realism pass — ground haze bands (ATMOSPHERE & FX batch) ────────────────
+// Three camera-following horizontal rings at y ≈ 2 / 6 / 11 m with a tileable
+// fbm alpha (baked ONCE at load from textures.ts valueNoise2D/fbm — module-
+// level shared, userData.shared, never disposed by chunk teardown), drifting
+// slowly in opposite directions per band so the layers parallax against each
+// other. Tinted per mood from MOODS[id].haze; alpha = radial band profile ×
+// fbm × strength. depthWrite false + transparent → three sorts them after the
+// opaque pass automatically; depthTest stays ON so hills/props occlude them.
+//
+// COST: ≤3 draws (192 tris each), one texture fetch + ALU per fragment; the
+// bands cover a horizon strip, not the full screen — ~0.10–0.20 ms combined
+// at 1080p–1440p dpr 1.5. Hidden entirely at strength ≤ 0.004.
+//
+// INTEGRATOR CONTRACT: RenderKit owns the instance (install at construction,
+// update(dt, cameraPos) inside kit.updateFx). Mood palette via
+// kit.setMoodHaze(id) next to sky.setMood(id); master knob kit.setHazeStrength(0..1).
+
+interface HazeBandSpec {
+  inner: number;
+  outer: number;
+  y: number;
+  drift: [number, number]; // uv/s of the noise scroll
+  repeat: [number, number];
+}
+
+const HAZE_BANDS: readonly HazeBandSpec[] = [
+  { inner: 45, outer: 240, y: 2.0, drift: [0.0060, 0.0035], repeat: [5, 5] },
+  { inner: 110, outer: 430, y: 6.0, drift: [-0.0050, 0.0060], repeat: [7, 7] },
+  { inner: 190, outer: 640, y: 11.0, drift: [0.0040, -0.0055], repeat: [9, 9] },
+];
+
+const HAZE_VERT = /* glsl */ `
+varying vec2 vUv;
+varying float vR;
+void main() {
+  vUv = uv;
+  vR = length(position.xz); // geometry is pre-rotated flat: radius in xz
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const HAZE_FRAG = /* glsl */ `
+uniform sampler2D uNoise;
+uniform vec3 uColor;
+uniform float uStrength;
+uniform float uTime;
+uniform vec2 uDrift;
+uniform vec2 uRepeat;
+uniform float uInner;
+uniform float uOuter;
+varying vec2 vUv;
+varying float vR;
+void main() {
+  float span = uOuter - uInner;
+  // Radial band profile: fade in over the inner third, out over the outer 45%.
+  float band = smoothstep(uInner, uInner + span * 0.35, vR)
+             * (1.0 - smoothstep(uOuter - span * 0.45, uOuter, vR));
+  vec2 nuv = vUv * uRepeat + uTime * uDrift;
+  float n = texture2D(uNoise, nuv).r;
+  n = smoothstep(0.20, 0.80, n); // soften the fbm into billowy patches
+  float a = band * n * uStrength;
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(uColor, a);
+}
+`;
+
+/** Tileable soft-cloud alpha (baked once; 2 unit-square spans → seamless). */
+let hazeNoiseTex: THREE.DataTexture | null = null;
+function getHazeNoise(): THREE.DataTexture {
+  if (hazeNoiseTex) return hazeNoiseTex;
+  const size = 128;
+  const noise = valueNoise2D(0x4a2e5, 16);
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const n = fbm(noise, (x / size) * 2, (y / size) * 2, 4);
+      const v = Math.round(THREE.MathUtils.clamp(n, 0, 1) * 255);
+      const o = (y * size + x) * 4;
+      data[o] = v; data[o + 1] = v; data[o + 2] = v; data[o + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.NoColorSpace; // alpha modulation data, not color
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true; // 128² is power-of-two
+  tex.needsUpdate = true;
+  tex.userData.shared = true;
+  hazeNoiseTex = tex;
+  return tex;
+}
+
+export class HazeBands {
+  private readonly meshes: THREE.Mesh[] = [];
+  private readonly mats: THREE.ShaderMaterial[] = [];
+  private readonly geos: THREE.RingGeometry[] = [];
+  private elapsed = 0;
+  private moodStrength = 0.4;
+  private master = 1;
+
+  constructor() {
+    const noise = getHazeNoise();
+    for (const b of HAZE_BANDS) {
+      const geo = new THREE.RingGeometry(b.inner, b.outer, 96, 1);
+      geo.rotateX(-Math.PI / 2); // lie flat, face up
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uNoise: { value: noise },
+          uColor: { value: new THREE.Color(0x808080) }, // replaced by setMoodPalette
+          uStrength: { value: 0 },
+          uTime: { value: 0 },
+          uDrift: { value: new THREE.Vector2(b.drift[0], b.drift[1]) },
+          uRepeat: { value: new THREE.Vector2(b.repeat[0], b.repeat[1]) },
+          uInner: { value: b.inner },
+          uOuter: { value: b.outer },
+        },
+        vertexShader: HAZE_VERT,
+        fragmentShader: HAZE_FRAG,
+        transparent: true,
+        depthWrite: false,
+        depthTest: true,
+        side: THREE.DoubleSide, // camera can sit below the upper bands
+        blending: THREE.NormalBlending,
+      });
+      mat.userData.shared = false; // per-instance: dispose() owns it
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.frustumCulled = false; // camera-following: bounds are meaningless
+      mesh.renderOrder = 2;       // after opaque, before skids(3)/smoke(6)/weather(10)
+      mesh.visible = false;
+      this.geos.push(geo);
+      this.mats.push(mat);
+      this.meshes.push(mesh);
+    }
+    this.applyStrength();
+  }
+
+  install(scene: THREE.Scene): void {
+    for (const m of this.meshes) scene.add(m);
+  }
+
+  /** Mood palette: tint + base strength from MOODS[id].haze. */
+  setMoodPalette(id: MoodId): void {
+    const h = MOODS[id].haze;
+    if (!h) return;
+    this.moodStrength = h.strength;
+    for (const mat of this.mats) (mat.uniforms.uColor.value as THREE.Color).setHex(h.color);
+    this.applyStrength();
+  }
+
+  /** Master strength knob 0..1 (multiplies the mood base). */
+  setStrength(s: number): void {
+    this.master = THREE.MathUtils.clamp(s, 0, 1);
+    this.applyStrength();
+  }
+
+  private applyStrength(): void {
+    const s = this.moodStrength * this.master;
+    for (let i = 0; i < this.mats.length; i++) {
+      this.mats[i].uniforms.uStrength.value = s;
+      this.meshes[i].visible = s > 0.004; // skip all draws when off
+    }
+  }
+
+  /** Per-frame: drift the noise + camera-follow. Call from RenderKit.updateFx. */
+  update(dt: number, cameraPos: THREE.Vector3): void {
+    if (this.master <= 0.004 || this.moodStrength <= 0.004) return; // hidden: no work
+    this.elapsed += dt;
+    const cx = cameraPos.x;
+    const cz = cameraPos.z;
+    for (let i = 0; i < this.mats.length; i++) {
+      this.mats[i].uniforms.uTime.value = this.elapsed;
+      this.meshes[i].position.set(cx, HAZE_BANDS[i].y, cz);
+    }
+  }
+
+  dispose(): void {
+    for (const m of this.meshes) m.parent?.remove(m);
+    for (const g of this.geos) g.dispose();
+    for (const m of this.mats) m.dispose();
+    // uNoise texture is module-level shared (userData.shared) — intentionally kept.
   }
 }

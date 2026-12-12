@@ -23,7 +23,10 @@ export type RacePhase = 'countdown' | 'racing' | 'finished';
  * director's lap rule (`lap >= laps`) fired instantly under SPRINT_CONFIG's
  * laps: 0 and every race ended at the grid. A genuinely closed spline closes
  * to within a sample spacing or two; require that, with a small absolute
- * floor. All seven shipped tracks are point-to-point sprints.
+ * floor. ROAD & CIRCUIT batch (2026-12-12): the six stage tracks are now
+ * closed lap circuits — their duplicated seam sample (n ≡ 0) makes the gap
+ * ≈ 0, so this flags them automatically; the drag strip stays the only
+ * point-to-point sprint.
  */
 export function spineIsClosed(spine: TrackSpine): boolean {
   const a = spine.samples[0], b = spine.samples[spine.samples.length - 1];

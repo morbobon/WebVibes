@@ -18,6 +18,13 @@ import { mulberry32 } from '../world/terrain';
 // bodies carry a per-instance colour, wheels bake yaw × spin into matrices.
 // All matrix math runs through module-level scratch objects: zero per-frame
 // allocations, same contract as the rest of the house.
+//
+// ROAD & CIRCUIT batch: on CLOSED circuits rivals never park at a finish
+// line — arc positions wrap modulo trackLength, the rubber-band gap and the
+// stacking probe wrap the short way round the loop, and the curvature
+// lookahead wraps modulo the unique sample count (the seam is just another
+// corner). Grid stagger and racing-line clamps derive from roadWidth/2
+// (fractions of the old 12 m ribbon's half-width), never hardcoded metres.
 
 const RIVAL_COLORS = [0x2e86de, 0xf6b93b, 0x00cec9, 0xe17055, 0xa29bfe];
 export const RIVAL_NAMES = ['VIPSER', 'HORNET', 'KESTREL', 'BANSHI', 'RAZOR'];
@@ -177,9 +184,12 @@ export class RivalFleet {
     }
   }
 
-  /** Standing grid: everyone on the start line, lateral stagger (fair sprint). */
+  /** Standing grid: everyone on the start line, lateral stagger (fair sprint).
+   *  Stagger fractions of roadWidth/2 — the old hardcoded metres ([2.6, −2.6,
+   *  4.8, −4.8, 6.0] on the 12 m ribbon) scale with the wider circuits. */
   reset(startArc: number): void {
-    const stagger = [2.6, -2.6, 4.8, -4.8, 6.0];
+    const half = this.spine.def.roadWidth / 2;
+    const stagger = [0.43 * half, -0.43 * half, 0.8 * half, -0.8 * half, 1.0 * half];
     this.started = false;
     this.clock = 0;
     this.rivals.forEach((r, i) => {
@@ -200,14 +210,19 @@ export class RivalFleet {
     this.flush();
   }
 
-  /** Binding |curvature| over the lookahead window, from the arc position. */
+  /** Binding |curvature| over the lookahead window, from the arc position.
+   *  Closed spines wrap the window modulo the unique count (the seam is just
+   *  another corner); open spines clamp at the last sample. */
   private curvatureAhead(s: number): number {
     const idx = this.arcToIndex(s);
+    const closed = this.spine.def.closed;
+    const nu = this.spine.uniqueCount;
     const n = this.spine.samples.length;
     let maxK = 0;
     const steps = 5;
     for (let k = 0; k <= steps; k++) {
-      const i = Math.min(n - 1, idx + Math.round((LOOKAHEAD * k / steps) / this.spine.def.sampleSpacing));
+      const step = Math.round((LOOKAHEAD * k / steps) / this.spine.def.sampleSpacing);
+      const i = closed ? ((idx + step) % nu + nu) % nu : Math.min(n - 1, idx + step);
       maxK = Math.max(maxK, Math.abs(this.spine.samples[i].curvature));
     }
     return maxK;
@@ -216,6 +231,14 @@ export class RivalFleet {
   private arcToIndex(s: number): number {
     const n = this.spine.samples.length;
     return THREE.MathUtils.clamp(Math.round(s / this.spine.def.sampleSpacing), 0, n - 1);
+  }
+
+  /** Signed arc distance a→b wrapped to (−L/2, L/2] (closed spines only). */
+  private wrapGap(d: number): number {
+    const L = this.spine.length;
+    if (d <= -L / 2) return d + L;
+    if (d > L / 2) return d - L;
+    return d;
   }
 
   update(dt: number, playerArc: number, playerSpeed: number, racing: boolean): void {
@@ -227,6 +250,11 @@ export class RivalFleet {
     }
     this.clock += dt;
     const trackLength = this.spine.length;
+    const closed = this.spine.def.closed;
+    // Racing-line clamps as fractions of roadWidth/2 (the old ±3.4/±3.6 m
+    // were the 12 m ribbon's numbers; 0.567/0.6 scale them onto 16–18 m).
+    const softClamp = (this.spine.def.roadWidth / 2) * 0.567;
+    const hardClamp = (this.spine.def.roadWidth / 2) * 0.6;
     const accel = ACCEL * this.difficulty;
     for (let idx = 0; idx < this.rivals.length; idx++) {
       const r = this.rivals[idx];
@@ -238,7 +266,9 @@ export class RivalFleet {
       // Target speed from the corner ahead, rubber-banded toward the player.
       const k = this.curvatureAhead(r.s);
       let target = THREE.MathUtils.clamp(BASE_SPEED - k * CURV_K, MIN_SPEED, BASE_SPEED);
-      const gap = playerArc - r.s; // + = rival behind the player
+      // + = rival behind the player. Closed spines measure the SHORT way round
+      // the loop, so a rival half a lap ahead reads as behind (and bands).
+      const gap = closed ? this.wrapGap(playerArc - r.s) : playerArc - r.s;
       // Phase 4: ONE-SIDED band. Rivals AHEAD of the player hold back
       // (negative band → the field stays catchable — the operator's
       // "impossible to catch" complaint). Rivals behind get NO boost: the
@@ -272,7 +302,7 @@ export class RivalFleet {
           target *= m.t > 1.0 ? 1 + m.mag : 1 - m.mag * 1.6;
           if (m.t <= 1.0 && m.dir !== 0) {
             r.lateralTarget = THREE.MathUtils.clamp(
-              r.lateralTarget + m.dir * (1.2 + m.mag * 6), -3.6, 3.6);
+              r.lateralTarget + m.dir * (1.2 + m.mag * 6), -hardClamp, hardClamp);
             m.dir = 0; // push once
           }
         }
@@ -292,7 +322,7 @@ export class RivalFleet {
           // (lab: at 0.45 bay's VIPSER won WITH 7 wide mistakes logged —
           // the scrub was too weak to cost real time).
           const dir = r.rnd() < 0.5 ? -1 : 1;
-          r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + dir * (1.6 + mag * 8), -3.6, 3.6);
+          r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + dir * (1.6 + mag * 8), -hardClamp, hardClamp);
           target *= 1 - mag * 0.85;
         }
       }
@@ -307,19 +337,24 @@ export class RivalFleet {
       const wander = r.personality === 'aggressive' ? 0.30 : r.personality === 'erratic' ? 0.22 : 0.15;
       const span = r.personality === 'erratic' ? 4.5 : 3.0;
       if (r.rnd() < dt * wander) {
-        r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + (r.rnd() - 0.5) * span, -3.4, 3.4);
+        r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + (r.rnd() - 0.5) * span, -softClamp, softClamp);
       }
       for (const o of this.rivals) {
         if (o === r) continue;
-        const dS = o.s - r.s;
+        const dS = closed ? this.wrapGap(o.s - r.s) : o.s - r.s;
         if (Math.abs(dS) < 6 && Math.abs(o.lateral - r.lateral) < 1.6) {
           r.lateralTarget = THREE.MathUtils.clamp(
-            r.lateral + (r.lateral <= o.lateral ? -1.8 : 1.8), -3.6, 3.6);
+            r.lateral + (r.lateral <= o.lateral ? -1.8 : 1.8), -hardClamp, hardClamp);
         }
       }
       r.lateral += THREE.MathUtils.clamp(r.lateralTarget - r.lateral, -2.2 * dt, 2.2 * dt);
 
-      if (r.s >= trackLength - 6) { r.finished = true; r.s = trackLength - 6; }
+      if (closed) {
+        // Lap circuit: no park-at-finish — the arc wraps and the race director
+        // accrues laps from total distance (race.ts).
+        r.s %= trackLength;
+        if (r.s < 0) r.s += trackLength;
+      } else if (r.s >= trackLength - 6) { r.finished = true; r.s = trackLength - 6; }
       r.wheelSpin -= (r.speed * dt) / 0.33;
       this.place(r, idx);
     }

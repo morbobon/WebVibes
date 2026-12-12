@@ -8,6 +8,11 @@ import type { Input } from '../core/input';
 // shift cut and a torque curve, reaction-time start, best-of-3 vs a kinematic
 // rival. The player car keeps its Rapier physics; DragRace only shapes the
 // controls (launch gate / shift cut / boost window) and simulates the rival.
+//
+// ROAD & CIRCUIT batch: the drag strip is the control case — it stays
+// POINT-TO-POINT (`closed: false`, 2 lanes, 12 m ribbon): no laps, no wrap
+// semantics, finish at the last sample. Every open-track code path in the
+// race/rivals/police/traffic modules must keep working for it.
 
 export type DragPhase = 'stage' | 'ammo' | 'green' | 'running' | 'runDone' | 'matchOver';
 

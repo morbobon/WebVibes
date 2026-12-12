@@ -1,31 +1,83 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Input } from '../core/input';
 import type { RapierVehicle } from '../physics/vehicle';
 import { KNOBS } from '../physics/vehicle';
-import { loadHeroCar } from './heroModel';
-
-// Phase 8: vertex-coloured wheel material — the baked wheel geometries carry
-// their per-prim colours (tyre/rim/disc) in vertex colours, so four spinning
-// wheels share one material and cost four draw calls.
-const heroWheelMat = new THREE.MeshStandardMaterial({
-  // rough, near-dielectric: the source rim's mirror metal threw sun-glint
-  // starbursts through bloom at every wheel; vertex colours carry the look.
-  vertexColors: true, roughness: 0.9, metalness: 0.1,
-});
-heroWheelMat.userData.shared = true;
+import { loadHeroCar, paintRoughnessTexture, type HeroExtras } from './heroModel';
 
 // Car facade: input → controls → Rapier vehicle, plus the visual shell.
 // Week 1's kinematic arcade placeholder is gone; the physics now lives behind
 // physics/vehicle.ts (TDD §5.1). This class owns the meshes and the wheel
 // transforms read back from the vehicle controller each render frame.
+//
+// Realism pass (CARS batch) — animation read, no physics changes:
+//   • front-wheel steer: already physics-driven (vc.wheelSteering on the front
+//     pair) — kept EXACTLY as-is; spin likewise (mesh.rotation.x).
+//   • body pitch/roll from accel/steer: kept, clamp tightened to ±3°.
+//   • per-wheel suspension compression: already raycast-length driven
+//     (vc.wheelSuspensionLength) — kept; the physics relaxation (9/s) damps it.
+//   • brake-disc heat: NEW — rim-material emissive ramps with brake input,
+//     decays slower; one scalar + one uniform write per frame, zero allocs.
+//   • wiper/rain beads: skipped (no wipers on this car).
+// All per-frame code stays allocation-free (preallocated quats/vectors only).
+//
+// INTEGRATOR CONTRACT (main.ts):
+//   • car.setLightsOn(bool) — night/dusk moods (night, twilight; sunset opt.).
+//   • car.setExhaustHeat(0..1) — optional per-frame from throttle/engine load.
+//   • scene reflections: see cars/environment.ts (applyEnvironment on track
+//     load / mood change; the hero paint's envMapIntensity 1.2 needs it).
+//
+// DRAW-CALL TABLE (procedural fallback): 15 → 18 (+3: merged aero kit, merged
+// exhaust tips, hood scoop; wheels stay 4×2 = tyre+rim). GLB hero path: see
+// heroModel.ts (+10).
 const STEER_IN = 4.5; // steering-input smoothing (1/s); return-to-centre is faster
-const MAX_ROLL = 0.10;  // rad — body lean at the friction limit (~5.7°)
-const MAX_PITCH = 0.06; // rad — dive/squat at the friction limit (~3.4°)
+// Realism pass clamp: visual attitude stays within ±3° — enough read, never
+// a "tilted toy" silhouette.
+const MAX_ROLL = 0.0524;  // rad (~3°) — body lean at the friction limit
+const MAX_PITCH = 0.0524; // rad (~3°) — dive/squat at the friction limit
 
 const UP = new THREE.Vector3(0, 1, 0);
 const FORWARD_LOCAL = new THREE.Vector3(0, 0, -1);
 const AXIS_Z = new THREE.Vector3(0, 0, 1); // roll axis (car's longitudinal)
 const AXIS_X = new THREE.Vector3(1, 0, 0); // pitch axis
+
+// Phase 8 fallback wheel material: vertex-coloured baked wheels — used only
+// when the GLB's wheel prims can't be split into tyre+rim by luminance.
+const heroWheelMat = new THREE.MeshStandardMaterial({
+  vertexColors: true, roughness: 0.95, metalness: 0.05,
+});
+heroWheelMat.userData.shared = true;
+
+// Realism pass: shared rubber for split tyres (GLB + procedural wheels).
+const heroTyreMat = new THREE.MeshStandardMaterial({
+  color: 0x101114, metalness: 0, roughness: 0.95,
+});
+heroTyreMat.userData.shared = true;
+
+// Realism pass: procedural rim — face disc + hub + 6 spoke ridges per face,
+// axle along X, proud of the tyre so the metal reads from both flanks.
+// Shared geometry; the per-instance rim material carries brake heat.
+function buildRimGeo(): THREE.BufferGeometry {
+  const r = KNOBS.radius;
+  const w = 0.26; // tyre width
+  const parts: THREE.BufferGeometry[] = [
+    new THREE.CylinderGeometry(r * 0.72, r * 0.72, w + 0.03, 14).rotateZ(Math.PI / 2),
+    new THREE.CylinderGeometry(r * 0.18, r * 0.18, w + 0.07, 10).rotateZ(Math.PI / 2),
+  ];
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI) / 3;
+    for (const side of [-1, 1]) {
+      const ridge = new THREE.BoxGeometry(0.02, r * 0.52, 0.05);
+      ridge.translate(0, r * 0.42, 0);
+      ridge.rotateX(a);
+      ridge.translate(side * (w / 2 + 0.02), 0, 0);
+      parts.push(ridge);
+    }
+  }
+  return mergeGeometries(parts, false)!;
+}
+const rimGeo = buildRimGeo();
+rimGeo.userData.shared = true;
 
 export class Car {
   readonly group = new THREE.Group();
@@ -46,6 +98,22 @@ export class Car {
   private bob = 0;                         // idle breathing offset (title screen)
   private heroRadius = KNOBS.radius;       // tyre radius, for the shell hang
   private readonly lastRenderPos = new THREE.Vector3();
+  // ── realism pass state (all zero-alloc per-frame scalars/materials) ──────
+  /** Rim material: shared by procedural rims + GLB rim split; brake heat. */
+  private readonly rimMat = new THREE.MeshStandardMaterial({
+    color: 0x84898f, metalness: 0.95, roughness: 0.24, envMapIntensity: 1.1,
+    emissive: 0xff2a00, emissiveIntensity: 0,
+  });
+  private readonly exhaustMat = new THREE.MeshStandardMaterial({
+    color: 0x84898f, metalness: 1.0, roughness: 0.22, envMapIntensity: 1.1,
+    emissive: 0xff5a1e, emissiveIntensity: 0, // setExhaustHeat drives this
+  });
+  private readonly headMat = new THREE.MeshStandardMaterial({
+    color: 0x222222, emissive: 0xbfe4ff, emissiveIntensity: 0.85,
+  });
+  private brakeHeat = 0;    // 0..1 brake-disc heat state (visual only)
+  private lightsOn = false; // current setLightsOn gate (re-applied on GLB load)
+  private heroExtras: HeroExtras | null = null;
 
   constructor(scene: THREE.Scene, private readonly vehicle: RapierVehicle) {
     this.buildMesh();
@@ -61,6 +129,7 @@ export class Car {
     this.vehicle.reset(0);
     this.roll = 0;
     this.pitch = 0;
+    this.brakeHeat = 0;
     this.prevSpeed = 0;
   }
 
@@ -87,6 +156,10 @@ export class Car {
     const k = 1 - Math.exp(-7 * dt);
     this.roll += (-THREE.MathUtils.clamp(latAcc / 9.81, -1, 1) * MAX_ROLL - this.roll) * k;
     this.pitch += (THREE.MathUtils.clamp(aLong / 9.81, -1, 1) * MAX_PITCH - this.pitch) * k;
+    // Brake-disc heat (visual only): ramps toward the brake input, decays
+    // slower than it heats — the rim glow lingers through a corner exit.
+    const heatRate = input.brake ? 4.5 : 0.9;
+    this.brakeHeat += ((input.brake ? 1 : 0) - this.brakeHeat) * (1 - Math.exp(-heatRate * dt));
   }
 
   applyRenderPose(alpha: number): void {
@@ -111,6 +184,9 @@ export class Car {
     for (let i = 0; i < 4; i++) {
       const conn = vc.wheelChassisConnectionPointCs(i);
       if (!conn) continue;
+      // Suspension compression visual: raycast suspension length when the
+      // controller has it (it does), else the rest length — the physics
+      // relaxation already damps per-wheel bounce.
       const susp = vc.wheelSuspensionLength(i) ?? KNOBS.rest;
       const pivot = this.pivots[i];
       pivot.position.set(conn.x, conn.y - susp, conn.z);
@@ -120,6 +196,9 @@ export class Car {
       // other way around +X for the tread to move toward the nose (local −Z).
       this.wheels[i].rotation.x = -(vc.wheelRotation(i) ?? -this.wheels[i].rotation.x) * this.heroFlip;
     }
+    // Brake glow: one uniform write per frame — the rim material is shared by
+    // the procedural rims and the GLB tyre/rim split.
+    this.rimMat.emissiveIntensity = this.brakeHeat * 0.9;
     this.applyShellHang();
   }
 
@@ -155,28 +234,34 @@ export class Car {
 
   private buildMesh(): void {
     void UP;
-    // §3.3 hero paint: clearcoat over metallic base — the PMREM sky bakes into
-    // the clearcoat layer, which is the whole "look pass" money shot.
+    // §3.3 hero paint (realism pass): clearcoat over metallic base with a
+    // subtle grain roughnessMap — the PMREM sky (cars/environment.ts) bakes
+    // into the clearcoat layer, which is the whole "look pass" money shot.
     // OutRun red: reads against every mood (sunset glare, moonlight).
     const bodyMat = new THREE.MeshPhysicalMaterial({
-      color: 0xc22733, metalness: 0.4, roughness: 0.32,
-      clearcoat: 1.0, clearcoatRoughness: 0.06,
+      color: 0xc22733,
+      metalness: 0.7, roughness: 0.3, roughnessMap: paintRoughnessTexture(),
+      clearcoat: 1.0, clearcoatRoughness: 0.05,
+      envMapIntensity: 1.2,
     });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x2a2e38, metalness: 0.2, roughness: 0.8 });
-    // §3.3 glass is fake: env map + opacity + sheen fresnel. NO transmission
-    // (it forces an extra scene render per frame).
+    // §3.3 glass is fake: dark tint + opacity blend + env reflections. NO
+    // transmission (it forces an extra scene render per frame).
     const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0e1420, metalness: 0.1, roughness: 0.12,
-      transparent: true, opacity: 0.82,
-      envMapIntensity: 1.1,
-      sheen: 0.6, sheenColor: new THREE.Color(0x8fb8ff),
+      color: 0x0e1420, metalness: 0, roughness: 0.08,
+      transparent: true, opacity: 0.55,
+      envMapIntensity: 1.2,
+    });
+    // Chrome/trim language (bumpers): metalness 1.0, roughness 0.14.
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0x84898f, metalness: 1.0, roughness: 0.14, envMapIntensity: 1.2,
     });
     // House clamp (heroModel.ts mirrors it for GLB lamps): threshold 1.0 is
     // pinned, so lamps live just at it — white ≤ 0.85, coloured ≤ 1.1. The
     // old 5 / 1.8 put a bloom halo around the whole car on the title orbit
     // ("blinded on start"); the strip still reads lit, it just stops glowing.
     const tailMat = new THREE.MeshStandardMaterial({ color: 0x330008, emissive: 0xff3355, emissiveIntensity: 1.1 });
-    const headMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xbfe4ff, emissiveIntensity: 0.85 });
+    const headMat = this.headMat; // setLightsOn gates this material
 
     // Phase 7: the silhouette is an extruded side profile with bevels — wedge
     // nose, raked deck, rounded edges — instead of a cardboard box. Profile u
@@ -217,21 +302,49 @@ export class Car {
     cabin.castShadow = true;
 
     // Front = local −Z: slim headlights in the nose, full-width tail strip
-    // (bloom threshold catches the emissive), dark bumpers framing the ends.
+    // (bloom threshold catches the emissive), chrome bumpers framing the ends.
     const lampGeo = new THREE.BoxGeometry(0.5, 0.1, 0.1);
     const hl = new THREE.Mesh(lampGeo, headMat); hl.position.set(-0.62, 0.42, -2.12);
     const hr = new THREE.Mesh(lampGeo, headMat); hr.position.set(0.62, 0.42, -2.12);
     const tailGeo = new THREE.BoxGeometry(1.5, 0.1, 0.08);
     const tail = new THREE.Mesh(tailGeo, tailMat); tail.position.set(0, 0.5, 2.12);
     const bumperGeo = new THREE.BoxGeometry(1.72, 0.14, 0.3);
-    const bumperF = new THREE.Mesh(bumperGeo, darkMat); bumperF.position.set(0, 0.26, -2.02);
-    const bumperR = new THREE.Mesh(bumperGeo, darkMat); bumperR.position.set(0, 0.24, 2.04);
+    const bumperF = new THREE.Mesh(bumperGeo, chromeMat); bumperF.position.set(0, 0.26, -2.02);
+    const bumperR = new THREE.Mesh(bumperGeo, chromeMat); bumperR.position.set(0, 0.24, 2.04);
 
+    // Realism-pass aero (merged, 1 call): front splitter, side skirts, rear
+    // diffuser plate + fins — the same detail language as the GLB hero's
+    // extras, placed against the known profile (nose −2.15, tail +2.15).
+    const aeroGeo = mergeGeometries([
+      new THREE.BoxGeometry(1.6, 0.04, 0.45).translate(0, 0.07, -2.0),       // splitter
+      new THREE.BoxGeometry(0.08, 0.12, 2.4).translate(-0.86, 0.14, 0),      // skirts
+      new THREE.BoxGeometry(0.08, 0.12, 2.4).translate(0.86, 0.14, 0),
+      new THREE.BoxGeometry(1.5, 0.04, 0.4).translate(0, 0.07, 1.98),        // diffuser plate
+      new THREE.BoxGeometry(0.05, 0.12, 0.35).translate(-0.45, 0.12, 1.96),  // fins
+      new THREE.BoxGeometry(0.05, 0.12, 0.35).translate(0, 0.12, 1.96),
+      new THREE.BoxGeometry(0.05, 0.12, 0.35).translate(0.45, 0.12, 1.96),
+    ], false)!;
+    const aero = new THREE.Mesh(aeroGeo, darkMat);
+
+    // Exhaust tips (merged, 1 call): chrome + heat-gated orange emissive.
+    const exhaustGeo = mergeGeometries([
+      new THREE.CylinderGeometry(0.05, 0.055, 0.14, 10).rotateX(Math.PI / 2).translate(-0.3, 0.26, 2.22),
+      new THREE.CylinderGeometry(0.05, 0.055, 0.14, 10).rotateX(Math.PI / 2).translate(0.3, 0.26, 2.22),
+    ], false)!;
+    const exhaust = new THREE.Mesh(exhaustGeo, this.exhaustMat);
+
+    // Hood scoop (1 call): sits on the hood slope (profile y ≈ 0.56 at
+    // z = −1.15), sunk 1.5 cm, 5 cm proud.
+    const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.07, 0.55), darkMat);
+    scoop.position.set(0, 0.58, -1.15);
+
+    // Realism-pass wheels: rubber tyre (roughness 0.95) + metallic rim —
+    // face disc, hub and 6 spoke ridges per flank, proud of the tyre so the
+    // metal reads from both sides. The rim is a child of the tyre mesh →
+    // spins with it; the per-instance rim material carries brake heat.
+    // Same two calls per wheel as the old cylinder+hub.
     const wheelGeo = new THREE.CylinderGeometry(KNOBS.radius, KNOBS.radius, 0.26, 16);
     wheelGeo.rotateZ(Math.PI / 2); // axle along X → mesh.rotation.x is the spin
-    const hubGeo = new THREE.CylinderGeometry(KNOBS.radius * 0.6, KNOBS.radius * 0.6, 0.3, 10);
-    hubGeo.rotateZ(Math.PI / 2);
-    const hubMat = new THREE.MeshStandardMaterial({ color: 0xb8bcc4, metalness: 0.9, roughness: 0.35 });
     const spots: [number, number][] = [
       [-0.85, -1.35], [0.85, -1.35],   // front pair (steered)
       [-0.85, 1.35], [0.85, 1.35],     // rear pair (drive)
@@ -239,20 +352,20 @@ export class Car {
     for (const [x, z] of spots) {
       const pivot = new THREE.Object3D();
       pivot.position.set(x, KNOBS.radius, z);
-      const wheel = new THREE.Mesh(wheelGeo, darkMat);
+      const wheel = new THREE.Mesh(wheelGeo, heroTyreMat);
       wheel.castShadow = true;
-      wheel.add(new THREE.Mesh(hubGeo, hubMat)); // spins with the wheel
+      wheel.add(new THREE.Mesh(rimGeo, this.rimMat)); // spins with the wheel
       pivot.add(wheel);
       this.group.add(pivot);
       this.wheels.push(wheel);
       this.pivots.push(pivot); // all four; only the front pair gets steering
     }
 
-    this.shell.add(body, cabin, hl, hr, tail, bumperF, bumperR);
+    this.shell.add(body, cabin, hl, hr, tail, bumperF, bumperR, aero, exhaust, scoop);
     this.group.add(this.shell);
     // Phase 8 (direction b): the procedural shell is the fallback; the real
     // asset (BlendSwap Audi R8 LMS, CC0) replaces body + wheels when loaded.
-    this.heroHide = [body, cabin, hl, hr, tail, bumperF, bumperR];
+    this.heroHide = [body, cabin, hl, hr, tail, bumperF, bumperR, aero, exhaust, scoop];
     void this.mountHero();
   }
 
@@ -262,6 +375,11 @@ export class Car {
       const hero = await loadHeroCar('models/audi-r8-lms.glb');
       for (const m of this.heroHide) m.visible = false;
       for (const m of hero.body) { m.castShadow = true; this.shell.add(m); }
+      if (hero.extras) {
+        this.heroExtras = hero.extras;
+        this.shell.add(hero.extras.group);
+        this.heroExtras.setLightsOn(this.lightsOn); // respect the current gate
+      }
       const fronts = hero.wheels.filter((w) => w.front);
       const rears = hero.wheels.filter((w) => !w.front);
       const order = [...fronts, ...rears]; // pivots 0/1 steer → front wheels
@@ -270,7 +388,11 @@ export class Car {
         const w = order[i];
         pivot.position.set(w.center.x, w.center.y, w.center.z);
         pivot.remove(this.wheels[i]);
-        const mesh = new THREE.Mesh(w.geometry, heroWheelMat);
+        // Split wheels: uniform rubber tyre + metallic rim child (the rim
+        // material carries the brake-heat glow). Un-splittable assets keep
+        // the vertex-coloured wheel material.
+        const mesh = new THREE.Mesh(w.geometry, w.rimGeometry ? heroTyreMat : heroWheelMat);
+        if (w.rimGeometry) mesh.add(new THREE.Mesh(w.rimGeometry, this.rimMat));
         mesh.castShadow = true;
         pivot.add(mesh);
         this.wheels[i] = mesh;
@@ -283,5 +405,27 @@ export class Car {
     } catch (err) {
       console.warn('hero model unavailable — procedural car stays', err);
     }
+  }
+
+  /**
+   * Realism-pass light gate — INTEGRATOR: call for night/dusk moods (night,
+   * twilight; sunset optional). Drives the procedural headlights and the GLB's
+   * front lamps + added lens meshes. Taillights stay lit (the house clamp
+   * keeps them just over the bloom threshold; white stays under it).
+   */
+  setLightsOn(on: boolean): void {
+    this.lightsOn = on;
+    this.headMat.emissiveIntensity = on ? 0.85 : 0;
+    this.heroExtras?.setLightsOn(on);
+  }
+
+  /**
+   * Realism-pass exhaust heat — INTEGRATOR (optional, per frame): 0..1 from
+   * throttle/engine load. Orange emissive on the tips only — no particles.
+   */
+  setExhaustHeat(v: number): void {
+    const h = THREE.MathUtils.clamp(v, 0, 1);
+    this.exhaustMat.emissiveIntensity = h * 0.9;
+    this.heroExtras?.setExhaustHeat(h);
   }
 }

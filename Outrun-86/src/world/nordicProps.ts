@@ -4,6 +4,7 @@ import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
 import { getProp } from './propAssets';
+import { weatherSurface } from './props';
 
 // Nordic Winter Pass roadside dressing for the "Nordic Winter Pass" track
 // (TDD §4.2): snow-laden pines, an ice-crack frozen-lake plane on the
@@ -131,6 +132,11 @@ const dockPostMat = new THREE.MeshStandardMaterial({ color: 0x4d3b2a, roughness:
 const boatMat = new THREE.MeshStandardMaterial({ color: 0x3f6666, roughness: 0.9 });
 dockPostMat.userData.shared = true;
 boatMat.userData.shared = true;
+// GREEN & GROUND: salt/water grime on the frozen-harbor woodwork — posts take
+// a waterline band (local y 0.4–1.1 of the 2.2 m cylinder), hulls the lower
+// half (local y −0.15–0.30). Diffuse-only mix; nothing on nordic is emissive.
+weatherSurface(dockPostMat, { repeat: [1, 1], strength: 0.55, tint: 0x5c6a62, dirtBand: [0.4, 1.1] });
+weatherSurface(boatMat, { repeat: [1, 1], strength: 0.5, tint: 0x4f5a52, dirtBand: [-0.15, 0.3] });
 
 // ── shared rock outcrop ──────────────────────────────────────────────────────
 let rockGeo: THREE.BufferGeometry | null = null;
@@ -205,10 +211,13 @@ export function buildNordicPropsChunk(
     group.add(inst);
   };
 
-  // ── snow-laden pines: ~20–30 outside the corridor, mostly −lateral ────────
+  // ── snow-laden pines: outside the corridor, mostly −lateral ───────────────
   const crowns: THREE.Matrix4[] = [];
   const trunks: THREE.Matrix4[] = [];
-  const pineCount = 20 + Math.floor(rnd() * 11);
+  // GREEN & GROUND: count raised ×3.5 (draw budget unchanged — the snow-pine
+  // prop bakes trunk+foliage into one geometry); vegetation.ts layers zone
+  // conifers/grass/boulders on top per the nordic zone table.
+  const pineCount = 70 + Math.floor(rnd() * 41); // 70–110 per chunk
   for (let k = 0; k < pineCount; k++) {
     for (let attempt = 0; attempt < 6; attempt++) {
       const idx = Math.floor(THREE.MathUtils.lerp(i0, i1, rnd()));
@@ -282,7 +291,8 @@ export function buildNordicPropsChunk(
 
   // ── rock outcrops poking through the snow ─────────────────────────────────
   const rocks: THREE.Matrix4[] = [];
-  const rockCount = 4 + Math.floor(rnd() * 5);
+  // GREEN & GROUND: outcrop count raised ×4 (one instanced draw, unchanged).
+  const rockCount = 16 + Math.floor(rnd() * 11); // 16–26 per chunk
   for (let k = 0; k < rockCount; k++) {
     for (let attempt = 0; attempt < 6; attempt++) {
       const idx = Math.floor(THREE.MathUtils.lerp(i0, i1, rnd()));

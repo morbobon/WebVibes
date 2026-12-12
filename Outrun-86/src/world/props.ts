@@ -5,6 +5,7 @@ import type { TrackSpine } from './track';
 import { heightAt, slopeAt, mulberry32 } from './terrain';
 import { getProp } from './propAssets';
 import { getContactGeometry, makeContactMaterial } from './lightPool';
+import { makeWeatheringMask, makeDirtGrime } from '../render/textures';
 
 // Week-3 v1: near instanced props only (pines + rocks), seeded rejection
 // sampling outside the road corridor with a slope limit (TDD §4.2). The far
@@ -39,6 +40,98 @@ const rockMat = new THREE.MeshStandardMaterial({ color: 0x4a4d52, roughness: 1 }
 pineMat.userData.shared = true;
 rockMat.userData.shared = true;
 const contactMat = makeContactMaterial(0.4); // module-level: never per chunk
+
+// ── shared surface-weathering kit (GREEN & GROUND batch) ─────────────────────
+// makeWeatheringMask → roughnessMap (crevice-ish roughness break-up) +
+// makeDirtGrime → diffuse mix injected via onBeforeCompile, weighted to the
+// lower part of the geometry's LOCAL Y so dirt reads as accumulated splash /
+// streak grime. Opt-in per material, idempotent. Shared textures are cached
+// per (repeat/tint/seed) key and flagged userData.shared — chunk teardown never
+// disposes them. Emissive maps are untouched: the grime only mixes into
+// diffuseColor, so lit windows / storefronts keep their punch.
+export interface SurfaceWeatheringOptions {
+  /** UV repeat of the grime/mask tiles across the 0..1 UV (default 2×2). */
+  repeat?: [number, number];
+  /** Diffuse dirt mix strength 0..1 (default 0.55). */
+  strength?: number;
+  /** Local-Y fade band [start, end]: vDirt = 1 − smoothstep(start, end, y),
+   *  in geometry-local units (building box: base 0 → top 1). Default
+   *  [0.34, 0.62] = dirt on the lower ~60% of the height. */
+  dirtBand?: [number, number];
+  /** Grime tint hex (default 0x6b5a45 road dust). */
+  tint?: number;
+  /** Grime PRNG seed (default 0x9e4d). */
+  seed?: number;
+}
+
+const weatherMaskCache = new Map<string, THREE.DataTexture>();
+const grimeCache = new Map<string, THREE.CanvasTexture>();
+
+function getWeatherMask(repeat: [number, number]): THREE.DataTexture {
+  const key = `${repeat[0]}x${repeat[1]}`;
+  let t = weatherMaskCache.get(key);
+  if (!t) {
+    t = makeWeatheringMask({ size: 256, seed: 0x1f1c });
+    t.repeat.set(repeat[0], repeat[1]);
+    t.userData.shared = true;
+    weatherMaskCache.set(key, t);
+  }
+  return t;
+}
+
+function getGrimeTexture(repeat: [number, number], tint: number, seed: number): THREE.CanvasTexture {
+  const key = `${repeat[0]}x${repeat[1]}|${tint}|${seed}`;
+  let t = grimeCache.get(key);
+  if (!t) {
+    t = makeDirtGrime({ size: 512, seed, tint });
+    t.repeat.set(repeat[0], repeat[1]);
+    t.userData.shared = true;
+    grimeCache.set(key, t);
+  }
+  return t;
+}
+
+/** Apply the weathering kit to a material (roughnessMap + lower-band dirt
+ *  grime). Call once per shared material at init; safe to call twice. */
+export function weatherSurface(
+  mat: THREE.MeshStandardMaterial, opts: SurfaceWeatheringOptions = {},
+): void {
+  if (mat.userData.weathered) return; // idempotent: materials are module-shared
+  const repeat = opts.repeat ?? [2, 2];
+  const strength = opts.strength ?? 0.55;
+  const band = opts.dirtBand ?? [0.34, 0.62];
+  mat.roughnessMap = getWeatherMask(repeat);
+  if (mat.roughness > 0.95) mat.roughness = 0.95; // headroom: mask multiplies
+  const grime = getGrimeTexture(repeat, opts.tint ?? 0x6b5a45, opts.seed ?? 0x9e4d);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.tGrime = { value: grime };
+    shader.uniforms.uGrimeRepeat = { value: new THREE.Vector2(repeat[0], repeat[1]) };
+    shader.uniforms.uDirtStrength = { value: strength };
+    shader.uniforms.uDirtBand = { value: new THREE.Vector2(band[0], band[1]) };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+varying vec2 vGrimeUv;
+varying float vDirt;
+uniform vec2 uGrimeRepeat;
+uniform vec2 uDirtBand;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+vGrimeUv = uv * uGrimeRepeat;
+vDirt = 1.0 - smoothstep(uDirtBand.x, uDirtBand.y, position.y);`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec2 vGrimeUv;
+varying float vDirt;
+uniform sampler2D tGrime;
+uniform float uDirtStrength;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+{
+  vec4 grime = texture2D(tGrime, vGrimeUv);
+  diffuseColor.rgb = mix(diffuseColor.rgb, grime.rgb, grime.a * vDirt * uDirtStrength);
+}`);
+  };
+  mat.userData.weathered = true;
+  mat.needsUpdate = true;
+}
 
 /**
  * Scatter chunk props in (along, lateral) spline space: rejection sampling
@@ -93,8 +186,13 @@ export function buildPropsChunk(
     }
   };
 
-  scatter(pines, def.pinesPerChunk, def.corridorHalf + 4, def.terrainHalfWidth - 6, 0.7, 1.5, 1.6);
-  scatter(rocks, def.rocksPerChunk, def.corridorHalf + 2, def.terrainHalfWidth - 4, 0.5, 2.2, 1.3);
+  // GREEN & GROUND: scatter counts raised ×4 (draw budget unchanged — still
+  // one InstancedMesh per species + one contact mesh per chunk). The zone-
+  // driven ×100 layer lands on top via vegetation.ts (forest conifer belts,
+  // meadow grass, rock-zone boulders); props.ts keeps the track-signature
+  // pine/rock scatter everywhere.
+  scatter(pines, def.pinesPerChunk * 4, def.corridorHalf + 4, def.terrainHalfWidth - 6, 0.7, 1.5, 1.6);
+  scatter(rocks, def.rocksPerChunk * 4, def.corridorHalf + 2, def.terrainHalfWidth - 4, 0.5, 2.2, 1.3);
 
   const instanced = (geo: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[]): void => {
     if (mats.length === 0) return;

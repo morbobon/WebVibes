@@ -3,6 +3,7 @@ import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
 import { getContactGeometry, makeContactMaterial, makePoolMaterial } from './lightPool';
+import { weatherSurface } from './props';
 
 // Night-city roadside dressing for the "City Lights" track (TDD §4.2):
 // skyscrapers with emissive window grids, street lamps along both road edges,
@@ -71,6 +72,12 @@ function getFacadeMaterials(): THREE.MeshStandardMaterial[] {
     makeFacadeMaterial(0x12161f),
     makeFacadeMaterial(0x171219),
   ];
+  // GREEN & GROUND: weathering pass — crevice roughness break-up + dirt grime
+  // on the lower ~60% of each slab (splash/streak read). The grime mix touches
+  // diffuse only: the emissive window grid keeps its bloom punch untouched.
+  for (const m of facadeMats) {
+    weatherSurface(m, { repeat: [2, 3], strength: 0.5, tint: 0x5a5348, dirtBand: [0.30, 0.58] });
+  }
   return facadeMats;
 }
 
@@ -83,6 +90,9 @@ const storeMat = new THREE.MeshStandardMaterial({
 });
 trimMat.userData.shared = true;
 storeMat.userData.shared = true;
+// GREEN & GROUND: parapets/roof clutter share the building weathering kit
+// (storefront glow band intentionally stays clean — it is a lit sign, not wall).
+weatherSurface(trimMat, { repeat: [2, 2], strength: 0.45, tint: 0x4a463e, dirtBand: [0.30, 0.60] });
 
 let antennaGeo: THREE.BufferGeometry | null = null;
 function getAntennaGeometry(): THREE.BufferGeometry {

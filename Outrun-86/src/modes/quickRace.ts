@@ -1,11 +1,13 @@
 import type { TrackSpine } from '../world/track';
 import type { RapierVehicle } from '../physics/vehicle';
-import { RaceDirector, type RaceConfig, type RaceResultRow, type RacerState } from '../race/race';
+import { RaceDirector, LAP_CONFIG, spineIsClosed, type RaceConfig, type RaceResultRow, type RacerState } from '../race/race';
 
 // TDD §6 — Quick Race: the player against AI rivals (solo) or remote players
-// (MP) over a point-to-point sprint (or laps on a loop). Thin orchestrator: it
-// owns the race clock, the rival fleet contract and the live ordering;
-// rendering, audio and the results banner stay in main's loop.
+// (MP). ROAD & CIRCUIT batch: the six stage tracks are closed lap circuits —
+// 2 laps per race (the constructor upgrades a sprint config on a closed
+// spine); point-to-point strips keep the sprint semantics. Thin
+// orchestrator: it owns the race clock, the rival fleet contract and the live
+// ordering; rendering, audio and the results banner stay in main's loop.
 //
 // The fleet is pluggable: RivalFleet (kinematic AI) or RemoteFleet (network
 // interpolation) both satisfy RaceFleet, so the director, countdown and
@@ -33,7 +35,12 @@ export class QuickRace {
     fleet: RaceFleet, config: RaceConfig,
   ) {
     void vehicle;
-    this.director = new RaceDirector(spine, config);
+    // ROAD & CIRCUIT: a closed circuit always races laps — upgrade a sprint
+    // config to LAP_CONFIG(2). Covers the main.ts MP path, which hardcodes
+    // SPRINT_CONFIG (main.ts is outside this batch's edit set); the solo
+    // path already passes LAP_CONFIG(2) via spineIsClosed.
+    const conf = spineIsClosed(spine) && config.laps === 0 ? LAP_CONFIG(2) : config;
+    this.director = new RaceDirector(spine, conf);
     this.fleet = fleet;
     this.playerState = this.director.addRacer('YOU', true, 0);
     for (const r of this.fleet.rivals) {

@@ -10,6 +10,12 @@ import { applyStrobePalette, buildCruiserMesh, createCruiserMats, type CruiserMa
 // shove the dynamic player chassis on contact. The HeatDirector runs 1–5:
 // chase → tighter pursuit → pit attempts → roadblocks → spike strips, with
 // escape (evade 10 s at heat 1) and busted (pinned at standstill) as ends.
+//
+// ROAD & CIRCUIT batch: on closed circuits every index path wraps modulo the
+// unique sample count — spawn offsets, the 400 m cull, the rubber-band gap,
+// unit placement, the roadblock/spike searches and lifetimes — the ring has
+// no ends. Roadblock slot laterals derive from roadWidth/2, never hardcoded
+// metres.
 export type PursuitResult = 'escaped' | 'busted' | null;
 
 export interface PlayerState {
@@ -49,12 +55,14 @@ const BUST_DIST = 5;
 const BUST_SECONDS = 2.5;
 const PIT_HEAT = 3;
 
-// Roadblock wall slots: 4 cruisers blanket the full 12 m road (outer units at
-// the shoulders) leaving exactly ONE avoidable gap, CENTRED on the racing line
-// (lateral 0) so it reads clearly at speed. 4.4 m gap − 1.9 m car = ±1.25 m of
-// slack per side, which absorbs the bank drift + steering error these
-// banked-curve spots impose (§5.2 heat 4).
-const BLOCK_SLOTS = [-5.05, -3.15, 3.15, 5.05];
+// Roadblock wall slots: 4 cruisers blanket the full road (outer units at the
+// shoulders) leaving exactly ONE avoidable gap, CENTRED on the racing line
+// (lateral 0) so it reads clearly at speed. Slot laterals are FRACTIONS of
+// roadWidth/2 (the old hardcoded metres [-5.05, -3.15, 3.15, 5.05] were the
+// 12 m ribbon's): on a 16 m street the centre gap is 8.4 m − 1.9 m car =
+// ±3.25 m of slack per side, which absorbs the bank drift + steering error
+// these banked-curve spots impose (§5.2 heat 4) with room to spare.
+const BLOCK_SLOT_FRACS = [-0.84, -0.525, 0.525, 0.84];
 
 export class PoliceDirector {
   heat = 0;
@@ -92,17 +100,52 @@ export class PoliceDirector {
     this.precomputeBlockSpots();
   }
 
-  /** Straight runs ≥120 m with curvature low enough to block safely (§5.2). */
+  /** Wrap a sample index into the spine's valid range: closed spines wrap
+   *  modulo the unique count (the ring has no ends), open spines clamp
+   *  (no geometry behind sample 0 / past the last sample). */
+  private wrapIdx(i: number): number {
+    if (!this.spine.def.closed) {
+      return THREE.MathUtils.clamp(i, 0, this.spine.samples.length - 1);
+    }
+    const nu = this.spine.uniqueCount;
+    return ((i % nu) + nu) % nu;
+  }
+
+  /** Signed index distance a→b (positive = b ahead of a), wrapped the short
+   *  way round the loop on closed spines. Open spines: plain difference. */
+  private idxGap(a: number, b: number): number {
+    if (!this.spine.def.closed) return b - a;
+    const nu = this.spine.uniqueCount;
+    let d = (((b - a) % nu) + nu) % nu;
+    if (d > nu / 2) d -= nu;
+    return d;
+  }
+
+  /** Straight runs ≥120 m with curvature low enough to block safely (§5.2).
+   *  Closed spines rotate the scan to a curved sample so no straight run
+   *  straddles the scan window — the seam is just another point on the ring. */
   private precomputeBlockSpots(): void {
     const s = this.spine.samples;
-    const last = s.length - 1;
+    const closed = this.spine.def.closed;
+    const nu = closed ? this.spine.uniqueCount : s.length;
+    const straight = (i: number): boolean =>
+      Math.abs(s[((i % s.length) + s.length) % s.length].curvature) < 1 / 150;
+    let start = 0;
+    if (closed) {
+      let found = false;
+      for (let i = 0; i < nu; i++) {
+        if (!straight(i)) { start = i; found = true; break; }
+      }
+      if (!found) return; // uniform loop: no safe blocking straight anywhere
+    }
     let runStart = -1;
-    for (let i = 0; i <= last; i++) {
-      const straight = Math.abs(s[i].curvature) < 1 / 150;
-      if (straight && runStart < 0) runStart = i;
-      if (!straight && runStart >= 0) {
+    for (let k = 0; k < nu; k++) {
+      const i = start + k;
+      const isStraight = straight(i);
+      if (isStraight && runStart < 0) runStart = i;
+      if (!isStraight && runStart >= 0) {
         if (i - runStart >= 60) {
-          const mid = Math.floor((runStart + i) / 2);
+          const mid = Math.floor((runStart + i) / 2) % nu;
           if (!this.blockSpots.some((b) => Math.abs(b - mid) < 150)) this.blockSpots.push(mid);
         }
         runStart = -1;
@@ -119,14 +162,15 @@ export class PoliceDirector {
     this.prevNearest = 999;
     this.spikeCd = 0;
     // Behind when there is road there; ahead near the track head (point-to-
-    // point spline has no geometry behind sample 0).
-    this.spawnChase(playerIdx > 60 ? playerIdx - 45 : playerIdx + 45);
+    // point spline has no geometry behind sample 0). Closed spines wrap the
+    // offset — there is always road behind.
+    this.spawnChase(this.wrapIdx(playerIdx > 60 ? playerIdx - 45 : playerIdx + 45));
   }
 
   /** Manual R respawn: re-stage units around the new position. */
   onPlayerReset(playerIdx: number): void {
     for (const u of this.units) {
-      if (u.role === 'chase') u.idx = playerIdx - 45;
+      if (u.role === 'chase') u.idx = this.wrapIdx(playerIdx - 45);
     }
     for (const sp of this.spikes) this.scene.remove(sp.group);
     this.spikes.length = 0;
@@ -170,7 +214,7 @@ export class PoliceDirector {
     let chase = 0;
     for (const u of this.units) if (u.role === 'chase') chase++;
     while (chase < want) {
-      this.spawnChase(chase % 2 === 0 && p.idx > 60 ? p.idx - 45 : p.idx + 50);
+      this.spawnChase(this.wrapIdx(chase % 2 === 0 && p.idx > 60 ? p.idx - 45 : p.idx + 50));
       chase++;
     }
     while (chase > want) { // heat dropped: shed the newest unit
@@ -184,7 +228,8 @@ export class PoliceDirector {
     }
     for (let i = this.units.length - 1; i >= 0; i--) {
       const u = this.units[i];
-      if (u.role === 'chase' && Math.abs(u.idx - p.idx) * spacing > 400) this.removeUnit(i);
+      // Closed spines measure the SHORT way round the loop for the cull.
+      if (u.role === 'chase' && Math.abs(this.idxGap(u.idx, p.idx)) * spacing > 400) this.removeUnit(i);
     }
 
     // ── per-unit AI ───────────────────────────────────────────────────
@@ -198,11 +243,13 @@ export class PoliceDirector {
       this.spawnRoadblock(p.idx);
     }
     for (let i = this.units.length - 1; i >= 0; i--) {
-      if (this.units[i].role === 'block' && p.idx > this.units[i].idx + 40) this.removeUnit(i);
+      if (this.units[i].role === 'block' && this.idxGap(this.units[i].idx, p.idx) > 40) this.removeUnit(i);
     }
     if (this.heat >= 5) {
       this.spikeCd -= dt;
-      const live = this.spikes.filter((s) => s.t > 0 && s.idx < p.idx + 200).length;
+      // Spikes within 200 samples AHEAD (wrapped on closed spines; anything
+      // behind reads negative and stays counted, as the open-track scan did).
+      const live = this.spikes.filter((s) => s.t > 0 && this.idxGap(p.idx, s.idx) < 200).length;
       if (this.spikeCd <= 0 && live < 2) {
         this.spawnSpike(p.idx + 60);
         this.spikeCd = 20;
@@ -211,13 +258,13 @@ export class PoliceDirector {
     for (let i = this.spikes.length - 1; i >= 0; i--) {
       const s = this.spikes[i];
       s.t -= dt;
-      if (s.t <= 0 || s.idx < p.idx - 10) {
+      if (s.t <= 0 || this.idxGap(s.idx, p.idx) > 10) {
         this.scene.remove(s.group);
         (s.group.children[0] as THREE.Mesh).geometry.dispose(); // slab geo is per-spike
         this.spikes.splice(i, 1);
         continue;
       }
-      if (Math.abs(s.idx - p.idx) < 2 && Math.abs(p.lateral) < 6) {
+      if (Math.abs(this.idxGap(s.idx, p.idx)) < 2 && Math.abs(p.lateral) < 6) {
         this.vehicle.applySpike(Math.sign(this.signedLateral(p)) || 1, 4);
       }
     }
@@ -235,7 +282,7 @@ export class PoliceDirector {
   /** Chase unit: intercept lateral, rubber-banded speed, pit at heat ≥ 3. */
   private stepChase(u: Unit, dt: number, p: PlayerState): void {
     const spacing = this.spine.def.sampleSpacing;
-    const gap = p.idx - u.idx; // + = player ahead
+    const gap = this.idxGap(u.idx, p.idx); // + = player ahead (wrapped on loops)
     const half = this.spine.def.roadWidth / 2 - 1;
     const sLat = this.signedLateral(p); // surfaceAt is |·|; pit needs the sign
 
@@ -320,9 +367,8 @@ export class PoliceDirector {
   }
 
   private placeUnit(u: Unit): void {
-    const idx = THREE.MathUtils.clamp(
-      Math.round(u.idx), 0, this.spine.samples.length - 1,
-    );
+    // Closed spines wrap (the ring has no ends); open spines clamp.
+    const idx = this.wrapIdx(Math.round(u.idx));
     const s = this.spine.samples[idx];
     const x = s.x + s.sx * u.lateral;
     const z = s.z + s.sz * u.lateral;
@@ -337,7 +383,11 @@ export class PoliceDirector {
   }
 
   private spawnChase(idx: number): void {
-    const clamped = THREE.MathUtils.clamp(idx, 4, this.spine.samples.length - 5);
+    // Open spines keep the old ±margin clamp (bodies never spawn on the
+    // extreme samples); closed spines wrap.
+    const clamped = this.spine.def.closed
+      ? this.wrapIdx(idx)
+      : THREE.MathUtils.clamp(idx, 4, this.spine.samples.length - 5);
     const body = this.physics.world.createRigidBody(
       RAPIER.RigidBodyDesc.kinematicPositionBased()
         .setTranslation(this.spine.samples[clamped].x, 0.55, this.spine.samples[clamped].z),
@@ -351,10 +401,16 @@ export class PoliceDirector {
   }
 
   private spawnRoadblock(playerIdx: number): void {
-    const ahead = this.blockSpots.find((b) => b > playerIdx + 60);
+    // First blocking straight ≥60 samples ahead; closed spines search the
+    // ring wrapped, open spines fall back to the last spot.
+    const ahead = this.spine.def.closed
+      ? this.blockSpots.find((b) => this.idxGap(playerIdx, b) > 60)
+      : this.blockSpots.find((b) => b > playerIdx + 60);
     const spot = ahead ?? this.blockSpots[this.blockSpots.length - 1];
     if (spot === undefined) return;
-    for (const lat of BLOCK_SLOTS) {
+    const half = this.spine.def.roadWidth / 2;
+    for (const frac of BLOCK_SLOT_FRACS) {
+      const lat = frac * half;
       const idx = spot;
       const s = this.spine.samples[idx];
       const body = this.physics.world.createRigidBody(
@@ -369,7 +425,9 @@ export class PoliceDirector {
   }
 
   private spawnSpike(idx: number): void {
-    const clamped = THREE.MathUtils.clamp(idx, 4, this.spine.samples.length - 5);
+    const clamped = this.spine.def.closed
+      ? this.wrapIdx(idx)
+      : THREE.MathUtils.clamp(idx, 4, this.spine.samples.length - 5);
     const s = this.spine.samples[clamped];
     const group = new THREE.Group();
     const slab = new THREE.Mesh(
