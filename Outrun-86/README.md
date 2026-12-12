@@ -1,6 +1,6 @@
 # OUTRUN // 86
 
-![OUTRUN // 86 — City Lights in the rain at speed: camera-facing rain streaks and road splash over rain-slick asphalt carrying source-coloured reflection streaks and street-lamp light pools, grounded building bases, neon window towers](screenshot.jpeg)
+![OUTRUN // 86 — City Lights in the rain at speed: mirrored tower-and-lamp reflections and camera-facing rain streaks over rain-slick asphalt carrying source-coloured reflection streaks and street-lamp light pools, grounded building bases, neon window towers](screenshot.jpeg)
 
 **Status: Week 14 of 14 — roadmap complete. Touch controls + PWA install,
 MP auto-reconnect, final soak and the evidenced launch checklist (see
@@ -116,6 +116,20 @@ by bisection (opacity 3.0 drew nothing, DoubleSide drew the streaks). City
 towers gained a vertex-colour base-AO gradient, per-instance tint jitter and
 a wider contact skirt so the slabs read grounded at distance. City 135 /
 nordic 82 draws, six-track soak 0 resets / 0 falls, threshold still pinned.
+**Mirror pass:** rain-slick asphalt now reflects — the kit renders a half-res
+mirrored scene once per frame, but only where the road under the car is wet
+or icy (ramped, so the wet/dry boundary fades instead of popping), and the
+road shader mixes it in at fresnel-weighted grazing angles, so neon towers
+and lamp heads streak across the surface like a water film. The audit that
+measured it (246 draws city with both passes, 1.8 vs 0.94 ms CPU A/B,
+identical frame EMA on/off — the pass fits inside the vsync blanking slack)
+also caught a latent bug: the dynamic-resolution ladder read the raw rAF
+interval, which on a 60 Hz panel sits at 16.67 ms even when the GPU has
+slack, so every frame counted as overload and the ladder fell to the 0.75
+floor on every 60 Hz monitor. Vsync-aware hysteresis (period ratchet plus
+absolute guards) restores full resolution: quiet boots hold 1.0, a synthetic
+40 ms burst steps down, quiet climbs back. Six-track soak 0 resets / 0 falls,
+threshold still pinned.
 The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest
 shipped. **Week 14 — reach & soak (roadmap complete):** on-screen **touch
 pads** (steer / GAS / BRK / handbrake / reset / pause, plus a drag-mode shift

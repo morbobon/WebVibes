@@ -691,6 +691,39 @@ loop".
   0 resets / 0 falls, max |lateral| 0.5–5.6 vs bounds 9–10; 0 console errors;
   `tsc --noEmit` strict clean.
 
+## Phase 14 — planar road reflections + vsync res fix (2026-12-12)
+
+- Wet (and ice) road now samples a half-res mirrored render target: the kit
+  renders the scene once per frame with a camera mirrored across the road
+  plane (S(1,−1,1)·T), winding flipped by a pooled DoubleSide override, road
+  ribbon hidden in the pass. The road shader mixes the RT in fresnel ×
+  distance-fade before tonemapping, so towers and lamp heads streak across
+  the asphalt like a water film.
+- The pass runs only where the road under the car is slick (wet/ice), ramped
+  ~3/s so the bay's wet/dry boundary fades instead of popping; asphalt/snow/
+  gravel tracks (mountains, nordic, desert, highland, bay inland) report
+  strength 0 and skip it entirely. The spine flatness check (centreline y
+  range < 0.75 m) stays as the geometric safety gate.
+- Zero per-frame allocation in the mirror traverse: side-restore entries are
+  recycled from a pooled array indexed by pass count (the first cut allocated
+  a {material, side} literal per material per frame).
+- Cost audit (city, both passes): 246 draws vs ≤2,000 cap; CPU submit 1.8 ms
+  with the pass vs 0.94 ms without; frame EMA identical on/off (16.67 vs
+  16.66 ms — the pass fits inside the 60 Hz vsync blanking slack).
+- Latent bug caught by the audit: the dynamic-resolution ladder read the raw
+  rAF interval, which on a 60 Hz panel sits AT 16.67 ms even when the GPU has
+  slack — every frame counted hot (>15 ms) and the ladder fell to the 0.75
+  floor on every 60 Hz monitor, never recovering (EMA never fell below the
+  old 12 ms cool bound). Fix: vsync-aware hysteresis — the fastest frame ever
+  seen ratchets the display period; hot needs EMA above period+15% (+1 ms,
+  absolute floor 18 ms), cool below period+5% (12 ms ceiling guards a
+  poisoned minimum). Ladder test: 9 s quiet holds res 1.0 (previously 0.75 by
+  this point), synthetic 40 ms burst steps to 0.85, 6.5 s quiet climbs back.
+- Evidence: full-res city frame with mirrored sheen and lamp columns under
+  the rain streaks; six-track soak 0 resets / 0 falls (max |lateral| 0.5–6.1
+  vs bounds 9–10); 0 console errors; `tsc --noEmit` strict clean; bloom
+  threshold untouched.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { TrackSpine, ChunkRing, buildRoadChunk } from './world/track';
+import { TrackSpine, ChunkRing, buildRoadChunk, reflectUniforms } from './world/track';
 import type { ChunkBuilder } from './world/track';
 import { TRACKS, type TrackDef } from './world/trackDef';
-import { buildTerrainChunk, fbm } from './world/terrain';
+import { buildTerrainChunk, fbm, heightAt } from './world/terrain';
 import { buildPropsChunk } from './world/props';
 import { loadWorldProps } from './world/propAssets';
 import { buildCityPropsChunk } from './world/cityProps';
@@ -70,6 +70,7 @@ async function boot(): Promise<void> {
     62, window.innerWidth / window.innerHeight, 0.3, 1400,
   );
   const kit = new RenderKit(document.getElementById('app')!, scene, camera);
+  reflectUniforms.tReflect.value = kit.reflectTexture; // phase 14 wet-road mirror RT
   window.addEventListener('resize', () => kit.resize());
 
   // ── world: spine + chunk ring (TDD §4) ────────────────────────────────────
@@ -136,6 +137,31 @@ async function boot(): Promise<void> {
   );
   scene.add(wall);
   const weather = new WeatherSystem(scene);
+
+  // Phase 14: planar reflection gate — flat wet roads only (city, bay coast).
+  // The mirror plane is y = planeH, so an elevated spine would skew the
+  // reflection; strength 0 skips the pass entirely. Recomputed once per spine
+  // (reference compare), never per frame beyond a heightAt loop on load.
+  let reflectStrength = 0;   // effective strength the shader sees (ramped)
+  let reflectGate = 0;       // flatness verdict for the current spine
+  let reflectRange = 0;
+  let reflectSpine: TrackSpine | null = null;
+  const computeReflect = (): void => {
+    if (reflectSpine === spine) return;
+    reflectSpine = spine;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const sm of spine.samples) {
+      const y = heightAt(sm.x, sm.z, spine.def, 0, 0);
+      if (y < lo) lo = y;
+      if (y > hi) hi = y;
+    }
+    reflectRange = hi - lo;
+    // The spine centreline is flat on every track (elevation lives in the
+    // terrain beside the road), so the mirror plane is safe everywhere; the
+    // per-frame slick-surface test below decides when the pass actually runs.
+    reflectGate = reflectRange < 0.75 ? 0.85 : 0;
+  };
 
   // Live document title: the hardcoded "— The Mountains" in index.html fed
   // the "only one track is playable" illusion (operator feedback, 2026-12-11).
@@ -721,6 +747,23 @@ async function boot(): Promise<void> {
         });
       }
 
+      // Phase 14: mirrored half-res reflection pass before the composer.
+      // Runs only where the road under the car is slick (wet/ice) — the only
+      // surfaces whose material samples the mirror RT — ramped so the wet/dry
+      // boundary on the bay fades instead of popping.
+      computeReflect();
+      const surfHere = spine.surfaceAt(car.renderPos.x, car.renderPos.z, vehicle.sampleIndex).surface;
+      const reflectTarget = surfHere === 'wet' || surfHere === 'ice' ? reflectGate : 0;
+      reflectStrength += (reflectTarget - reflectStrength) * Math.min(1, frameDt * 3);
+      if (reflectStrength > 0.001) {
+        const du = kit.drawSize;
+        reflectUniforms.uResolution.value.set(du.x, du.y);
+        reflectUniforms.uReflectStrength.value = reflectStrength;
+        kit.renderReflection(scene, camera, car.renderPos.y - 0.6, reflectStrength);
+      } else if (reflectUniforms.uReflectStrength.value !== 0) {
+        reflectUniforms.uReflectStrength.value = 0;
+      }
+
       hud.update(mode === 'drive' ? car.speed : 0, fps);
       kit.render();
 
@@ -761,6 +804,12 @@ async function boot(): Promise<void> {
     start(modeId: ModeId): void { title.exit(); startMode(modeId); },
     /** Dev hook: swap the title track (lab scenarios use it for flat arenas). */
     loadTrack,
+    /** Phase 14 evidence hook: reflection state (effective strength, gate, spine y range). */
+    reflectInfo(): { strength: number; gate: number; range: number } {
+      return { strength: +reflectStrength.toFixed(2), gate: reflectGate, range: +reflectRange.toFixed(2) };
+    },
+    /** Phase 14 A/B hook: force the reflection gate for frame-time audits. */
+    setReflectStrength(v: number): void { reflectGate = v; reflectStrength = v; },
     /** Single-build hosting: is MP offered on this host (relay reachable)? */
     get mpOnline() { return mpOnline; },
     probeRelay,

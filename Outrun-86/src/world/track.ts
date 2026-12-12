@@ -234,6 +234,16 @@ const surfaceMats = new Map<SurfaceId, THREE.MeshStandardMaterial>();
 const SURFACE_SEED: Record<SurfaceId, number> = {
   asphalt: 11, wet: 12, gravel: 13, dirt: 14, snow: 15, ice: 16,
 };
+// Phase 14: planar-reflection uniforms shared by every slick road material.
+// The kit renders a half-res mirrored scene into its reflection RT; the wet
+// ribbon mixes it in at grazing angles (fresnel × distance fade) so neon
+// towers and lamps streak across rain-slick asphalt the way a water film
+// would. Strength 0 on non-flat tracks skips the pass entirely.
+export const reflectUniforms = {
+  tReflect: { value: null as THREE.Texture | null },
+  uReflectStrength: { value: 0 },
+  uResolution: { value: new THREE.Vector2(1, 1) },
+};
 function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
   let m = surfaceMats.get(surf);
   if (!m) {
@@ -251,6 +261,35 @@ function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
       normalScale: new THREE.Vector2(ns, ns),
       envMapIntensity: surf === 'wet' ? 1.15 : 1,
     });
+    if (slick) {
+      // Phase 14: mirror-plan reflection mix (see reflectUniforms above).
+      // Mixed before tonemapping so both sides of the mix are linear HDR:
+      // the RT pass and the composer render to targets, where three skips
+      // in-shader tonemapping (OutputPass owns it).
+      m.onBeforeCompile = (shader) => {
+        shader.uniforms.tReflect = reflectUniforms.tReflect;
+        shader.uniforms.uReflectStrength = reflectUniforms.uReflectStrength;
+        shader.uniforms.uResolution = reflectUniforms.uResolution;
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', `#include <common>
+varying vec3 vWPos;
+uniform sampler2D tReflect;
+uniform float uReflectStrength;
+uniform vec2 uResolution;`)
+          .replace('#include <tonemapping_fragment>', `
+      if (uReflectStrength > 0.001) {
+        vec3 refl = texture2D(tReflect, gl_FragCoord.xy / uResolution).rgb;
+        vec3 vdir = normalize(cameraPosition - vWPos);
+        float fres = pow(1.0 - clamp(vdir.y, 0.0, 1.0), 2.0);
+        float fade = 1.0 - clamp(distance(vWPos, cameraPosition) / 80.0, 0.0, 1.0);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, uReflectStrength * fade * (0.3 + 0.7 * fres));
+      }
+      #include <tonemapping_fragment>`);
+      };
+    }
     m.userData.shared = true;
     surfaceMats.set(surf, m);
   }
@@ -399,6 +438,7 @@ export function buildRoadChunk(
     geo.setIndex(indices);
     geo.computeVertexNormals();
     const mesh = new THREE.Mesh(geo, roadMaterial(surf));
+    mesh.name = 'road'; // phase 14: the mirror pass hides the road itself
     mesh.receiveShadow = true;
     group.add(mesh);
     colliders.push({ geo, surface: surf });
