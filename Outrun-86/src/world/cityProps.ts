@@ -55,6 +55,7 @@ function makeFacadeMaterial(color: number): THREE.MeshStandardMaterial {
     emissiveMap: getWindowTexture(),
     emissive: 0xffffff,
     emissiveIntensity: 1.6, // > 1 → windows bloom (TDD §3.1); 2.5 blew slabs white
+    vertexColors: true, // phase 13 base AO gradient (diffuse only — windows stay lit)
   });
   mat.userData.shared = true;
   return mat;
@@ -96,8 +97,20 @@ function getAntennaGeometry(): THREE.BufferGeometry {
 let buildingGeo: THREE.BufferGeometry | null = null;
 function getBuildingGeometry(): THREE.BufferGeometry {
   if (buildingGeo) return buildingGeo;
-  buildingGeo = new THREE.BoxGeometry(1, 1, 1);
+  // Phase 13: height segments so the base-AO gradient below has rows to
+  // interpolate across (a plain box only has verts at y = 0 and y = 1).
+  buildingGeo = new THREE.BoxGeometry(1, 1, 1, 1, 4, 1);
   buildingGeo.translate(0, 0.5, 0); // base at y = 0, scale = (w, h, d)
+  // Base AO: vertex-colour gradient darkening the bottom ~18 % of the slab.
+  // The ±26 m sun frustum can't shade distant towers, so without this their
+  // feet read as floating cutouts at distance (screenshot review).
+  const pa = buildingGeo.getAttribute('position') as THREE.BufferAttribute;
+  const ao = new Float32Array(pa.count * 3);
+  for (let i = 0; i < pa.count; i++) {
+    const v = 0.55 + 0.45 * THREE.MathUtils.smoothstep(pa.getY(i), 0, 0.18);
+    ao[i * 3] = v; ao[i * 3 + 1] = v; ao[i * 3 + 2] = v;
+  }
+  buildingGeo.setAttribute('color', new THREE.BufferAttribute(ao, 3));
   buildingGeo.userData.shared = true;
   return buildingGeo;
 }
@@ -167,6 +180,7 @@ const streetStreakMat = makePoolMaterial(0xffffff, 1);
 const lampStreakCol = new THREE.Color(0xffb46b).multiplyScalar(0.3);
 const windowStreakCol = new THREE.Color(0.32, 0.26, 0.17);
 const contactMat = makeContactMaterial(0.42);
+const facadeJitterCol = new THREE.Color(); // phase 13: reused for setColorAt jitter
 
 // ── shared neon-sign assets ──────────────────────────────────────────────────
 // Four neon colours, instanced per material (one InstancedMesh per material
@@ -303,7 +317,7 @@ export function buildCityPropsChunk(
     // Phase 12 grounding + wet-road reflection: contact decal under the
     // footprint, and a dim warm streak on the road edge below the lit facade.
     pos.set(x, y + 0.03, z);
-    scl.set(w / 2 + 1.2, 1, d / 2 + 1.2);
+    scl.set(w / 2 + 2.2, 1, d / 2 + 2.2); // phase 13: wider skirt reads at distance
     contacts.push(m.clone().compose(pos, q, scl));
     const wLat = side * (def.roadWidth / 2 - 1.0);
     const wx = x - sm.sx * lat + sm.sx * wLat;
@@ -328,7 +342,17 @@ export function buildCityPropsChunk(
     inst.instanceMatrix.needsUpdate = true;
     group.add(inst);
   };
-  facades.forEach((mat, i) => instanced(getBuildingGeometry(), mat, byMat[i], true));
+  // Phase 13: per-instance diffuse jitter (instanceColor) on top of the three
+  // tints — a block of façades no longer reads as clones of the same slab at
+  // distance. Emissive windows are untouched (instance colour only scales
+  // diffuse), so the lit grids keep their punch.
+  facades.forEach((mat, i) => {
+    if (byMat[i].length === 0) return; // instanced() would skip the add
+    instanced(getBuildingGeometry(), mat, byMat[i], true);
+    const im = group.children[group.children.length - 1] as THREE.InstancedMesh;
+    byMat[i].forEach((_, k) => im.setColorAt(k, facadeJitterCol.setScalar(0.82 + rnd() * 0.26)));
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+  });
   instanced(getBuildingGeometry(), trimMat, trim, false);
   instanced(getAntennaGeometry(), poleMat, antennas, false);
   instanced(getBuildingGeometry(), storeMat, stores, false);

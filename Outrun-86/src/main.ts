@@ -619,7 +619,7 @@ async function boot(): Promise<void> {
 
       sky.update(frameDt, car.renderPos, camera.position);
       ridge.position.set(camera.position.x, ridge.position.y, camera.position.z);
-      weather.update(frameDt, camera.position); // Week 8 particles follow the car
+      weather.update(frameDt, camera.position, car.renderPos); // particles follow the car; splash rides the road under it
       oceanT += frameDt;
       updateOcean(oceanT);
 

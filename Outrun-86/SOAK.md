@@ -666,6 +666,31 @@ loop".
   draws bay 90 / city 123 / mountains 76 vs ≤2,000; 0 console errors;
   `tsc --noEmit` strict clean.
 
+## Phase 13 — rain upgrade + façade grounding (2026-12-12)
+
+- Rain stopped being plain LineSegments: one instanced draw of stretched
+  streak quads whose fall, wind drift and camera-wrap all run in the vertex
+  shader off a `uTime` uniform — a frame of rain costs three uniform writes
+  instead of 9,000 float writes on the CPU. Streaks stretch along the
+  projected velocity in view space, so they stay camera-facing at any chase
+  angle; normal blending kept (additive blew out against bright skies).
+- Culling bug caught by bisection: the view-space stretch matrix (columns
+  perp, dir) has determinant −1, flipping triangle winding — FrontSide culled
+  every streak (opacity forced to 3.0 still drew nothing; DoubleSide drew
+  them). Both weather materials are now DoubleSide with the reason in-source.
+- Splash decals: 160 additive pulse rings ride the slick road under the car
+  (shader-animated off `uTime` + per-instance phase, zero CPU), gated on rain
+  intensity and anchored through `car.renderPos` (zero-alloc path in main).
+- Façade grounding: vertex-colour base-AO gradient on the building box
+  (height segments added so the gradient has rows to interpolate), per-
+  instance diffuse jitter via `instanceColor` (0.82–1.08) so a block of
+  façades stops reading as clones at distance, and the footprint contact
+  skirt widened +1 m. Emissive windows untouched by both.
+- Evidence: city 94 km/h shot with camera-facing streaks, road splash and
+  grounded tower bases; draws city 135 / nordic 82 vs ≤2,000; six-track soak
+  0 resets / 0 falls, max |lateral| 0.5–5.6 vs bounds 9–10; 0 console errors;
+  `tsc --noEmit` strict clean.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)
