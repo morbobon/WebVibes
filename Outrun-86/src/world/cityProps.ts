@@ -62,8 +62,34 @@ let facadeMats: THREE.MeshStandardMaterial[] | null = null;
 function getFacadeMaterials(): THREE.MeshStandardMaterial[] {
   if (facadeMats) return facadeMats;
   // created lazily: the window texture needs a canvas (browser only)
-  facadeMats = [makeFacadeMaterial(0x0c1018), makeFacadeMaterial(0x12161f)];
+  // Phase 10: three tints — two cool blues plus one warm dark — so a block of
+  // façades no longer reads as clones of the same slab.
+  facadeMats = [
+    makeFacadeMaterial(0x0c1018),
+    makeFacadeMaterial(0x12161f),
+    makeFacadeMaterial(0x171219),
+  ];
   return facadeMats;
+}
+
+// ── phase 10 facade detail materials (trim / storefront) ────────────────────
+const trimMat = new THREE.MeshStandardMaterial({ color: 0x0a0c10, roughness: 0.9 });
+const storeMat = new THREE.MeshStandardMaterial({
+  color: 0x241505,
+  emissive: 0xffc46b,
+  emissiveIntensity: 1.3, // street-level glow band; blooms like the signs
+});
+trimMat.userData.shared = true;
+storeMat.userData.shared = true;
+
+let antennaGeo: THREE.BufferGeometry | null = null;
+function getAntennaGeometry(): THREE.BufferGeometry {
+  if (!antennaGeo) {
+    antennaGeo = new THREE.CylinderGeometry(0.05, 0.09, 1, 5);
+    antennaGeo.translate(0, 0.5, 0); // base at y = 0, scale = height
+    antennaGeo.userData.shared = true;
+  }
+  return antennaGeo;
 }
 
 let buildingGeo: THREE.BufferGeometry | null = null;
@@ -166,6 +192,11 @@ export function buildCityPropsChunk(
   const BUILDINGS = 16;
   const byMat: THREE.Matrix4[][] = facades.map(() => []);
   const buildings: Building[] = [];
+  // Phase 10 detail lists: roof trim (parapets + clutter share one material),
+  // antennas, street-level storefront bands.
+  const trim: THREE.Matrix4[] = [];
+  const antennas: THREE.Matrix4[] = [];
+  const stores: THREE.Matrix4[] = [];
   for (let k = 0; k < BUILDINGS; k++) {
     const side = k % 2 === 0 ? 1 : -1;
     const w = THREE.MathUtils.lerp(8, 16, rnd());
@@ -187,6 +218,42 @@ export function buildCityPropsChunk(
     scl.set(w, h, d);
     byMat[k % facades.length].push(m.clone().compose(pos, q, scl));
     buildings.push({ x, z, y, sx: sm.sx, sz: sm.sz, lat, side, w, d, h });
+
+    // Facade detail (phase 10): parapet rim, roof clutter, rooftop antenna,
+    // road-facing storefront glow band, and an occasional wide podium base —
+    // the silhouette breaks a slab tower into a building.
+    pos.set(x, y + h, z);
+    scl.set(w + 0.4, 0.9, d + 0.4);
+    trim.push(m.clone().compose(pos, q, scl));
+    const clutterN = 1 + Math.floor(rnd() * 3);
+    for (let c = 0; c < clutterN; c++) {
+      const cw2 = THREE.MathUtils.lerp(1.5, 3.5, rnd());
+      const ch2 = THREE.MathUtils.lerp(1, 2.6, rnd());
+      const cd2 = THREE.MathUtils.lerp(1.5, 3.5, rnd());
+      pos.set(
+        x + (rnd() - 0.5) * Math.max(0, w - cw2 - 1),
+        y + h,
+        z + (rnd() - 0.5) * Math.max(0, d - cd2 - 1),
+      );
+      scl.set(cw2, ch2, cd2);
+      trim.push(m.clone().compose(pos, q, scl));
+    }
+    if (rnd() < 0.4) {
+      pos.set(x + (rnd() - 0.5) * w * 0.5, y + h, z + (rnd() - 0.5) * d * 0.5);
+      scl.set(1, THREE.MathUtils.lerp(4, 9, rnd()), 1);
+      antennas.push(m.clone().compose(pos, q, scl));
+    }
+    const offS = d / 2 + 0.25;
+    pos.set(x - side * sm.sx * offS, y + 2, z - side * sm.sz * offS);
+    q.setFromAxisAngle(up, Math.atan2(sm.sx, sm.sz) + (rnd() - 0.5) * 0.1);
+    scl.set(w * 0.8, 1.6, 0.3);
+    stores.push(m.clone().compose(pos, q, scl));
+    q.setFromAxisAngle(up, yaw);
+    if (rnd() < 0.5) {
+      pos.set(x, y, z);
+      scl.set(w + 4, THREE.MathUtils.lerp(5, 9, rnd()), d + 4);
+      byMat[k % facades.length].push(m.clone().compose(pos, q, scl));
+    }
   }
 
   const instanced = (
@@ -201,6 +268,9 @@ export function buildCityPropsChunk(
     group.add(inst);
   };
   facades.forEach((mat, i) => instanced(getBuildingGeometry(), mat, byMat[i], true));
+  instanced(getBuildingGeometry(), trimMat, trim, false);
+  instanced(getAntennaGeometry(), poleMat, antennas, false);
+  instanced(getBuildingGeometry(), storeMat, stores, false);
 
   // ── street lamps: both road edges, ~22–28 m spacing ───────────────────────
   const lampStep = Math.max(1, Math.round(THREE.MathUtils.lerp(22, 28, rnd()) / def.sampleSpacing));

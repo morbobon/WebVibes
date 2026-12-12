@@ -96,16 +96,19 @@ export function slopeAt(
 let groundTex: THREE.CanvasTexture | null = null;
 let groundNormal: THREE.CanvasTexture | null = null; // phase 8: shared tiled normal
 function makeGroundTexture(): THREE.CanvasTexture {
+  // Phase 10: 256 px (was 128) at the same 8 m UV tile = 32 px/m, matching
+  // the road's grain density; dot count scales with area so the grain reads
+  // identical, just finer (the 128 px canvas was the terrain's blurry tell).
   const c = document.createElement('canvas');
-  c.width = c.height = 128;
+  c.width = c.height = 256;
   const g = c.getContext('2d')!;
   g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, 128, 128);
+  g.fillRect(0, 0, 256, 256);
   const rnd = mulberry32(777);
-  for (let i = 0; i < 1400; i++) {
+  for (let i = 0; i < 5600; i++) {
     const v = 150 + Math.floor(rnd() * 105);
     g.fillStyle = `rgba(${v},${v},${v},0.5)`;
-    g.fillRect(rnd() * 128, rnd() * 128, 2, 2);
+    g.fillRect(rnd() * 256, rnd() * 256, 2, 2);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;

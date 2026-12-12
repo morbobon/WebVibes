@@ -248,6 +248,55 @@ function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
   return m;
 }
 
+// ── phase 10: roadside delineators (shared geometry/materials) ──────────────
+let delineatorGeo: THREE.BufferGeometry | null = null;
+function getDelineatorGeometry(): THREE.BufferGeometry {
+  if (!delineatorGeo) {
+    delineatorGeo = new THREE.CylinderGeometry(0.05, 0.07, 0.9, 5);
+    delineatorGeo.translate(0, 0.45, 0); // base at y = 0
+    delineatorGeo.userData.shared = true;
+  }
+  return delineatorGeo;
+}
+let delineatorMat: THREE.MeshStandardMaterial | null = null;
+function getDelineatorMat(): THREE.MeshStandardMaterial {
+  if (!delineatorMat) {
+    delineatorMat = new THREE.MeshStandardMaterial({ color: 0xd9d9d2, roughness: 0.9 });
+    delineatorMat.userData.shared = true;
+  }
+  return delineatorMat;
+}
+let reflectorGeo: THREE.BufferGeometry | null = null;
+function getReflectorGeometry(): THREE.BufferGeometry {
+  if (!reflectorGeo) {
+    reflectorGeo = new THREE.BoxGeometry(0.14, 0.12, 0.08);
+    reflectorGeo.userData.shared = true;
+  }
+  return reflectorGeo;
+}
+let reflectorMat: THREE.MeshStandardMaterial | null = null;
+function getReflectorMat(): THREE.MeshStandardMaterial {
+  if (!reflectorMat) {
+    // Reflector glint: a touch over the bloom threshold so the posts twinkle
+    // at night like real delineators; the threshold itself stays pinned at 1.
+    reflectorMat = new THREE.MeshStandardMaterial({
+      color: 0x330a06, emissive: 0xff4433, emissiveIntensity: 1.05,
+    });
+    reflectorMat.userData.shared = true;
+  }
+  return reflectorMat;
+}
+function instancedShared(
+  group: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material,
+  mats: THREE.Matrix4[],
+): void {
+  if (mats.length === 0) return;
+  const inst = new THREE.InstancedMesh(geo, mat, mats.length);
+  mats.forEach((mm, i) => inst.setMatrixAt(i, mm));
+  inst.instanceMatrix.needsUpdate = true;
+  group.add(inst);
+}
+
 // Edge barrier per mood (operator, 2026-12-12: "there should be no way to
 // reach an edge in a AAA game"). Shared materials, DoubleSide because the
 // rail band is a bare quad strip and the camera sees it from both sides.
@@ -373,6 +422,34 @@ export function buildRoadChunk(
   railGeo.setIndex(railIdx);
   railGeo.computeVertexNormals();
   group.add(new THREE.Mesh(railGeo, barrierMat(def.id)));
+
+  // Phase 10 roadside density: delineator posts with reflector caps every
+  // ~24 m just outside the rail band — the classic OutRun edge cue, and the
+  // density the camera lingers on at speed. Two instanced draws per chunk,
+  // shared module-level geometry/materials (userData.shared).
+  const postStep = Math.max(1, Math.round(24 / def.sampleSpacing));
+  const postLat = half + 0.65;
+  const posts: THREE.Matrix4[] = [];
+  const caps: THREE.Matrix4[] = [];
+  const pm = new THREE.Matrix4();
+  const pq = new THREE.Quaternion();
+  const ppos = new THREE.Vector3();
+  const punit = new THREE.Vector3(1, 1, 1);
+  const pUp = new THREE.Vector3(0, 1, 0);
+  for (const side of [1, -1]) {
+    for (let i = i0; i <= i1; i += postStep) {
+      const s = spine.samples[i];
+      const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
+      const lift = sb * postLat * side;
+      ppos.set(s.x + s.sx * cb * postLat * side, lift, s.z + s.sz * cb * postLat * side);
+      pq.setFromAxisAngle(pUp, Math.atan2(s.tx, s.tz));
+      posts.push(pm.clone().compose(ppos, pq, punit));
+      ppos.y = lift + 0.86;
+      caps.push(pm.clone().compose(ppos, pq, punit));
+    }
+  }
+  instancedShared(group, getDelineatorGeometry(), getDelineatorMat(), posts);
+  instancedShared(group, getReflectorGeometry(), getReflectorMat(), caps);
   // Invisible wall: a chain of static cuboids, one per sample segment, NOT a
   // trimesh. Probe (2026-12-12): the trimesh wall raycast-visible but the
   // chassis cuboid slid straight through at 18 m/s — the car only rests on

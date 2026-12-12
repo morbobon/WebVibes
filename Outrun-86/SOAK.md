@@ -587,6 +587,34 @@ loop".
 - Audit: `tsc --noEmit` strict clean; draw calls 66–98 vs ≤ 2,000 cap;
   `scripts/glbtest.mjs` verifies GLB parse + merge per file (node, three).
 
+## Phase 10 — roadside density + facade detail + slice smoke (2026-12-12)
+
+- Roadside delineators on every track: shared-geometry cylinder posts with
+  emissive reflector caps (~1.05, twinkle at night) at ~24 m spacing just
+  outside the rail band, two instanced draws per chunk — the edge cue the
+  camera lingers on at speed, and the density proof for the slice.
+- Terrain ground canvas 128 → 256 px on the same 8 m UV tile = 32 px/m
+  against the road's 42 (was 16, the blurry tell); dot count scaled with
+  area so the grain reads identical, just finer.
+- City facade pass: third facade tint, parapet rims + roof clutter on one
+  shared trim material, rooftop antennas (~40 % of towers), road-facing
+  storefront glow bands, occasional wide podium base — a block of towers
+  stops reading as clone slabs. City draws 98 → 123, mountains 66 → 73.
+- Title under-sill pool root-caused by bloom A/B (strength 0 vs 0.35,
+  threshold pinned): with bloom off the title is perfectly clean, so the
+  warm pool was bloom from the sunset key's warm red channel (~1.7) over a
+  0.65-albedo surface crossing 1.0. `capNearWhite` target 0.65 → 0.55:
+  both orbit phases read satin white with zero pool; paint still reads
+  white under sunset light.
+- Slice smoke on the shipping build: credits open on KeyC (14 provenance
+  lines — hero car + all five prop packs + libraries) and close on ESC;
+  RADIO widget toggles on → off; TT start → pause panel (resume / restart /
+  quit + mix sliders + a11y toggles + quality) → resume; meta-save persists
+  (`outrun86:save:v1` with settings); 0 console errors across the run.
+- Re-soak on the final build: six tracks × 30 sim-seconds with centering
+  steer — 0 resets, 0 falls, max lateral 5.01 / 6.07 / 4.88 / 5.58 / 5.58 /
+  5.07 against half-widths 6 / 7 / 6 / 6.5 / 6.5 / 6; 0 console errors.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

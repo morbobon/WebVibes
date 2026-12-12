@@ -266,13 +266,15 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
 
 /**
  * House clamp helper: near-white albedo (~0.9) multiplied by sunset
- * irradiance (key + hemi + fill, ~1.8 on a sun-facing side) lands above the
- * pinned 1.0 bloom threshold, so an ordinary sunlit white surface haloed
- * (title orbit "rim glow" / "blinded on start"). Capping near-white
- * luminance at 0.65 keeps white paint reading white while lit radiance stays
- * under threshold. Applied to shell materials AND wheel vertex colours.
+ * irradiance lands above the pinned 1.0 bloom threshold, so an ordinary
+ * sunlit white surface haloed (title orbit "rim glow" / "blinded on start").
+ * The cap is per-channel-luminance: the sunset key's warm red channel (~1.7)
+ * times a 0.65-albedo surface still crossed 1.0 and pooled warm under the
+ * sills, so the cap target is 0.55 — white paint still reads white under
+ * sunset light, lit radiance stays under threshold. Applied to shell
+ * materials AND wheel vertex colours.
  */
 function capNearWhite(c: THREE.Color): void {
   const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-  if (lum > 0.6) c.multiplyScalar(0.65 / lum);
+  if (lum > 0.55) c.multiplyScalar(0.55 / lum);
 }

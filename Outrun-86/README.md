@@ -76,6 +76,18 @@ glow for good: lamp emissives clamped to the house values, the shadowless
 fill light kept above the horizon, and sunlit white paint capped at 0.65
 luminance. Six-track soak: 30 sim-seconds each, 0 resets, 0 falls, lateral
 held inside the guardrail bound, 0 console errors, 66–98 draw calls.
+**Finalization pass:** roadside delineators — shared-geometry instanced posts
+with emissive reflector caps every ~24 m on every track — give the camera the
+edge cue it lingers on at speed; terrain ground texels double to 32 px/m to
+match the road's grain; city towers gain parapets, roof clutter, antennas,
+storefront glow bands, podium bases and a third tint so a block stops reading
+as clone slabs (98 → 123 draws). A bloom A/B (strength 0 vs 0.35, threshold
+pinned at 1.0) traced the last title halo to the sunset key's warm channel
+over near-white albedo, and the house cap moved 0.65 → 0.55: both orbit
+phases now read satin white with zero pool. Slice smoke green on the shipping
+build — credits (14 provenance lines), radio toggle, pause menu, save
+persistence, 0 console errors — and the six-track soak re-ran clean (0
+resets, 0 falls, lateral inside the guardrail bound, 73–123 draws).
 The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest
 shipped. **Week 14 — reach & soak (roadmap complete):** on-screen **touch
 pads** (steer / GAS / BRK / handbrake / reset / pause, plus a drag-mode shift
