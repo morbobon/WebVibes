@@ -753,6 +753,31 @@ loop".
   (max |lateral| 0.5–5.6 vs bounds 9–10); 0 console errors; `tsc --noEmit`
   strict clean; threshold untouched.
 
+## Phase 16 — GPU budget audit + full-res AO adoption (2026-12-12)
+
+- The frame EMA is blind to GPU cost on a vsync-locked display (it sits AT
+  the refresh period whether the GPU idles or sweats — proven in phase 14),
+  so the audit added a real GPU timer: per-frame `EXT_disjoint_timer_query_
+  webgl2` queries wrapped around renderReflection → renderAO → composer.
+- City, all passes, GPU ms/frame (mean / p95): AO half-res 3.82 / 5.92; AO
+  full-res 3.92 / 5.93; AO off 3.84 / 5.12. Full-res AO costs +0.10 ms mean
+  — the scene is draw/vertex-bound at this res, not fragment-bound — and the
+  whole frame sits at 3.92 ms = 49% of the 8 ms band. Draw audit identical
+  at both scales (351 = 351; resolution moves fragments, not draws).
+- Adopted: `aoScale` defaults to 1 (full-res AO), knob kept for weaker tiers
+  and for the re-audit. Post-change default probe: 3.82 / 6.08 mean/p95.
+- Held levers, decided not deferred: temporal upscale (TAA) rejected — its
+  noise-hiding job is already done by the static per-pixel rotation hash +
+  4-tap gather (the A/B pairs show no grain), and history accumulation would
+  smear the camera-facing rain streaks into ghosts, a realism regression.
+  SSR-quality reflections stay unbuilt until the target-hardware band
+  (BACKLOG #5, operator-gated) exists to audit against; the timer-query
+  probe is the documented methodology for that audit.
+- Evidence: deterministic-position A/B pairs (full vs half: contact edges at
+  least as tight, no grain), default-build city frame, six-track soak 0
+  resets / 0 falls (max |lateral| 0.5–5.7 vs bounds 9–10); 0 console errors;
+  `tsc --noEmit` strict clean; threshold untouched.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

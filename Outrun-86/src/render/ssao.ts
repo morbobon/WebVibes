@@ -4,15 +4,18 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 // Phase 15 — screen-space ambient occlusion, budgeted for the browser band.
 //
 // Three pieces per frame (all outside the composer's MSAA target):
-//   1. depth prepass — the scene re-rendered at half res with an override
+//   1. depth prepass — the scene re-rendered at the AO resolution (aoScale
+//      in RenderKit; full res since the phase-16 audit) with an override
 //      MeshDepthMaterial (RGBADepthPacking, so the depth survives as exact
 //      RGBA8 bytes). Transparent FX (rain streaks, splash rings, light pools,
 //      contact decals) are hidden for this pass via a pooled traverse: their
 //      depth would speckle the AO of everything behind them.
-//   2. AO pass — half res, 12-tap view-space hemisphere kernel, per-pixel
-//      static rotation hash, range window so far geometry cannot halo thin
-//      props. Normals come from screen-space derivatives of the reconstructed
-//      view position (no normal buffer, no second scene pass).
+//   2. AO pass — 12-tap view-space hemisphere kernel at the resolution
+//      RenderKit's aoScale picks (default full res since the phase-16 GPU
+//      budget audit: +0.10 ms mean vs half-res), per-pixel static rotation
+//      hash, range window so far geometry cannot halo thin props. Normals
+//      come from screen-space derivatives of the reconstructed view
+//      position (no normal buffer, no second scene pass).
 //   3. composite — full res, inside the composer chain right after RenderPass
 //      (before the 1.35 clamp and the threshold-1.0 bloom): beauty × AO with
 //      an emissive-preserving luminance mask, so neon windows and the sunlit
@@ -158,10 +161,10 @@ export class SsaoSystem {
     }));
   }
 
-  /** Half-res buffers for the given full-res drawing buffer size. */
+  /** Buffer dimensions for the AO depth + occlusion targets (final size). */
   setSize(w: number, h: number): void {
-    const bw = Math.max(2, Math.floor(w / 2));
-    const bh = Math.max(2, Math.floor(h / 2));
+    const bw = Math.max(2, Math.floor(w));
+    const bh = Math.max(2, Math.floor(h));
     this.depthRT.setSize(bw, bh);
     this.aoRT.setSize(bw, bh);
     (this.aoMat.uniforms.uTexel.value as THREE.Vector2).set(1 / bw, 1 / bh);

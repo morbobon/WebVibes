@@ -130,14 +130,17 @@ floor on every 60 Hz monitor. Vsync-aware hysteresis (period ratchet plus
 absolute guards) restores full resolution: quiet boots hold 1.0, a synthetic
 40 ms burst steps down, quiet climbs back. Six-track soak 0 resets / 0 falls,
 threshold still pinned.
-**Ambient occlusion:** contacts now darken — a custom screen-space AO (half-
-res packed-depth prepass, 12-tap view-space hemisphere kernel, full-res
-composite) sits between the beauty pass and the HDR clamp, with an
-emissive-preserving mask so neon and the sunlit car keep their bloom while
-crevices and contact points occlude. Transparent FX (rain, splash, pools,
-decals) are hidden from the depth prepass so weather cannot speckle the
-road. Cost: city 356 draws all-passes vs the ≤2,000 cap and ~0.5 ms of CPU
-submit; the res ladder sheds AO first if it parks at its floor. City and
+**Ambient occlusion:** contacts now darken — a custom screen-space AO (packed-
+depth prepass, 12-tap view-space hemisphere kernel, full-res composite) sits
+between the beauty pass and the HDR clamp, with an emissive-preserving mask
+so neon and the sunlit car keep their bloom while crevices and contact points
+occlude. Transparent FX (rain, splash, pools, decals) are hidden from the
+depth prepass so weather cannot speckle the road. Cost: city 356 draws
+all-passes vs the ≤2,000 cap and ~0.5 ms of CPU submit; the res ladder sheds
+AO first if it parks at its floor. A phase-16 GPU timer-query audit (the
+frame EMA is vsync-blind to GPU cost) measured full-res AO buffers at +0.10
+ms mean over half-res — frame mean 3.9 ms, 49% of the 8 ms band — so the AO
+buffers ship at full res, with a scale knob for weaker tiers. City and
 desert A/B pairs show the contact pooling with no halos on thin posts;
 six-track soak 0 resets / 0 falls.
 The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest

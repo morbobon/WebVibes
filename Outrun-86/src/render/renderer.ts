@@ -63,6 +63,9 @@ export class RenderKit {
   // honest GPU overload after the vsync fix), and the hysteresis counters.
   private readonly ssao = new SsaoSystem();
   private aoUserOn = true;
+  private aoScale = 1;   // phase 16 audit: full-res AO cost +0.10 ms mean vs
+                         // half-res (3.92 vs 3.82 ms GPU, 49% of the 8 ms
+                         // band) — adopted; knob stays for weaker tiers.
   private aoShed = false;
   private floorFrames = 0;
   private headroomFrames = 0;
@@ -140,6 +143,12 @@ export class RenderKit {
   setAOEnabled(on: boolean): void {
     this.aoUserOn = on;
     this.ssao.composite.enabled = on && !this.aoShed;
+  }
+
+  /** Phase 16: AO buffer scale vs the drawing buffer (audit knob). */
+  setAoScale(s: number): void {
+    this.aoScale = s;
+    this.applySize();
   }
 
   /** Phase 15 A/B hook: current gate state. */
@@ -250,8 +259,12 @@ export class RenderKit {
     const bh = Math.max(2, Math.floor((h * dpr) / 2));
     if (!this.reflectRT) this.reflectRT = new THREE.WebGLRenderTarget(bw, bh, { type: THREE.HalfFloatType });
     else this.reflectRT.setSize(bw, bh);
-    // Phase 15: AO depth + occlusion buffers share the half-res size.
-    this.ssao.setSize(bw, bh);
+    // Phase 15: AO depth + occlusion buffers. aoScale picks their size
+    // relative to the drawing buffer (0.5 = half res; the phase-16 GPU
+    // budget audit drives this knob, default ships at the audited value).
+    const abw = Math.max(2, Math.floor((w * dpr) * this.aoScale));
+    const abh = Math.max(2, Math.floor((h * dpr) * this.aoScale));
+    this.ssao.setSize(abw, abh);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
