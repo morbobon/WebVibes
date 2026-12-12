@@ -7,6 +7,7 @@ import { createCRTPass } from './post/crtPass';
 import { createGradePass } from './post/gradePass';
 import { createHdrClampPass } from './post/hdrClampPass';
 import { SsaoSystem } from './ssao';
+import { SsrPass } from './ssr';
 
 // TDD §3.1 — the whole post chain:
 //   RenderPass → UnrealBloom (threshold 1.0 on the HalfFloat HDR buffer, so only
@@ -62,6 +63,7 @@ export class RenderKit {
   // Phase 15 — SSAO gate state: user switch, shed flag (ladder at floor =
   // honest GPU overload after the vsync fix), and the hysteresis counters.
   private readonly ssao = new SsaoSystem();
+  private readonly ssr = new SsrPass();
   private aoUserOn = true;
   private aoScale = 1;   // phase 16 audit: full-res AO cost +0.10 ms mean vs
                          // half-res (3.92 vs 3.82 ms GPU, 49% of the 8 ms
@@ -92,6 +94,10 @@ export class RenderKit {
     // clamp and the threshold-1.0 bloom, so its emissive mask reads pre-clamp
     // HDR luminance and neon keeps glowing through occlusion.
     this.composer.insertPass(this.ssao.composite, 1);
+    // Phase 17: SSR raymarch after the AO composite (hits reflect the AO'd
+    // beauty). needsSwap=false: writes only its own half-res RT.
+    this.ssr.setDepthTexture(this.ssao.depthTexture);
+    this.composer.insertPass(this.ssr, 2);
     // Clamp linear HDR before bloom so nothing can whiteout the frame through
     // the threshold-1.0 bloom (operator, 2026-12-12). 2.0 still let a sunlit
     // white car (albedo × sun × sky-env legitimately > 1) halo whole; 1.35 caps
@@ -150,6 +156,12 @@ export class RenderKit {
     this.aoScale = s;
     this.applySize();
   }
+
+  /** Phase 17: gate the SSR pass (main sets it per frame from the slick gate). */
+  setSsrActive(on: boolean): void { this.ssr.enabled = on; }
+
+  /** Phase 17: res-ladder shed state — main falls SSR back to the mirror. */
+  get shedActive(): boolean { return this.aoShed; }
 
   /** Phase 15 A/B hook: current gate state. */
   get aoActive(): boolean { return this.aoUserOn && !this.aoShed; }
@@ -242,8 +254,13 @@ export class RenderKit {
       const u = this.crt.material.uniforms;
       u.uTime.value += 1 / 60; // grain shimmer; wall-clock drift is irrelevant
     }
+    // Phase 17: SSR march matrices follow the live camera.
+    this.ssr.updateMatrices(this.camera.projectionMatrixInverse, this.camera.projectionMatrix);
     this.composer.render();
   }
+
+  /** Phase 17: SSR target for the wet-road shader. */
+  get ssrTexture(): THREE.Texture { return this.ssr.texture; }
 
   private applySize(): void {
     const w = window.innerWidth;
@@ -265,6 +282,8 @@ export class RenderKit {
     const abw = Math.max(2, Math.floor((w * dpr) * this.aoScale));
     const abh = Math.max(2, Math.floor((h * dpr) * this.aoScale));
     this.ssao.setSize(abw, abh);
+    // Phase 17: SSR march buffer at half the drawing buffer.
+    this.ssr.setSize(w * dpr, h * dpr);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }

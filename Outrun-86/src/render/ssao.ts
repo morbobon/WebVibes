@@ -161,6 +161,9 @@ export class SsaoSystem {
     }));
   }
 
+  /** Phase 17: packed-depth source for the SSR raymarch. */
+  get depthTexture(): THREE.Texture { return this.depthRT.texture; }
+
   /** Buffer dimensions for the AO depth + occlusion targets (final size). */
   setSize(w: number, h: number): void {
     const bw = Math.max(2, Math.floor(w));

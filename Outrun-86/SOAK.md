@@ -778,6 +778,35 @@ loop".
   resets / 0 falls (max |lateral| 0.5–5.7 vs bounds 9–10); 0 console errors;
   `tsc --noEmit` strict clean; threshold untouched.
 
+## Phase 17 — screen-space reflections replace the mirror (2026-12-12)
+
+- SSR pass (src/render/ssr.ts): half-res raymarch inside the composer chain
+  after the AO composite, needsSwap=false (writes only its own RT; the road
+  shader samples it next frame — one-frame lag, invisible at chase speed).
+  Geometry source is the SSAO packed-depth prepass (no extra scene pass);
+  hit colours come from the AO-composited beauty (readBuffer), so emissives
+  reflect for free. 16-tap cap, growing step, 40 m max distance; a ray that
+  leaves bounds or exhausts taps on far/sky geometry falls back to the
+  beauty colour at its last in-bounds tap, so sky reflections survive.
+- Audit (city, GPU timer probe, mean/p95 ms): mirror 4.14/6.09 at 356 draws;
+  SSR 4.12/5.87 at 242 draws; neither 4.19/5.40. SSR replaces the mirror at
+  parity GPU ms with 114 fewer draws → adopted (ssrStrength default 0.85);
+  the mirror pass stays as the shed fallback (res ladder at floor sheds SSR
+  and ramps the exact planar mirror back in).
+- Same-position parity A/B at spawn: the mirror's reflection was near
+  invisible at the chase angle while SSR shows what the water film actually
+  does at night (mirrored towers, car, lane dashes, neon). Raw SSR hits were
+  sharper than microfacet asphalt allows, so the road shader averages four
+  half-res taps (2×2 diffusion) into a soft specular before mixing.
+- Post-adoption default probe: 4.06/6.03 ms (51–75% of the 8 ms band); the
+  dc audit's 359 reading in the same session was an artifact — the script
+  re-added the mirror pass by hand while its ramp was still decaying
+  (~0.07) after an SSR toggle; steady state skips it (242 draws).
+- Evidence: spawn parity pair (SSR diffusion vs mirror), six-track soak 0
+  resets / 0 falls (max |lateral| 0.5–5.6 vs bounds 9–10), 0 console errors,
+  `tsc --noEmit` strict clean, threshold untouched. Card shot swapped to the
+  SSR diffusion frame.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

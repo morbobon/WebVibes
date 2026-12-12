@@ -242,6 +242,10 @@ const SURFACE_SEED: Record<SurfaceId, number> = {
 export const reflectUniforms = {
   tReflect: { value: null as THREE.Texture | null },
   uReflectStrength: { value: 0 },
+  // Phase 17: screen-space reflection target + strength (SSR replaces the
+  // mirror pass while active; RenderKit gates the mirror accordingly).
+  tSsr: { value: null as THREE.Texture | null },
+  uSsrStrength: { value: 0 },
   uResolution: { value: new THREE.Vector2(1, 1) },
 };
 function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
@@ -269,6 +273,8 @@ function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
       m.onBeforeCompile = (shader) => {
         shader.uniforms.tReflect = reflectUniforms.tReflect;
         shader.uniforms.uReflectStrength = reflectUniforms.uReflectStrength;
+        shader.uniforms.tSsr = reflectUniforms.tSsr;
+        shader.uniforms.uSsrStrength = reflectUniforms.uSsrStrength;
         shader.uniforms.uResolution = reflectUniforms.uResolution;
         shader.vertexShader = shader.vertexShader
           .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
@@ -277,15 +283,30 @@ function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
           .replace('#include <common>', `#include <common>
 varying vec3 vWPos;
 uniform sampler2D tReflect;
+uniform sampler2D tSsr;
 uniform float uReflectStrength;
+uniform float uSsrStrength;
 uniform vec2 uResolution;`)
           .replace('#include <tonemapping_fragment>', `
+      vec3 vdir = normalize(cameraPosition - vWPos);
+      float fres = pow(1.0 - clamp(vdir.y, 0.0, 1.0), 2.0);
+      float fade = 1.0 - clamp(distance(vWPos, cameraPosition) / 80.0, 0.0, 1.0);
       if (uReflectStrength > 0.001) {
         vec3 refl = texture2D(tReflect, gl_FragCoord.xy / uResolution).rgb;
-        vec3 vdir = normalize(cameraPosition - vWPos);
-        float fres = pow(1.0 - clamp(vdir.y, 0.0, 1.0), 2.0);
-        float fade = 1.0 - clamp(distance(vWPos, cameraPosition) / 80.0, 0.0, 1.0);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, uReflectStrength * fade * (0.3 + 0.7 * fres));
+      }
+      if (uSsrStrength > 0.001) {
+        // 2×2 diffusion: raw SSR hits are sharper than a microfacet water
+        // film allows, so average four half-res taps (offset in SSR texel
+        // space) into a soft specular before mixing.
+        vec2 base = gl_FragCoord.xy / uResolution;
+        vec2 so = (2.0 / uResolution);
+        vec4 s0 = texture2D(tSsr, base + vec2(-so.x, -so.y));
+        vec4 s1 = texture2D(tSsr, base + vec2(so.x, -so.y));
+        vec4 s2 = texture2D(tSsr, base + vec2(-so.x, so.y));
+        vec4 s3 = texture2D(tSsr, base + vec2(so.x, so.y));
+        vec4 ssr = (s0 + s1 + s2 + s3) * 0.25;
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, ssr.rgb, uSsrStrength * fade * (0.3 + 0.7 * fres) * ssr.a);
       }
       #include <tonemapping_fragment>`);
       };

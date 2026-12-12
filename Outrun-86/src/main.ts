@@ -71,6 +71,7 @@ async function boot(): Promise<void> {
   );
   const kit = new RenderKit(document.getElementById('app')!, scene, camera);
   reflectUniforms.tReflect.value = kit.reflectTexture; // phase 14 wet-road mirror RT
+  reflectUniforms.tSsr.value = kit.ssrTexture; // phase 17 SSR march target
   window.addEventListener('resize', () => kit.resize());
 
   // ── world: spine + chunk ring (TDD §4) ────────────────────────────────────
@@ -146,6 +147,8 @@ async function boot(): Promise<void> {
   let reflectGate = 0;       // flatness verdict for the current spine
   let reflectRange = 0;
   let reflectSpine: TrackSpine | null = null;
+  let ssrStrength = 0.85;     // phase 17 adopted default (audit: parity ms,
+                              // -114 draws vs the mirror pass at same position)
   const computeReflect = (): void => {
     if (reflectSpine === spine) return;
     reflectSpine = spine;
@@ -753,11 +756,18 @@ async function boot(): Promise<void> {
       // boundary on the bay fades instead of popping.
       computeReflect();
       const surfHere = spine.surfaceAt(car.renderPos.x, car.renderPos.z, vehicle.sampleIndex).surface;
-      const reflectTarget = surfHere === 'wet' || surfHere === 'ice' ? reflectGate : 0;
+      const slick = surfHere === 'wet' || surfHere === 'ice';
+      // Phase 17: SSR replaces the mirror pass while active — one reflective
+      // source on the ribbon, not two. Res-ladder shed falls SSR back to the
+      // exact planar mirror.
+      const ssrOn = slick && ssrStrength > 0.001 && !kit.shedActive;
+      const reflectTarget = slick && !ssrOn ? reflectGate : 0;
       reflectStrength += (reflectTarget - reflectStrength) * Math.min(1, frameDt * 3);
+      const du = kit.drawSize;
+      reflectUniforms.uResolution.value.set(du.x, du.y);
+      reflectUniforms.uSsrStrength.value = ssrOn ? ssrStrength : 0;
+      kit.setSsrActive(ssrOn);
       if (reflectStrength > 0.001) {
-        const du = kit.drawSize;
-        reflectUniforms.uResolution.value.set(du.x, du.y);
         reflectUniforms.uReflectStrength.value = reflectStrength;
         kit.renderReflection(scene, camera, car.renderPos.y - 0.6, reflectStrength);
       } else if (reflectUniforms.uReflectStrength.value !== 0) {
@@ -808,9 +818,11 @@ async function boot(): Promise<void> {
     /** Dev hook: swap the title track (lab scenarios use it for flat arenas). */
     loadTrack,
     /** Phase 14 evidence hook: reflection state (effective strength, gate, spine y range). */
-    reflectInfo(): { strength: number; gate: number; range: number } {
-      return { strength: +reflectStrength.toFixed(2), gate: reflectGate, range: +reflectRange.toFixed(2) };
+    reflectInfo(): { strength: number; gate: number; range: number; ssr: number } {
+      return { strength: +reflectStrength.toFixed(2), gate: reflectGate, range: +reflectRange.toFixed(2), ssr: ssrStrength };
     },
+    /** Phase 17: SSR strength knob (audit A/B + adoption default). */
+    setSsrStrength(v: number): void { ssrStrength = v; },
     /** Phase 14 A/B hook: force the reflection gate for frame-time audits. */
     setReflectStrength(v: number): void { reflectGate = v; reflectStrength = v; },
     /** Single-build hosting: is MP offered on this host (relay reachable)? */

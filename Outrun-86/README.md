@@ -1,6 +1,6 @@
 # OUTRUN // 86
 
-![OUTRUN // 86 — City Lights in the rain at speed: mirrored tower-and-lamp reflections and camera-facing rain streaks over rain-slick asphalt carrying source-coloured reflection streaks and street-lamp light pools, grounded building bases, neon window towers](screenshot.jpeg)
+![OUTRUN // 86 — City Lights in the rain at speed: raymarched screen-space reflections mirror the towers, lamps and neon across rain-slick asphalt, with camera-facing rain streaks, street-lamp light pools and grounded building bases](screenshot.jpeg)
 
 **Status: Week 14 of 14 — roadmap complete. Touch controls + PWA install,
 MP auto-reconnect, final soak and the evidenced launch checklist (see
@@ -130,6 +130,14 @@ floor on every 60 Hz monitor. Vsync-aware hysteresis (period ratchet plus
 absolute guards) restores full resolution: quiet boots hold 1.0, a synthetic
 40 ms burst steps down, quiet climbs back. Six-track soak 0 resets / 0 falls,
 threshold still pinned.
+**Screen-space reflections:** phase 17 replaced the planar mirror on wet
+roads with a budgeted raymarch — half res, 16 taps, reusing the AO depth
+prepass for geometry and the AO-composited beauty for hit colours — so the
+ribbon reflects the city at parity GPU ms while shedding 114 draws (242 vs
+356 city all-passes). At the same position the mirror's reflection was near
+invisible at the chase angle while SSR shows what the water film actually
+does at night; a 2×2 diffusion tap softens the mirror to microfacet asphalt.
+The mirror pass stays as the shed fallback when the res ladder parks.
 **Ambient occlusion:** contacts now darken — a custom screen-space AO (packed-
 depth prepass, 12-tap view-space hemisphere kernel, full-res composite) sits
 between the beauty pass and the HDR clamp, with an emissive-preserving mask
