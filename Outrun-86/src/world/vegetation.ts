@@ -79,22 +79,41 @@ const SLOPE_MAX = 0.5;             // reject steeper ground (brief: > 0.5)
 // time per candidate cell (no per-frame work, no camera dependency):
 //   NEAR  |lat| ≤ NEAR_LAT_MAX  → LOD0 full geometry (treeModels detailed)
 //   MID   ≤ MID_LAT_MAX         → LOD1 simple geometry (reduced tiers/blobs)
-//   FAR   beyond MID_LAT_MAX    → silhouette tier (follow-up): ONE shared
-//                                 12-tri jagged-cone mesh (both species in a
-//                                 single draw, tinted apart) at FAR_RATE_MULT
-//                                 × the mid-band per-cell rate — the horizon
-//                                 reads as a solid forest wall out to the
-//                                 terrain edge. Opaque only (no alpha), no
-//                                 leaf cards, no decals, no sway.
+//   FAR   beyond MID_LAT_MAX    → silhouette tier (follow-up #2): ONE shared
+//                                 4-tri jagged spike mesh (both species in a
+//                                 single draw, tinted apart) at the per-track
+//                                 FAR_FLAT density — the horizon reads as a
+//                                 solid forest wall out to the terrain edge.
+//                                 Opaque only (no alpha), no leaf cards, no
+//                                 decals, no sway.
 // Mid trees skip contact decals (subtle at 40 m+, saves ~18 tris each).
 const TREE_DENSITY_MULT = 3.75;
 const NEAR_LAT_MAX = 42;   // m — full-detail band edge
 const MID_LAT_MAX = 68;    // m — simple-band edge; beyond = far silhouette
-// Far-tier per-cell density = FAR_RATE_MULT × the mid-band per-cell rate
-// (spec: ~4–8×). 6× is the centre of that range AND the budget-feasible
-// choice: the worst pure-forest chunk lands ~890k tris (< 900k TDD line);
-// the exact ceiling is ≈ 6.4× there.
-const FAR_RATE_MULT = 6;
+// Far-tier density (follow-up #2 — ×60 intent): per-track FLAT expected
+// trees per far cell, calibrated so each track's realized far total lands at
+// 60×baseline − nearmid. FLAT (not zone-proportional) because the operator's
+// zone-proportional M_t multipliers (mountains ≈46.0, highland ≈45.9, nordic
+// ≈56.1, city ≈56.1, desert ≈36.5 — recomputed from the audited
+// baseline/nearmid/far6) would scale the zone-driven scatter by M_t/6 and
+// pile ~92k far instances into PURE-FOREST chunks (12,028 × M_t/6) = 1.11M
+// tris — blowing the 900k/chunk line AND the ~32.6k/chunk memory figure the
+// same brief blesses. Flat density keeps every chunk at ~32.6k far instances
+// (worst chunk ≈ 876k tris) while hitting the same ×60 track totals; the
+// species SPLIT still follows the zone ratio (tint/shape character stays
+// zone-true). Unknown tracks fall back to the zone-proportional ×46 path
+// (the operator's stated fallback). BAY has NO far band (latMax 67 ≤
+// MID_LAT_MAX) — it keeps its achieved ×3.76 and never reaches this code.
+const FAR_FLAT: Record<string, number> = {
+  // Calibrated against slope-rejection audit runs (initial target/cells →
+  // realized totals; mountains −6.1%, city −9.1%, others ≤1.1% short).
+  mountains: 100.826, // 488,800 far trees / 5,160 far cells, rescaled ×1.0643
+  highland: 89.477,   // 274,156 / 3,096, ×1.0105
+  nordic: 98.724,     // 201,597 / 2,064, ×1.0108
+  city: 58.356,       // 136,899 / 2,580, ×1.0998
+  desert: 0.5054,     // 2,606 / 5,160 (conifer density ≈ 0 out here anyway)
+};
+const FAR_RATE_FALLBACK = 46; // zone-proportional multiplier, unknown tracks
 const FAR_SINK = 0.3;      // m — deeper sink than LOD0: hides rim jitter +
                            // base gaps on the sloped far band
 
@@ -438,8 +457,9 @@ function buildCandidates(
 /** Cumulative expected-count weights per candidate for one species. Tree
  *  species scatter at TREE_DENSITY_MULT× the zone density (TREES-REALISM;
  *  zones.ts VegMix itself is untouched). `farMult` scales the tree densities
- *  again for the FAR silhouette band (FAR_RATE_MULT × mid per-cell rate);
- *  non-tree species ignore it. */
+ *  again for the FAR silhouette band (zone-proportional fallback path,
+ *  ×FAR_RATE_FALLBACK the mid per-cell rate); non-tree species ignore it.
+ *  Known tracks use cumWeightsFlat instead (flat per-cell FAR_FLAT rates). */
 function cumWeights(
   cands: Candidate[], key: SpeciesKey, farMult = 1,
 ): { cum: Float64Array; total: number } {
@@ -449,6 +469,29 @@ function cumWeights(
   let acc = 0;
   for (let j = 0; j < cands.length; j++) {
     acc += cands[j].params.vegMix[key] * cellPer100 * mult;
+    cum[j] = acc;
+  }
+  return { cum, total: acc };
+}
+
+/** Cumulative weights for the FAR band at a FLAT per-cell tree density
+ *  (follow-up #2): every far cell gets the same expected count, so per-chunk
+ *  far instances stay uniform (~32.6k worst chunk) inside the 900k line —
+ *  see the FAR_FLAT block for why not zone-proportional. The species SPLIT
+ *  follows the zone conifer:broadleaf ratio (0/0 cells → conifer gets the
+ *  whole share), so tint/shape character stays zone-true. */
+function cumWeightsFlat(
+  cands: Candidate[], key: 'conifer' | 'broadleaf', flat: number,
+): { cum: Float64Array; total: number } {
+  const cum = new Float64Array(cands.length);
+  let acc = 0;
+  for (let j = 0; j < cands.length; j++) {
+    const vc = cands[j].params.vegMix.conifer;
+    const vb = cands[j].params.vegMix.broadleaf;
+    const share = vc + vb > 0
+      ? (key === 'conifer' ? vc / (vc + vb) : vb / (vc + vb))
+      : (key === 'conifer' ? 1 : 0);
+    acc += flat * share;
     cum[j] = acc;
   }
   return { cum, total: acc };
@@ -567,11 +610,11 @@ function placeOne(
   }
 }
 
-/** One FAR silhouette instance (follow-up): shared 12-tri jagged cone, both
- *  species in one draw. Broadleaf reads lower + wider via shape factors;
- *  conifer runs darker than broadleaf (fog starts at 180 m — the far band
- *  gets none, so tint depth IS the depth cue). Module scratch set: zero
- *  allocs. */
+/** One FAR silhouette instance (follow-up #2): shared 4-tri jagged spike,
+ *  both species in one draw. Broadleaf reads lower + wider via shape
+ *  factors; conifer runs darker than broadleaf (fog starts at 180 m — the
+ *  far band gets none, so tint depth IS the depth cue). Module scratch set:
+ *  zero allocs. */
 function placeFar(
   c: Candidate, isBroad: boolean, rnd: () => number, def: TrackDef,
   inst: THREE.InstancedMesh, k: number,
@@ -674,15 +717,21 @@ export function buildVegetationChunk(
     group.add(inst);
   }
 
-  // FAR-FOLLOW-UP: silhouette tier — ONE instanced draw for BOTH species
-  // (shared 12-tri jagged cone; species read via tint + shape jitter).
-  // Density: FAR_RATE_MULT × mid-band per-cell rate → a solid forest wall
-  // out to terrainHalfWidth. castShadow stays false: the whole band sits
-  // beyond the ±26 m shadow frustum, so casting would be pure shadow-pass
-  // cost with zero visual contribution.
+  // FAR-FOLLOW-UP #2: silhouette tier — ONE instanced draw for BOTH species
+  // (shared 4-tri jagged spike; species read via tint + shape jitter).
+  // Density: per-track FAR_FLAT trees/far-cell (calibrated to the ×60 intent;
+  // zone-proportional ×FAR_RATE_FALLBACK for unknown tracks) → a solid
+  // forest wall out to terrainHalfWidth. castShadow stays false: the whole
+  // band sits beyond the ±26 m shadow frustum, so casting would be pure
+  // shadow-pass cost with zero visual contribution.
   if (farCands.length > 0) {
-    const cumC = cumWeights(farCands, 'conifer', FAR_RATE_MULT);
-    const cumB = cumWeights(farCands, 'broadleaf', FAR_RATE_MULT);
+    const flat = FAR_FLAT[def.id];
+    const cumC = flat !== undefined
+      ? cumWeightsFlat(farCands, 'conifer', flat)
+      : cumWeights(farCands, 'conifer', FAR_RATE_FALLBACK);
+    const cumB = flat !== undefined
+      ? cumWeightsFlat(farCands, 'broadleaf', flat)
+      : cumWeights(farCands, 'broadleaf', FAR_RATE_FALLBACK);
     const total = cumC.total + cumB.total;
     const count = Math.round(total);
     if (count > 0) {
@@ -744,9 +793,13 @@ export function expectedInstanceCounts(
       // NEAR + MID + FAR (far = silhouette tier). The build rounds the
       // COMBINED far total for the single mesh, so the per-species far split
       // here can differ from the built instances by ±1.
+      const flat = FAR_FLAT[def.id];
+      const farTotal = flat !== undefined
+        ? cumWeightsFlat(farCands, sp.key, flat).total
+        : cumWeights(farCands, sp.key, FAR_RATE_FALLBACK).total;
       out[sp.key] = Math.round(cumWeights(nearCands, sp.key).total)
                   + Math.round(cumWeights(midCands, sp.key).total)
-                  + Math.round(cumWeights(farCands, sp.key, FAR_RATE_MULT).total);
+                  + Math.round(farTotal);
     } else {
       out[sp.key] = Math.round(cumWeights(cands, sp.key).total);
     }

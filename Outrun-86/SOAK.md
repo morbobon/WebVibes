@@ -925,6 +925,52 @@ significantly more realistic rival/civvy/police cars. Four parallel batches
   sunset title sun blob. FPS on this software-GL box 26–37 (target-hardware
   measurement pending, BACKLOG #5).
 
+## Phase 19b — the literal 60× trees, after review (2026-12-12)
+
+Operator review of the phase-19 "60× infeasible" claim was correct: it only
+tested 12-tri (1.14M/chunk) and 6-tri (942k/chunk) far tiers against the
+900k/chunk line, and the line itself is a house proxy, not a measured
+target-hardware limit. The follow-up ships the literal ask:
+
+- **4-tri far silhouette (treeModels.ts):** apex + 3 rim verts — 3 side
+  tris + 1 down-facing cap. Character kept via radial rim displacement
+  (±16%+9%), zig-zag hem across the three rim verts, apex lean, dark/cool
+  baked tint (≤0.114 linear, bloom-safe); flat facet normals; no shadow
+  cast (the band sits beyond the ±26 m shadow frustum). The first spike
+  shipped inside-out — an empirical radial-dot audit caught all side
+  normals facing IN (an invisible horizon under backface culling);
+  windings flipped and re-verified (sides out, cap down), determinism
+  re-checked against the shipped geometry.
+- **Flat per-track densities (vegetation.ts `FAR_FLAT`):** zone-proportional
+  ×46 clustering would stack ~92.2k far instances into one pure-forest
+  mountains chunk (≈1.11M tris, +24% over the line), so the far scatter
+  is flat-calibrated per track to the ×60 totals — the species split still
+  follows the zone conifer:broadleaf ratio, so tint/shape stay zone-true.
+  Zone-proportional ×46 kept as `FAR_RATE_FALLBACK` for unknown tracks.
+  Slope-rejection calibration (+6.4% rate) lands the totals exactly.
+- **Achieved:** mountains 510,063 (×60.00) · highland 286,081 (×60.00) ·
+  nordic 211,198 (×60.00) · city 143,406 (×60.00) · desert 2,698
+  (×59.96 — integer per-chunk rounding) · bay 2,613 (×3.76 — no far band:
+  latMax 67 ≤ MID_LAT_MAX, the band literally does not exist there).
+  Overall 19,919 → 1,156,059 (×58.04; the only drag is bay's geometry).
+- **Budget:** worst chunk 884,634 tris (15,366 headroom under the 900k
+  line); far stays ONE instanced draw/chunk (max 9 draws); live-ring far
+  memory ~13.2 MB — verified in scene: 5 far draws, 142,769 instances,
+  forest chunks at exactly 34,684 each. Steady-state build 26–37 ms/chunk
+  dev-measured (far scatter ≈0.9 µs/placement; chunk-0 pays a one-time
+  142 ms lazy init). A two-frame stream-in split is flagged as the lever
+  if target hardware disagrees — it needs integrator-side wiring
+  (main.ts), so it is not done here.
+- **Binding constraint, recorded honestly:** the 900k-tri/chunk line and
+  8 ms band are house proxies; target-hardware FPS (BACKLOG #5) is the
+  unmeasured constraint. ×60 ships as the right default until that
+  measures worse; the one-constant lever is `FAR_FLAT` (−10% rate ≈ −10%
+  far instances ≈ −3 ms/chunk).
+- **Verification:** tsc strict clean; determinism ×3 byte-identical
+  (audit harness, scene data); live scene ×60 count audit; city draw
+  audit 864 ≤ 2,000; six-track soak 0/0 with 0 console errors; the
+  mountains after-shot shows the forest wall to the ridgeline.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

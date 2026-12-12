@@ -383,27 +383,55 @@ export function getBroadleafSimpleGeometry(): THREE.BufferGeometry {
   return broadleafSimpleGeo;
 }
 
-// ── FAR silhouette tier: one jagged 12-tri cone shared by both species ───────
-// (follow-up: ONE extra instanced draw per chunk covers the whole far band —
-// species read via instance tint + shape jitter, not geometry). Opaque, no
-// leaf cards, no decals; wind sway deliberately skipped (sub-pixel at
-// 70–100 m; the spec marks it optional). Same jagged-rim recipe as the LOD0
-// skirts with stronger amplitudes, so the horizon wall reads irregular.
+// ── FAR silhouette tier: ONE shared 4-tri jagged spike for both species ──────
+// (follow-up #2: the 12-tri cone could not carry ×60 inside the 900k/chunk
+// line — at 4 tris the far band fits with ~24k headroom on the worst chunk.
+// ONE extra instanced draw per chunk covers the whole far band: species read
+// via instance tint + shape jitter, not geometry. Opaque, no leaf cards, no
+// decals, no wind sway (sub-pixel at 70–100 m; the spec marks it optional).
+// Same jagged-rim character as the LOD0 skirts, stronger amplitudes, on a
+// 3-sided frame: radial rim ±16%+, zig-zag hem (3 rim verts), apex lean,
+// darker/cooler baked tint (fog starts at 180 m — the far band gets none).
+
+const FAR_H = 9.0;   // m — silhouette height (continuity with the 12-tri cone)
+const FAR_R = 1.55;  // m — base radius
+const _farNoise = valueNoise2D(0x5c27, 32); // rim jitter (tileable, seeded)
 
 let farSilGeo: THREE.BufferGeometry | null = null;
 export function getFarSilhouetteGeometry(): THREE.BufferGeometry {
   if (farSilGeo) return farSilGeo;
-  // 6 side tris + 6 cap tris = 12. The cap faces down (hides the open base on
-  // slopes); cap-rim and side-rim vertices share positions → identical
-  // displacement (pure function of position) → watertight.
-  const cone = new THREE.ConeGeometry(1.55, 9.0, 6, 1, false);
-  cone.translate(0, 4.5, 0); // base at y = 0
-  displaceSkirt(cone, 9.0, 31.7, -8.3, 0.16, 0.09, 0.30, 0.22, 0.15);
-  // All-foliage bake (split below the lowest rim jitter). Darker + cooler
-  // than LOD0: fog starts at 180 m, so the far band gets NO fog — this baked
-  // darkening + the instance tint are the only depth cues.
-  bakeBarkCanopy(cone, -0.3, 9.3, 0x14231a, 0x14231a, 0x18291b, 0x3d6136, 0.16);
-  farSilGeo = cone;
+  // Apex + 3 rim verts; rim jitter is a pure function of (angle, seed) so the
+  // duplicated non-indexed verts stay matched → watertight sides + cap.
+  const seed = 11.47;
+  const A = new THREE.Vector3(
+    (fbm(_farNoise, seed + 3.3, 7.7, 2) - 0.5) * 0.30,  // apex lean
+    FAR_H,
+    (fbm(_farNoise, seed - 5.1, 2.9, 2) - 0.5) * 0.30,
+  );
+  const rim: THREE.Vector3[] = [];
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI * 2 + 0.4;
+    const nr = fbm(_farNoise, a * 1.9 + seed, k * 4.7 + seed, 2);
+    const kRad = 1 + 0.16 * (nr - 0.5) * 2 + 0.09 * (_farNoise(a * 5.3 + seed, k * 3.1 - seed) - 0.5) * 2;
+    const yJit = (fbm(_farNoise, a * 2.7 - seed, k * 6.1 + seed, 2) - 0.5) * 0.44; // zig-zag hem
+    rim.push(new THREE.Vector3(Math.cos(a) * FAR_R * kRad, yJit, Math.sin(a) * FAR_R * kRad));
+  }
+  // 3 side tris (CCW outward) + 1 down-facing cap tri = 4 tris, 12 verts.
+  // (Winding verified empirically: reversed from the naive angle-order —
+  // with Y-up XZ, angle-increasing rim order winds sides INWARD.)
+  const pos = new Float32Array(36);
+  const put = (i: number, v: THREE.Vector3) => { pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z; };
+  put(0, A); put(1, rim[1]); put(2, rim[0]);
+  put(3, A); put(4, rim[2]); put(5, rim[1]);
+  put(6, A); put(7, rim[0]); put(8, rim[2]);
+  put(9, rim[0]); put(10, rim[1]); put(11, rim[2]); // cap: reversed → faces down
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.computeVertexNormals(); // non-indexed → flat facets (jagged character)
+  // All-foliage bake (split below the lowest rim jitter); darker + cooler
+  // than LOD0 — baked darkening + instance tint are the only depth cues.
+  bakeBarkCanopy(geo, -0.5, FAR_H + 0.3, 0x14231a, 0x14231a, 0x18291b, 0x3d6136, 0.16);
+  farSilGeo = geo;
   farSilGeo.userData.shared = true;
   return farSilGeo;
 }

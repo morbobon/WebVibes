@@ -169,10 +169,11 @@ audit 688 ≤ 2,000 cap, six-track soak 0/0, strict tsc clean.
 jagged skirt tiers with leaf-cluster tufts (conifer) and displaced canopy
 lobes with leaf cards (broadleaf), ×1.2–1.45 scale with super-proportional
 trunks (forest conifers mean ≈12.8 m), ±36% per-instance variation, and
-shadows on the near/mid tiers. Density climbs **×10 in the forest belts
-(188k trees)**: a 12-triangle opaque silhouette band at six times the
-mid-band rate turns the horizon into a solid forest wall — the literal 60×
-ask is documented as infeasible inside the 900k-tri/chunk line. Cities grow
+shadows on the near/mid tiers. Density climbs to the **literal 60× ask
+(1.16M trees)**: review proved the first 12-triangle far tier over-budget,
+so the horizon band became a ≤4-triangle opaque silhouette at flat
+per-track densities — a solid forest wall to the ridgeline, ×60.00 on
+every track with a far band, worst chunk 884k tris inside the 900k line. Cities grow
 **10×** (16→160 lots/chunk, four facade canvas variants with slab lines,
 mullions and grime, setbacks, podiums and water towers); landscapes gain
 four zone kinds, six landform features and four procedural ground-texture
