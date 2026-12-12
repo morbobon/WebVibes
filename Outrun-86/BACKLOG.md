@@ -88,3 +88,12 @@ priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
     junction (nordic 145°, highland 150°, desert 141°); the points near both
     ends need redesign per track so the wrap flows. Confirm intent before
     the sweep.
+14. **Motion blur + TAA revisit (TDD rev 2.2 pillars)** — former permanent
+    "Explicitly NOT doing" cuts; the AAA-PC re-position makes both candidates
+    for the racing look. Revisit triggers: vertical slice passes the operator
+    screenshot gate AND a measured cost spike on target-laptop hardware (#5)
+    shows headroom. Motion blur needs a velocity pass or per-object velocity
+    encoding (post chain is ~10 calls; GPU p50 2.25 ms on this dev box is
+    software-GL quantised — re-measure first); TAA needs jittered projection +
+    a history buffer across frames and interacts with the dynamic-resolution
+    controller. Neither is adopted without a spike.

@@ -22,7 +22,8 @@ refactor — rival and traffic fleets now draw as three `InstancedMeshes` each
 (bodies carry per-instance colour, wheels bake yaw × spin into matrices),
 taking City Lights from 158 to 92 draw calls; post-refactor per-track audit:
 Mountains 54-60, City 92, Bay 75, Highland 79, Nordic 82 (totals include the
-~10-call post chain; scene alone sits inside the §3.9 ≤90 budget), 15-30 k
+~10-call post chain; scene alone sits inside the §3.9 budget — mid-range PC
+band, ≤2,000 calls), 15-30 k
 triangles per frame. **Timing evidence** (in-page, this dev box):
 `EXT_disjoint_timer_query_webgl2` around the composer render reads
 **p50/p95 2.25 ms GPU** on every sampled track (software-GL quantised; the

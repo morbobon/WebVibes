@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Project folder** | `Outrun-86/` (logical name `outrun-86/`) |
-| **Version** | **2.1 — lean rewrite.** Supersedes `Outrun-86_OLD/TDD.md` (v1.1), whose CSM / clustered Forward+ / meshlet / SSR / WebRTC+TURN / SharedArrayBuffer design was rejected as AAA overkill for a solo/small team. Rev 2.1: post-review fixes — composer pass order (§3.1), particle frustum culling (§3.4), Rapier wheel axle convention (§5.1). |
+| **Version** | **2.2 — lean rewrite, AAA-PC re-position.** Supersedes `Outrun-86_OLD/TDD.md` (v1.1), whose CSM / clustered Forward+ / meshlet / SSR / WebRTC+TURN / SharedArrayBuffer design was rejected as AAA overkill for a solo/small team. Rev 2.1: post-review fixes — composer pass order (§3.1), particle frustum culling (§3.4), Rapier wheel axle convention (§5.1). Rev 2.2 (2026-12-12): operator re-position — design pillars rewritten (slice gate, real assets, mid-range PC budgets), "Explicitly NOT doing" split into still-cut / scope-cut / revisit-queue. |
 | **Audience** | Engineering (1–3 people), Art, Audio |
 | **Engine pin** | Three.js **r187** (`three@0.187.0`), WebGL2 only |
 | **Physics** | `@dimforge/rapier3d-compat` (WASM inlined — no COOP/COEP, no wasm fetch) |
@@ -15,19 +15,41 @@
 Need for Speed attitude — rendered with Three.js, driven by a Rapier raycast vehicle, raced
 over WebSockets. 1986 arcade soul, 2026 browser budgets.
 
-**Design pillars:**
+**Design pillars (rev 2.2, 2026-12-12 — operator re-position: this is an AAA-looking PC
+game in a browser, not a mobile-era toy):**
 
 1. **Speed is the product.** Every effect must sell velocity, weight, or neon — or it's cut.
-2. **Built-ins first.** Three.js/Rapier defaults; custom code only where it's *fun* (car feel, police AI), never where it's plumbing.
-3. **Fake it cheap.** Emissive + bloom + fog + impostors instead of real lights, SSR, volumetrics, cascades.
-4. **Ship in 12 weeks.** Scope is a ceiling. Solo-sized. If a feature needs research, it's a cut.
+2. **The slice is the gate.** One circuit, one mode, presentation-complete; operator
+   screenshots sign it off before any breadth is added. Procedural placeholders exist to
+   prototype mechanics — they never ship in the slice.
+3. **Real assets where the camera lingers.** Hero car and lingering props come through the
+   licensed-asset pipeline (CC0/CC-BY; provenance in `public/manifest.json` and the in-game
+   credits screen). World geometry (track, terrain, skyline) stays procedural: zero payload,
+   and it reads fine under the grade pass.
+4. **Budgets are floors, not identities.** Mid-range PC targets (GPU ≤ 8 ms, ≤ 2,000 draw
+   calls, first load < 25 MB). Spend budget on look first; cut only what measurement says
+   is expensive. The retired ≤ 90 draw-call cap was PS1-era thinking (§3.9 note).
+5. **Fake the invisible, real the visible.** Emissive + bloom + fog instead of SSR /
+   cascades / volumetrics stays the plan — but "cheap" must never mean "placeholder".
+6. **Ship when it hits the mark: looks real, plays fun.** The gate is quality, not a
+   calendar. (a) *Looks real*: operator screenshots of the presentation-complete slice
+   pass the eye. (b) *Plays fun*: the lap wants running again. The 14-week roadmap is a
+   planning estimate, not a deadline; scope is a ceiling; research-needed features become
+   BACKLOG items with revisit triggers, not silent cuts.
 
-**Explicitly NOT doing (the v1.1 cuts, for the record):** custom render graph / G-buffer /
-deferred MRT · CSM cascades · clustered/Forward+ lighting · SSR · GTAO · TAA · motion blur ·
-volumetric clouds or fog raymarch · meshlets / hardware occlusion queries · WebRTC / STUN /
-TURN · SharedArrayBuffer (GitHub Pages can't set COOP/COEP headers anyway) · server-side
-physics · rollback netcode · damage models · L-system / WFC generators · erosion sims ·
-AudioWorklets (main-thread Web Audio is plenty at this voice count).
+**Explicitly NOT doing (rev 2.2 revisit — three buckets instead of one flat list):**
+
+*Architectural / hosting (still cut):* WebRTC / STUN / TURN · SharedArrayBuffer (GitHub
+Pages can't set COOP/COEP headers anyway) · server-side physics · rollback netcode.
+
+*Solo-team scope (still cut):* custom render graph / G-buffer / deferred MRT · CSM cascades ·
+clustered / Forward+ lighting · SSR · GTAO · meshlets / hardware occlusion queries ·
+volumetric clouds or fog raymarch · L-system / WFC generators · erosion sims · damage
+models · AudioWorklets (main-thread Web Audio is plenty at this voice count).
+
+*Revisit queue (was permanent-cut, now BACKLOG-gated):* motion blur · TAA — both are
+table stakes for an AAA racing look on mid-range PC. Each needs a measured cost spike on
+target-laptop hardware before adoption (BACKLOG #14); until then, cut.
 
 ---
 
@@ -295,12 +317,18 @@ Toggle: click the in-car radio widget or press `9`. Instant, persisted in the sa
 
 | Stage | ms |
 |---|---|
-| Scene render (≤ 90 draw calls, < 900k tris, 4 lights + hemi) | 4.3 |
+| Scene render (≤ 2,000 draw calls, < 900k tris, 4 lights + hemi) | 4.3 |
 | Shadow map (2048², 1 dir light) | 0.7 |
 | `UnrealBloomPass` (half-res mips) | 1.1 |
 | `CRT` pass (Synth mode only) | 0.5 |
 | `OutputPass` | 0.1 |
 | **Total** | **≤ 6.7 (7.2 with CRT) — headroom under 8** |
+
+Draw-call cap re-positioned 2026-12-12 (operator): the target is a mid-range-PC
+game — industry band 2,000–5,000 calls/frame — so the cap sits at the low end
+of that band (2,000). The former ≤90 cap was a self-imposed mobile/console-era
+figure ("PS1 targeting"); per-phase draw-call audits continue regardless, since
+the count is still the cheapest regression signal we have.
 
 CPU: sim ≤ 3 ms, render submit ≤ 3 ms. **Dynamic resolution:** start pixelRatio 1.0; if frame
 EMA > 15 ms for 2 s, step down (1.0 → 0.85 → 0.75); step back up below 12 ms.

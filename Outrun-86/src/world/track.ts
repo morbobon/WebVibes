@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { SurfaceId, TrackDef } from './trackDef';
+import { makeTileableNormalMap } from '../render/normals';
 
 export interface SpineSample {
   x: number; z: number;      // spline point
@@ -11,8 +12,19 @@ export interface SpineSample {
   s: number;                 // arc length from start
 }
 
+export interface ColliderBox {
+  /** Half extents (x, y, z) in local space. */
+  he: [number, number, number];
+  /** World translation. */
+  t: [number, number, number];
+  /** Yaw (rad) about +Y; local +Z aligned to the segment. */
+  yaw: number;
+}
+
 export interface ColliderSpec {
-  geo: THREE.BufferGeometry;
+  geo?: THREE.BufferGeometry;
+  /** Static cuboid chain (barrier walls); mutually exclusive with geo. */
+  boxes?: ColliderBox[];
   surface: SurfaceId;
 }
 
@@ -153,9 +165,13 @@ function makeRoadTexture(surf: SurfaceId): THREE.CanvasTexture {
   // and wheel-path wear — the old 128×256 read as chunky billboards at speed.
   // The tile still spans ~24 m of road (vScale in buildRoadChunk); the dash
   // cycle is now 12 m (3.2 m dash / 8.8 m gap), real highway proportion.
+  // Operator screenshot (2026-12-12): at 256×512 the strip carried ~21 px/m and
+  // the night-rain city road read as a blurry mess. 512×1024 doubles texel
+  // density; drawing happens in the old coordinate space via g.scale.
   const c = document.createElement('canvas');
-  c.width = 256; c.height = 512;
+  c.width = 512; c.height = 1024;
   const g = c.getContext('2d')!;
+  g.scale(2, 2);
   g.fillStyle = ROAD_BASE[surf];
   g.fillRect(0, 0, 256, 512);
   const light = surf === 'snow' || surf === 'ice';
@@ -197,7 +213,7 @@ function makeRoadTexture(surf: SurfaceId): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8; // grazing-angle night shots were mip-blurring at 4
   return tex;
 }
 
@@ -211,14 +227,44 @@ const SURFACE_ROUGH: Record<SurfaceId, number> = {
 };
 const surfaceTexs = new Map<SurfaceId, THREE.CanvasTexture>();
 const surfaceMats = new Map<SurfaceId, THREE.MeshStandardMaterial>();
+const SURFACE_SEED: Record<SurfaceId, number> = {
+  asphalt: 11, wet: 12, gravel: 13, dirt: 14, snow: 15, ice: 16,
+};
 function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
   let m = surfaceMats.get(surf);
   if (!m) {
     let t = surfaceTexs.get(surf);
     if (!t) { t = makeRoadTexture(surf); surfaceTexs.set(surf, t); }
-    m = new THREE.MeshStandardMaterial({ map: t, roughness: SURFACE_ROUGH[surf] });
+    // Phase 8: tiled normal map gives the strip aggregate relief under the
+    // key light (flat matte plastic was part of the "junior dev" read).
+    m = new THREE.MeshStandardMaterial({
+      map: t, roughness: SURFACE_ROUGH[surf],
+      normalMap: makeTileableNormalMap(SURFACE_SEED[surf], 256, 1.1),
+      normalScale: new THREE.Vector2(0.55, 0.55),
+    });
     m.userData.shared = true;
     surfaceMats.set(surf, m);
+  }
+  return m;
+}
+
+// Edge barrier per mood (operator, 2026-12-12: "there should be no way to
+// reach an edge in a AAA game"). Shared materials, DoubleSide because the
+// rail band is a bare quad strip and the camera sees it from both sides.
+const BARRIER_COLORS: Record<string, number> = {
+  mountains: 0x9aa0a8, highland: 0xa89f92, desert: 0xc2a678,
+  nordic: 0xe8eef4, city: 0x767c86, bay: 0x8fa8b0,
+};
+const barrierMats = new Map<string, THREE.MeshStandardMaterial>();
+function barrierMat(trackId: string): THREE.MeshStandardMaterial {
+  let m = barrierMats.get(trackId);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({
+      color: BARRIER_COLORS[trackId] ?? 0x9aa0a8,
+      roughness: 0.55, metalness: 0.35, side: THREE.DoubleSide,
+    });
+    m.userData.shared = true;
+    barrierMats.set(trackId, m);
   }
   return m;
 }
@@ -301,6 +347,54 @@ export function buildRoadChunk(
     runStart = runEnd;
   }
 
+  // Edge barrier: visible rail band on both road edges + a taller invisible
+  // collider wall behind it, so the car can neither drive off nor jump the
+  // boundary (operator, 2026-12-12). Rails follow the banking like the ribbon.
+  const railPos: number[] = [];
+  const railIdx: number[] = [];
+  const half = def.roadWidth / 2 + 0.25;
+  for (const side of [1, -1]) {
+    const railBase = railPos.length / 3;
+    for (let i = i0; i <= i1; i++) {
+      const s = spine.samples[i];
+      const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
+      const x = s.x + s.sx * cb * half * side;
+      const z = s.z + s.sz * cb * half * side;
+      const lift = sb * half * side;
+      railPos.push(x, 0.35 + lift, z, x, 0.75 + lift, z);
+    }
+    for (let i = i0; i < i1; i++) {
+      const r0 = railBase + (i - i0) * 2;
+      railIdx.push(r0, r0 + 1, r0 + 2, r0 + 1, r0 + 3, r0 + 2);
+    }
+  }
+  const railGeo = new THREE.BufferGeometry();
+  railGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPos, 3));
+  railGeo.setIndex(railIdx);
+  railGeo.computeVertexNormals();
+  group.add(new THREE.Mesh(railGeo, barrierMat(def.id)));
+  // Invisible wall: a chain of static cuboids, one per sample segment, NOT a
+  // trimesh. Probe (2026-12-12): the trimesh wall raycast-visible but the
+  // chassis cuboid slid straight through at 18 m/s — the car only rests on
+  // the road because the wheel raycasts hold it; convex-vs-trimesh narrow
+  // phase never caught the vertical quads. Cuboid-vs-cuboid is solid.
+  const boxes: ColliderBox[] = [];
+  for (const side of [1, -1]) {
+    for (let i = i0; i < i1; i++) {
+      const a = spine.samples[i];
+      const b = spine.samples[i + 1];
+      const ax = a.x + a.sx * half * side, az = a.z + a.sz * half * side;
+      const bx = b.x + b.sx * half * side, bz = b.z + b.sz * half * side;
+      const dx = bx - ax, dz = bz - az;
+      boxes.push({
+        he: [0.15, 1.05, Math.hypot(dx, dz) / 2 + 0.05],
+        t: [(ax + bx) / 2, 0.55 + Math.sin(a.bank) * half * side, (az + bz) / 2],
+        yaw: Math.atan2(dx, dz),
+      });
+    }
+  }
+  colliders.push({ boxes, surface: 'asphalt' });
+
   // start / finish strips
   const stripMat = new THREE.MeshStandardMaterial({ color: 0xd8dce4, roughness: 0.8 });
   const addStrip = (from: number, to: number): void => {
@@ -352,7 +446,13 @@ export class ChunkRing<A = unknown> {
   get queuedCount(): number { return this.queue.length; }
 
   update(): void {
-    const back = 1, ahead = 5;
+    // Window sized to fog, not to a draw budget: fog far is 900 m and a chunk
+    // is 256 m, so chunks past ~768 m ahead are invisible anyway — ahead 3 plus
+    // the car's own chunk covers everything the fog reveals. The earlier ≤90
+    // draw-call cap that motivated this trim was retired 2026-12-12 (TDD §3.9,
+    // mid-range PC band); the window stays because the extra margin was
+    // visually dead, not because of budget.
+    const back = 1, ahead = 3;
     const lo = Math.max(0, this.carChunk - back);
     const hi = Math.min(this.spine.chunkCount - 1, this.carChunk + ahead);
 

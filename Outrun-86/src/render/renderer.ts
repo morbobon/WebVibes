@@ -4,6 +4,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createCRTPass } from './post/crtPass';
+import { createGradePass } from './post/gradePass';
+import { createHdrClampPass } from './post/hdrClampPass';
 
 // TDD §3.1 — the whole post chain:
 //   RenderPass → UnrealBloom (threshold 1.0 on the HalfFloat HDR buffer, so only
@@ -47,8 +49,19 @@ export class RenderKit {
     const rt = new THREE.WebGLRenderTarget(w, h, { samples: 4, type: THREE.HalfFloatType }); // MSAA + HDR
     this.composer = new EffectComposer(this.renderer, rt);
     this.composer.addPass(new RenderPass(scene, camera));
-    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.55, 0.4, 1.0)); // strength, radius, HDR threshold
+    // Clamp linear HDR before bloom so nothing can whiteout the frame through
+    // the threshold-1.0 bloom (operator, 2026-12-12). 2.0 still let a sunlit
+    // white car (albedo × sun × sky-env legitimately > 1) halo whole; 1.35 caps
+    // every bloom source's excess at 0.35 — neon (emissive 4) still glows, the
+    // white R8 stays white instead of becoming a light source.
+    this.composer.addPass(createHdrClampPass(1.35));
+    // Strength 0.35, not 0.55: with the clamp at 1.35 a sunlit white car still
+    // carries ~0.3 excess over threshold across its whole silhouette; 0.55
+    // spread that into a halo. Neon (emissive 4) keeps a visible bloom.
+    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.35, 0.4, 1.0)); // strength, radius, HDR threshold
     this.composer.addPass(new OutputPass());
+    // Phase 8: grade + vignette in the sRGB domain, then CRT (Synth mode).
+    this.composer.addPass(createGradePass());
     this.crt.enabled = false; // appended last; Synth mode (§3.8) enables it
     this.composer.addPass(this.crt);
 

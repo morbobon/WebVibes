@@ -79,6 +79,7 @@ export class RapierVehicle {
 
   private hint = 0;
   private flipTimer = 0;
+  private readonly lvScratch = { x: 0, y: 0, z: 0 }; // guardrail linvel scratch (zero-alloc)
   private hbRamp = 0;   // handbrake pull-in ramp 0..1 (phase 3 drift)
   private readonly prevPos = new THREE.Vector3();
   private readonly prevQuat = new THREE.Quaternion();
@@ -249,9 +250,35 @@ export class RapierVehicle {
     const surf = this.track.surfaceAt(t.x, t.z, this.hint);
     this.hint = surf.index;
 
-    if (this.flipTimer > 2 || surf.lateral > this.track.roadWidth / 2 + 15) {
+    // Third leg of the edge safety net (operator: no way to reach an edge):
+    // the rails + walls stop normal driving, this catches solver NaN (a NaN
+    // chassis makes the chase camera NaN and the whole frame renders black)
+    // and tunneling below the road plane — the spine is flat at y≈0, so −6 is
+    // unambiguously "fell out of the world".
+    const fell = !Number.isFinite(t.x + t.y + t.z) || t.y < -6;
+    if (this.flipTimer > 2 || surf.lateral > this.track.roadWidth / 2 + 15 || fell) {
       this.reset(); // respawn at a standstill — carrying speed into a respawn
                    // reads as a bug and re-launches the car into the next corner
+    }
+
+    // Kinematic guardrail (operator: no way to reach an edge in a AAA game).
+    // Probe: Rapier's narrow phase never generated lateral contact between
+    // the chassis and the static wall chain — the car slid through a 24 m
+    // cuboid slab at 18 m/s (it rests on the road via wheel raycasts only).
+    // So the bound is enforced in code, arcade-racer style: past the rail,
+    // cancel outward lateral speed (slight bounce) and scrape friction on the
+    // tangent. The visible rail + cuboid chain stay as visual/secondary.
+    const smp = this.track.samples[surf.index];
+    const lat = (t.x - smp.x) * smp.sx + (t.z - smp.z) * smp.sz;
+    if (Math.abs(lat) - (this.track.roadWidth / 2 - 1) > 0) {
+      const lv = body.linvel();
+      const sideV = lv.x * smp.sx + lv.z * smp.sz;
+      const tanV = lv.x * smp.tx + lv.z * smp.tz;
+      const sideNew = Math.sign(lat) * sideV > 0 ? -0.12 * sideV : sideV;
+      this.lvScratch.x = smp.tx * tanV * 0.88 + smp.sx * sideNew;
+      this.lvScratch.y = lv.y;
+      this.lvScratch.z = smp.tz * tanV * 0.88 + smp.sz * sideNew;
+      body.setLinvel(this.lvScratch, true);
     }
 
     const av = body.angvel();

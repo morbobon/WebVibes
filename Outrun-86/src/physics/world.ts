@@ -33,11 +33,23 @@ export class PhysicsWorld {
   addColliderSpecs(specs: ColliderSpec[]): RAPIER.Collider[] {
     const out: RAPIER.Collider[] = [];
     for (const spec of specs) {
-      const positions = spec.geo.getAttribute('position').array as Float32Array;
-      const indices = new Uint32Array(spec.geo.getIndex()!.array as ArrayLike<number>);
-      const collider = this.world.createCollider(RAPIER.ColliderDesc.trimesh(positions, indices));
-      this.surfaceByCollider.set(collider.handle, spec.surface);
-      out.push(collider);
+      if (spec.geo) {
+        const positions = spec.geo.getAttribute('position').array as Float32Array;
+        const indices = new Uint32Array(spec.geo.getIndex()!.array as ArrayLike<number>);
+        const collider = this.world.createCollider(RAPIER.ColliderDesc.trimesh(positions, indices));
+        this.surfaceByCollider.set(collider.handle, spec.surface);
+        out.push(collider);
+      }
+      for (const b of spec.boxes ?? []) {
+        const q = { x: 0, y: Math.sin(b.yaw / 2), z: 0, w: Math.cos(b.yaw / 2) };
+        const collider = this.world.createCollider(
+          RAPIER.ColliderDesc.cuboid(b.he[0], b.he[1], b.he[2])
+            .setTranslation(b.t[0], b.t[1], b.t[2])
+            .setRotation(q),
+        );
+        this.surfaceByCollider.set(collider.handle, spec.surface);
+        out.push(collider);
+      }
     }
     return out;
   }

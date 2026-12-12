@@ -530,6 +530,33 @@ loop".
   championship switch), but per-track seam surgery is required first —
   filed as BACKLOG #13 pending the operator's call.
 
+## Phase 8 — real assets + edge safety + look discipline (2026-12-12)
+
+- Phase 8 part 1: shadowless fill light (`sky.ts`), tiled normal maps on road +
+  terrain (`render/normals.ts`), grade + vignette pass after OutputPass
+  (`render/post/gradePass.ts`). Neon instanced per material; 4 colours + 6 signs
+  restored after the budget re-position.
+- Hero car: BlendSwap Audi R8 LMS (CC0, koumis) Draco GLB → merged body per
+  material, 4 wheels clustered/baked/bound to pivots (spin + steer + flip),
+  shell hung off the wheel contact plane (fixes the floating car), procedural
+  fallback on load error. Material discipline at load: roughness ≥ 0.6,
+  metalness ≤ 0.1, envMapIntensity ≤ 0.3, clearcoat 0, emissive capped under
+  the bloom threshold — kills the mirror-chrome blob and the title glare.
+- Budget re-position: draw-call cap ≤ 2,000 (mid-range PC band, not PS1);
+  TDD rev 2.2 six pillars; NOT-doing split in three buckets; BACKLOG #14
+  (motion blur + TAA) gated on the slice passing the operator gate.
+- Edge safety (operator: "no way to reach an edge in a AAA game"): visible rail
+  band + invisible cuboid wall chain on the road edges, outer terrain wall, and
+  a code-enforced kinematic guardrail. Probe: 18 m/s press stalls at lateral
+  4.56 on-road, 0 resets; Rapier convex-vs-trimesh narrow phase generated no
+  lateral contact even against a 24 m test slab, hence the code bound. NaN /
+  fall-out-of-world reset guard added (a NaN chassis turned the frame black).
+- Look discipline: road canvas 512×1024 (4× texel density, aniso 8) fixes the
+  blurry-mess complaint; linear-HDR clamp 1.35 before bloom, bloom strength
+  0.35 — threshold 1.0 house rule untouched; white paint no longer blooms.
+- Audit: draw calls 70 mountains / 94 city vs ≤ 2,000 cap; console clean;
+  `tsc --noEmit` strict clean; title + drive screenshots operator-reviewed.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

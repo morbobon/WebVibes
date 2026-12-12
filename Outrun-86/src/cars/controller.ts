@@ -2,6 +2,17 @@ import * as THREE from 'three';
 import type { Input } from '../core/input';
 import type { RapierVehicle } from '../physics/vehicle';
 import { KNOBS } from '../physics/vehicle';
+import { loadHeroCar } from './heroModel';
+
+// Phase 8: vertex-coloured wheel material — the baked wheel geometries carry
+// their per-prim colours (tyre/rim/disc) in vertex colours, so four spinning
+// wheels share one material and cost four draw calls.
+const heroWheelMat = new THREE.MeshStandardMaterial({
+  // rough, near-dielectric: the source rim's mirror metal threw sun-glint
+  // starbursts through bloom at every wheel; vertex colours carry the look.
+  vertexColors: true, roughness: 0.9, metalness: 0.1,
+});
+heroWheelMat.userData.shared = true;
 
 // Car facade: input → controls → Rapier vehicle, plus the visual shell.
 // Week 1's kinematic arcade placeholder is gone; the physics now lives behind
@@ -30,6 +41,10 @@ export class Car {
   private roll = 0;
   private pitch = 0;
   private prevSpeed = 0;
+  private heroHide: THREE.Object3D[] = []; // procedural shell, hidden on hero load
+  private heroFlip = 1;                    // steer/spin sign when the asset was rotated
+  private bob = 0;                         // idle breathing offset (title screen)
+  private heroRadius = KNOBS.radius;       // tyre radius, for the shell hang
   private readonly lastRenderPos = new THREE.Vector3();
 
   constructor(scene: THREE.Scene, private readonly vehicle: RapierVehicle) {
@@ -100,11 +115,25 @@ export class Car {
       const pivot = this.pivots[i];
       pivot.position.set(conn.x, conn.y - susp, conn.z);
       // Both conventions agree: positive = counter-clockwise from above (left).
-      if (i < 2) pivot.rotation.y = vc.wheelSteering(i) ?? 0;
+      if (i < 2) pivot.rotation.y = (vc.wheelSteering(i) ?? 0) * this.heroFlip;
       // Forward motion grows Rapier's wheelRotation, but the mesh must spin the
       // other way around +X for the tread to move toward the nose (local −Z).
-      this.wheels[i].rotation.x = -(vc.wheelRotation(i) ?? -this.wheels[i].rotation.x);
+      this.wheels[i].rotation.x = -(vc.wheelRotation(i) ?? -this.wheels[i].rotation.x) * this.heroFlip;
     }
+    this.applyShellHang();
+  }
+
+  /**
+   * Shell contents are ground-referenced (y=0 = tyre contact plane) but the
+   * group origin is the physics chassis, ride-height above ground — leaving the
+   * body hanging ~0.7 m above its wheels (operator screenshot, 2026-12-12).
+   * Hang the shell so its ground plane lands on the wheel contact plane; the
+   * idle bob rides on top.
+   */
+  private applyShellHang(): void {
+    let lowest = Infinity;
+    for (let i = 0; i < 4; i++) lowest = Math.min(lowest, this.pivots[i].position.y);
+    this.shell.position.y = lowest - this.heroRadius + this.bob;
   }
 
   private readonly tmpVec = new THREE.Vector3();
@@ -120,9 +149,8 @@ export class Car {
 
   /** §3.7 title-screen idle: 1-DOF suspension "breathing". null = park it. */
   idleBob(t: number | null): void {
-    this.shell.position.y = t === null
-      ? 0
-      : 0.02 * Math.sin(t * 2.3) + 0.012 * Math.sin(t * 5.3 + 1.3);
+    this.bob = t === null ? 0 : 0.02 * Math.sin(t * 2.3) + 0.012 * Math.sin(t * 5.3 + 1.3);
+    this.applyShellHang();
   }
 
   private buildMesh(): void {
@@ -220,5 +248,38 @@ export class Car {
 
     this.shell.add(body, cabin, hl, hr, tail, bumperF, bumperR);
     this.group.add(this.shell);
+    // Phase 8 (direction b): the procedural shell is the fallback; the real
+    // asset (BlendSwap Audi R8 LMS, CC0) replaces body + wheels when loaded.
+    this.heroHide = [body, cabin, hl, hr, tail, bumperF, bumperR];
+    void this.mountHero();
+  }
+
+  /** Bind the hero GLB: merged body into the shell, wheels onto the pivots. */
+  private async mountHero(): Promise<void> {
+    try {
+      const hero = await loadHeroCar('models/audi-r8-lms.glb');
+      for (const m of this.heroHide) m.visible = false;
+      for (const m of hero.body) { m.castShadow = true; this.shell.add(m); }
+      const fronts = hero.wheels.filter((w) => w.front);
+      const rears = hero.wheels.filter((w) => !w.front);
+      const order = [...fronts, ...rears]; // pivots 0/1 steer → front wheels
+      for (let i = 0; i < 4; i++) {
+        const pivot = this.pivots[i];
+        const w = order[i];
+        pivot.position.set(w.center.x, w.center.y, w.center.z);
+        pivot.remove(this.wheels[i]);
+        const mesh = new THREE.Mesh(w.geometry, heroWheelMat);
+        mesh.castShadow = true;
+        pivot.add(mesh);
+        this.wheels[i] = mesh;
+      }
+      this.heroFlip = hero.forwardFlip;
+      this.heroRadius = Math.max(...hero.wheels.map((w) => {
+        w.geometry.computeBoundingBox();
+        return w.geometry.boundingBox!.max.y;
+      }));
+    } catch (err) {
+      console.warn('hero model unavailable — procedural car stays', err);
+    }
   }
 }

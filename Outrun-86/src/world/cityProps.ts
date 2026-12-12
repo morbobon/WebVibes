@@ -16,20 +16,23 @@ import { heightAt, mulberry32 } from './terrain';
 let windowTex: THREE.CanvasTexture | null = null;
 function getWindowTexture(): THREE.CanvasTexture {
   if (windowTex) return windowTex;
+  // Phase 8: finer grid (12×24 cells, not 8×16) — on 25-70 m façades the old
+  // cells stretched into checkerboard billboards ("junior dev" tell), and the
+  // lit fraction was so high the whole slab bloomed into a white slab.
   const c = document.createElement('canvas');
-  c.width = 64; c.height = 128;
+  c.width = 96; c.height = 192;
   const ctx = c.getContext('2d')!;
   ctx.fillStyle = '#05070c'; // unlit façade between cells
-  ctx.fillRect(0, 0, 64, 128);
+  ctx.fillRect(0, 0, 96, 192);
   const rnd = mulberry32(4242); // fixed seed: the grid is identical everywhere
-  const cols = 8, rows = 16;
-  const cw = 64 / cols, ch = 128 / rows;
+  const cols = 12, rows = 24;
+  const cw = 96 / cols, ch = 192 / rows;
   for (let r = 0; r < rows; r++) {
     for (let col = 0; col < cols; col++) {
-      if (rnd() < 0.45) { // many dark cells, some lit
+      if (rnd() < 0.32) { // mostly dark; lit windows read as points, not slabs
         const warm = rnd() < 0.6;
         ctx.fillStyle = warm ? '#ffd27a' : '#cfe4ff';
-        ctx.globalAlpha = 0.55 + rnd() * 0.45; // per-window brightness
+        ctx.globalAlpha = 0.35 + rnd() * 0.5; // per-window brightness
         ctx.fillRect(col * cw + 1, r * ch + 1, cw - 2, ch - 2);
         ctx.globalAlpha = 1;
       }
@@ -50,7 +53,7 @@ function makeFacadeMaterial(color: number): THREE.MeshStandardMaterial {
     roughness: 0.9,
     emissiveMap: getWindowTexture(),
     emissive: 0xffffff,
-    emissiveIntensity: 2.5, // > 1 → windows bloom (TDD §3.1)
+    emissiveIntensity: 1.6, // > 1 → windows bloom (TDD §3.1); 2.5 blew slabs white
   });
   mat.userData.shared = true;
   return mat;
@@ -100,6 +103,10 @@ poleMat.userData.shared = true;
 lampMat.userData.shared = true;
 
 // ── shared neon-sign assets ──────────────────────────────────────────────────
+// Four neon colours, instanced per material (one InstancedMesh per material
+// per chunk). The mid-range PC draw budget (TDD §3.9, ≤2,000 calls) makes the
+// extra two colours free; the two-colour limit was a relic of the retired
+// ≤90 cap.
 const NEON_COLORS = [0xff2d95, 0x00e5ff, 0xff6b00, 0x39ff14];
 let neonMats: THREE.MeshStandardMaterial[] | null = null;
 function getNeonMaterials(): THREE.MeshStandardMaterial[] {
@@ -219,6 +226,10 @@ export function buildCityPropsChunk(
   instanced(getHeadGeometry(), lampMat, heads, false);
 
   // ── neon signs: a handful, on road-facing building sides ──────────────────
+  // Phase 8: was one Mesh per sign — up to 6 per chunk × 7 active chunks ≈ 42
+  // draw calls, the bulk of the 95-vs-90 budget breach. Instanced per neon
+  // material instead: ≤ 4 calls per chunk.
+  const byNeon = neons.map(() => [] as THREE.Matrix4[]);
   let signs = 0;
   for (const b of buildings) {
     if (signs >= 6) break;
@@ -230,11 +241,10 @@ export function buildCityPropsChunk(
     pos.set(b.x - b.side * b.sx * off, b.y + sy, b.z - b.side * b.sz * off);
     q.setFromAxisAngle(up, Math.atan2(b.sx, b.sz) + (rnd() - 0.5) * 0.15);
     scl.set(sw, sh, 0.25);
-    const mesh = new THREE.Mesh(getSignGeometry(), neons[Math.floor(rnd() * neons.length)]);
-    mesh.applyMatrix4(m.clone().compose(pos, q, scl));
-    group.add(mesh);
+    byNeon[Math.floor(rnd() * neons.length)].push(m.clone().compose(pos, q, scl));
     signs++;
   }
+  neons.forEach((mat, i) => instanced(getSignGeometry(), mat, byNeon[i], false));
 
   return { group };
 }

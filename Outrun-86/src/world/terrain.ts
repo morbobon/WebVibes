@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TrackDef } from './trackDef';
-import type { TrackSpine, ColliderSpec } from './track';
+import type { TrackSpine, ColliderSpec, ColliderBox } from './track';
+import { makeTileableNormalMap } from '../render/normals';
 
 // ── simplex-style value noise + fBm (TDD §4.1: fBm heightmap, 8 m grid) ─────
 // Compact seeded gradient noise; periodic in the arguments where callers need
@@ -93,6 +94,7 @@ export function slopeAt(
 }
 
 let groundTex: THREE.CanvasTexture | null = null;
+let groundNormal: THREE.CanvasTexture | null = null; // phase 8: shared tiled normal
 function makeGroundTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = c.height = 128;
@@ -193,12 +195,42 @@ export function buildTerrainChunk(
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  // Phase 8: shared tiled normal map (lazy, module-level) — ground relief
+  // under the key light; the texture survives chunk teardown (materials are
+  // per-chunk, textures are not disposed with them).
+  if (!groundNormal) groundNormal = makeTileableNormalMap(8611, 256, 1.0);
   const mat = new THREE.MeshStandardMaterial({
     map: groundTex, vertexColors: true, roughness: 1,
+    normalMap: groundNormal, normalScale: new THREE.Vector2(0.6, 0.6),
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   group.add(mesh);
 
-  return { group, colliders: [{ geo, surface: 'gravel' }] };
+  // Outer boundary wall: the strip ends at ±terrainHalfWidth and beyond it is
+  // void, so an invisible tall cuboid chain seals it (operator: no way to
+  // reach an edge). Cuboids, not trimesh — same narrow-phase lesson as the
+  // road rails. Buried in the rising outer slope wherever terrain climbs.
+  const boxes: ColliderBox[] = [];
+  for (const side of [1, -1]) {
+    let prev: { x: number; z: number } | null = null;
+    for (let a = 0; a <= ALONG; a++) {
+      const idx = Math.round(THREE.MathUtils.lerp(i0, i1, a / ALONG));
+      const sm = spine.samples[idx];
+      const lat = side * (HALF - 2);
+      const x = sm.x + sm.sx * lat;
+      const z = sm.z + sm.sz * lat;
+      if (prev) {
+        const dx = x - prev.x, dz = z - prev.z;
+        boxes.push({
+          he: [0.2, 40, Math.hypot(dx, dz) / 2 + 0.05],
+          t: [(x + prev.x) / 2, 20, (z + prev.z) / 2],
+          yaw: Math.atan2(dx, dz),
+        });
+      }
+      prev = { x, z };
+    }
+  }
+
+  return { group, colliders: [{ geo, surface: 'gravel' }, { boxes, surface: 'gravel' }] };
 }

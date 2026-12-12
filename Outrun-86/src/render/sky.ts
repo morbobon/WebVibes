@@ -239,6 +239,7 @@ function sunDir(elevationDeg: number, azimuthDeg: number, out: THREE.Vector3): T
 
 export class SkyRig {
   readonly sun: THREE.DirectionalLight;
+  private readonly fill: THREE.DirectionalLight; // phase 8: shadowless rim/fill
   private readonly scene: THREE.Scene;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly hemi: THREE.HemisphereLight;
@@ -255,7 +256,11 @@ export class SkyRig {
     this.scene = scene;
     this.renderer = renderer;
 
-    // §3.2 light budget: one shadow-casting key + one hemisphere, nothing else.
+    // §3.2 light budget: one shadow-casting key + one hemisphere. Phase 8
+    // look leap adds a shadowless fill opposite the key (silhouette
+    // separation against lit skies); the "nothing else" clause predates the
+    // operator's fidelity verdict — three lights keeps per-fragment cost
+    // trivial and the budget comment updated rather than silently broken.
     this.hemi = new THREE.HemisphereLight(0x35405e, 0x0b0d12, 0.45);
     this.sun = new THREE.DirectionalLight(0xcfd8ff, 1.2);
     this.sun.castShadow = true;
@@ -264,7 +269,9 @@ export class SkyRig {
     sc.left = -40; sc.right = 40; sc.top = 40; sc.bottom = -40;
     sc.near = 1; sc.far = 400;
     this.sun.shadow.normalBias = 0.025; // PCF acne guard (Week-4 look pass)
-    scene.add(this.hemi, this.sun, this.sun.target);
+    this.fill = new THREE.DirectionalLight(0x8a95b8, 0.35);
+    this.fill.castShadow = false;
+    scene.add(this.hemi, this.sun, this.sun.target, this.fill, this.fill.target);
 
     // Both skies are camera-centred each frame; exactly one is visible.
     this.domeMat = createNightDomeMaterial();
@@ -324,6 +331,8 @@ export class SkyRig {
     this.hemi.intensity = mood.hemi.intensity;
     this.sun.color.setHex(mood.sun.color);
     this.sun.intensity = mood.sun.intensity;
+    this.fill.color.setHex(mood.hemi.sky);
+    this.fill.intensity = 0.25 + mood.hemi.intensity * 0.35;
 
     this.dome.visible = mood.sky === 'dome';
     this.addon.visible = mood.sky === 'addon';
@@ -342,6 +351,10 @@ export class SkyRig {
     sunDir(this.mood.sun.elevationDeg, this.mood.sun.azimuthDeg, this.tmpDir);
     this.sun.position.copy(carPos).addScaledVector(this.tmpDir, 200);
     this.sun.target.position.copy(carPos);
+    // Phase 8 fill: opposite azimuth, lifted — rims silhouettes off the sky.
+    this.fill.position.copy(carPos).addScaledVector(this.tmpDir, -180);
+    this.fill.position.y += 70;
+    this.fill.target.position.copy(carPos);
   }
 
   private applyAddon(sky: Sky, a: NonNullable<Mood['addon']>): void {
