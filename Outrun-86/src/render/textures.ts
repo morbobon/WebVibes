@@ -437,6 +437,224 @@ export interface RoadPatchOptions {
   baseColor?: number;
 }
 
+// ── 7. city façade canvas kit (phase 20 CITY BATCH) ───────────────────────────
+// Photo-target-driven generators for the city skyline (cityProps.ts). Targets
+// measured on Wikimedia Commons reference photos (see cityProps.ts header for
+// citations): Manhattan skyline 2026 (façade albedo spread + roofline/window-
+// grid variance between neighbours), 40 Wall Street (stone piers, punched
+// windows with spandrel bands, mid-tone grey stone ≈ RGB (125,138,146)),
+// Willemstad Handelskade (adjacent hue spread + street-level colour bands —
+// applied restrained). Everything here is tileable: the city batch maps ONE
+// tile over a fixed metre patch (patchW × patchH) and scales UV per instance
+// via an instanced attribute, so window bays stay metre-true on every lot and
+// neighbours never phase-lock.
+//
+// BLOOM HOUSE RULE (pinned threshold 1.0; white ≤ 0.85 / coloured ≤ 1.1):
+// lit-window texels below peak at sRGB L ≤ 0.88 with α ≤ 0.85 over black;
+// after the sRGB→linear decode and the material's emissiveIntensity 1.5 the
+// peak linear channel lands ≤ ~1.05 (coloured cap 1.1), cool-white peaks
+// ≤ ~0.89. Ranges are chosen conservatively inside makeWindowGridTexture.
+
+/** HSL (h deg, s/l 0..1) → sRGB byte triplet. Plain math: keeps this module
+ *  independent of three's colour management for canvas painting. */
+export function hslToRgbBytes(h: number, s: number, l: number): [number, number, number] {
+  const hh = (((h % 360) + 360) % 360) / 60;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs((hh % 2) - 1));
+  const m = l - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (hh < 1) { r = c; g = x; } else if (hh < 2) { r = x; g = c; }
+  else if (hh < 3) { g = c; b = x; } else if (hh < 4) { g = x; b = c; }
+  else if (hh < 5) { r = x; b = c; } else { r = c; b = x; }
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+
+export interface FacadeGridSpec {
+  /** Cells across / down the tile. */
+  cols: number;
+  rows: number;
+  /** Tile footprint in metres (UV repeat per instance = faceSize / patch). */
+  patchW: number;
+  patchH: number;
+  /** Window rect in metres (aspect = winW / winH must stay 0.55–1.4). */
+  winW: number;
+  winH: number;
+  /** Pier margin in metres either side of a window (ribbon/mullion styles). */
+  pierM: number;
+  style: 'punched' | 'ribbon' | 'mullion';
+  /** Per-cell lit probability and warm-vs-cool mix of lit cells. */
+  litP: number;
+  warmP: number;
+  /** Lit colour temperature spread (hue deg, sat, light 0..1). */
+  warmHue: [number, number]; warmSat: [number, number]; warmLight: [number, number];
+  coolHue: [number, number]; coolSat: [number, number]; coolLight: [number, number];
+  /** Per-cell emissive alpha band (cap 0.85 = house rule). */
+  alpha: [number, number];
+  seed: number;
+}
+
+export interface FacadePanelSpec extends FacadeGridSpec {
+  /** Albedo base HSL (photo-derived family palette). */
+  hsl: [number, number, number];
+  /** Banding weights 0..1: horizontal spandrel strip, vertical piers, slab line. */
+  spandrel: number;
+  pier: number;
+  slabLine: number;
+  /** Concrete/stone grain amplitude + grime streak count. */
+  grain: number;
+  streaks: number;
+}
+
+/** Lit-cell peak-channel budget: sRGB max channel after α-over-black, so the
+ *  caller can reason about the bloom caps without decoding sRGB here. */
+function litCellAlpha(spec: FacadeGridSpec, rnd: () => number): number {
+  return spec.alpha[0] + rnd() * (spec.alpha[1] - spec.alpha[0]);
+}
+
+/** Tileable emissive window grid (ONE tile = patchW × patchH metres).
+ *  Style picks punched / ribbon (contiguous office band per floor) / mullion
+ *  (curtain-wall glass with thin mullions). Lit cells spread across warm
+ *  (30–45°) and cool-white (50–62°) colour temperatures; unlit cells stay
+ *  black so the façade albedo shows through. */
+export function makeWindowGridTexture(spec: FacadeGridSpec): THREE.CanvasTexture {
+  const cellPx = 24;
+  const W = spec.cols * cellPx;
+  const H = spec.rows * cellPx;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#000000'; // unlit = no emissive, albedo shows through
+  ctx.fillRect(0, 0, W, H);
+  const rnd = mulberry32(spec.seed);
+  const pxM = cellPx / spec.patchW * spec.cols; // px per metre along X (uniform)
+  const pyM = cellPx / spec.patchH * spec.rows; // px per metre along Y
+  const winWpx = spec.winW * pxM;
+  const winHpx = spec.winH * pyM;
+  const pierPx = spec.pierM * pxM;
+  for (let r = 0; r < spec.rows; r++) {
+    for (let col = 0; col < spec.cols; col++) {
+      if (rnd() >= spec.litP) continue; // mostly dark: points, not slabs
+      const warm = rnd() < spec.warmP;
+      const h = warm
+        ? spec.warmHue[0] + rnd() * (spec.warmHue[1] - spec.warmHue[0])
+        : spec.coolHue[0] + rnd() * (spec.coolHue[1] - spec.coolHue[0]);
+      const s = warm
+        ? spec.warmSat[0] + rnd() * (spec.warmSat[1] - spec.warmSat[0])
+        : spec.coolSat[0] + rnd() * (spec.coolSat[1] - spec.coolSat[0]);
+      const l = warm
+        ? spec.warmLight[0] + rnd() * (spec.warmLight[1] - spec.warmLight[0])
+        : spec.coolLight[0] + rnd() * (spec.coolLight[1] - spec.coolLight[0]);
+      const [rr, gg, bb] = hslToRgbBytes(h, s, l);
+      const x0 = col * cellPx, y0 = r * cellPx;
+      let rx = x0, ry = y0, rw = cellPx, rh = cellPx;
+      if (spec.style === 'punched') {
+        rx = x0 + (cellPx - winWpx) / 2;
+        ry = y0 + (cellPx - winHpx) / 2;
+        rw = winWpx; rh = winHpx;
+      } else if (spec.style === 'ribbon') {
+        rx = x0 + pierPx; rw = cellPx - 2 * pierPx;
+        ry = y0 + (cellPx - winHpx) / 2; rh = winHpx;
+      } // mullion: near-full cell minus a 1 px mullion each side (below)
+      ctx.fillStyle = `rgb(${rr},${gg},${bb})`;
+      ctx.globalAlpha = Math.min(0.85, litCellAlpha(spec, rnd));
+      if (spec.style === 'mullion') {
+        ctx.fillRect(rx + 1, ry + 1, rw - 2, rh - 2);
+      } else {
+        ctx.fillRect(rx, ry, rw, rh);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter; // crisp window cells
+  tex.userData.shared = true; // module-level: chunk teardown must not dispose
+  return tex;
+}
+
+/** Tileable façade ALBEDO panel for one family: base HSL × fbm grain + fine
+ *  speckle + broad weathering mottle, slab lines / spandrel strips / pier
+ *  bands aligned to the window grid, and seeded grime streaks. Mean luminance
+ *  tracks the family albedo (mid-tone, NOT baked black — night mood darkens
+ *  albedo through lighting, per the phase 20 directive). Diffuse only: the
+ *  emissive window grid keeps its bloom punch untouched. */
+export function makeFacadePanelTexture(spec: FacadePanelSpec): THREE.CanvasTexture {
+  const cellPx = 24;
+  const W = spec.cols * cellPx;
+  const H = spec.rows * cellPx;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d')!;
+  const [bh, bs, bl] = spec.hsl;
+  const noise = valueNoise2D(spec.seed, 64);
+  const img = ctx.createImageData(W, H);
+  const px = img.data;
+  const rowH = H / spec.rows;
+  const colW = W / spec.cols;
+  const pyM = cellPx / spec.patchH * spec.rows;
+  const winHpx = spec.winH * pyM;
+  const spandrelPx = Math.max(1, (rowH - winHpx) / 2 * spec.spandrel);
+  const pierWpx = Math.max(1, colW * 0.16 * spec.pier);
+  for (let y = 0; y < H; y++) {
+    const fy = (y / H) * 6;
+    const inSpandrel = spandrelPx > 0 && (
+      (y % rowH) < spandrelPx || (rowH - (y % rowH)) < spandrelPx);
+    for (let x = 0; x < W; x++) {
+      const fx = (x / W) * 3;
+      const grain = fbm(noise, fx, fy, 3);
+      const speck = noise(fx * 5, fy * 5);
+      const mottle = fbm(noise, fx * 0.35 + 3.1, fy * 0.35 + 7.7, 2);
+      let m = 1 - spec.grain * 0.5 + spec.grain * grain + 0.05 * (speck - 0.5);
+      m *= 0.94 + 0.12 * mottle;
+      let band = 1;
+      if (inSpandrel) band = 1 - 0.22 * spec.spandrel;
+      // Pier bands: vertical strips at the cell seams (bay rhythm).
+      const cx = x % colW;
+      if (cx < pierWpx || cx > colW - pierWpx) band *= 1 - 0.16 * spec.pier;
+      const [br, bg, bb] = hslToRgbBytes(bh, bs, bl);
+      const o = (y * W + x) * 4;
+      px[o] = Math.min(255, br * m * band);
+      px[o + 1] = Math.min(255, bg * m * band);
+      px[o + 2] = Math.min(255, bb * m * band);
+      px[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Slab lines (floor divisions) + a lighter bevel under each, aligned with
+  // the window rows (same tile ⇒ same UV transform ⇒ they stay registered).
+  ctx.fillStyle = `rgba(10,12,16,${(0.30 * spec.slabLine).toFixed(3)})`;
+  for (let r = 1; r < spec.rows; r++) ctx.fillRect(0, Math.round(r * rowH), W, 1);
+  ctx.fillStyle = `rgba(255,255,255,${(0.10 * spec.slabLine).toFixed(3)})`;
+  for (let r = 1; r < spec.rows; r++) ctx.fillRect(0, Math.round(r * rowH) + 1, W, 1);
+
+  // Grime streaks: seeded drains running down from slab lines.
+  const rnd = mulberry32(spec.seed ^ 0x77aa31);
+  ctx.strokeStyle = '#241e16';
+  for (let i = 0; i < spec.streaks; i++) {
+    const x0 = rnd() * W;
+    const y0 = Math.round(rnd() * spec.rows) * rowH;
+    const len = 10 + rnd() * 40;
+    ctx.globalAlpha = 0.05 + rnd() * 0.07;
+    ctx.lineWidth = 1 + rnd() * 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x0 + (rnd() - 0.5) * 4, Math.min(H, y0 + len));
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.userData.shared = true; // module-level: chunk teardown must not dispose
+  return tex;
+}
+
 /** Tileable mid-frequency patchy variation — subtle lighter/darker patches,
  *  isotropic (no directional tire-worn lanes) — meant to be multiplied over a
  *  base road color for multilayer variety. With the default white baseColor

@@ -1,20 +1,29 @@
 // GREEN & GROUND realism batch — instanced vegetation scatter (grass, bush,
 // conifer, broadleaf, rock), zone-driven via zones.ts.
-// TREES-REALISM batch (this pass): the two tree species get procedural
-// multi-tier geometry from treeModels.ts, a density multiplier, and static
-// distance LOD/culling — see the LOD block below the scatter-grid constants.
+// TREES-REALISM batch: the two tree species get procedural multi-tier
+// geometry from treeModels.ts, a density multiplier, and static distance
+// LOD/culling — see the LOD block below the scatter-grid constants.
+// PHASE 20 TREES BATCH (this pass): shape variants per species (treeModels),
+// outlier size distribution + independent width/height anisotropy, photo-range
+// per-instance colour variance (setPhotoTint below; photo measurements cited
+// there and in treeModels/treeTextures), foliage needle-streak + leaf-cluster
+// alpha textures and canopy vertex AO (treeTextures.ts). Densities, FAR_FLAT,
+// the far tier, corridor clearance and the grass/bush/rock look are UNTOUCHED;
+// per-species instance counts are byte-parity with phase 19b (audit-verified).
 //
 // ── Integrator wiring (this module NEVER self-schedules) ─────────────────────
 // 1. BUILD — inside the ChunkBuilder (main.ts), for every non-drag track:
 //      const veg = def.id === 'drag' ? null : buildVegetationChunk(def, sp, chunkIndex);
 //      ... group.add(road.group, terrain.group, props.group);
 //      if (veg) group.add(veg);
-//    buildVegetationChunk returns ONE THREE.Group holding ≤ 9 InstancedMeshes
-//    (grass/bush/rock one each + conifer & broadleaf × 2 LOD tiers each + ONE
-//    far-silhouette mesh for both species) + 1 contact-decal mesh → ≤ 9 draw
-//    calls per chunk (forest chunks; sparse chunks skip empty tiers — phase 18
-//    was ≤ 6; the LOD tiers + far wall are the explicit mandate, still far
-//    under the 2,000-draw cap). Every geometry/material/
+//    buildVegetationChunk returns ONE THREE.Group holding the scatter as
+//    InstancedMeshes: grass/bush/rock one each + ONE far-silhouette mesh +
+//    1 contact-decal mesh + tree variant meshes (PHASE 20: each species×band
+//    offers its silhouette variants as separate instanced meshes sharing ONE
+//    material per species per band — broadleaf LOD0 meshes carry TWO material
+//    groups (solid lobes + alpha-tested leaf cards), i.e. 2 draws each).
+//    Worst forest chunk ≈ 21 draws (see the phase-20 batch report); the
+//    2,000-draw cap is nowhere near. Every geometry/material/
 //    texture is module-cached and flagged userData.shared, so ChunkRing
 //    teardown never disposes what the next chunk reuses.
 // 2. FRAME — call updateWind(elapsedSeconds) ONCE per render frame, next to
@@ -33,9 +42,10 @@
 //
 // Wind: bend ∝ height above base × sin(time·1.3 + worldX·0.7) × strength,
 // strength per species (grass 0.15 strongest, trees 0.011 least). Tip
-// amplitudes incl. max instance scale (forest treeScale ≤ 1.7 × y-scale
-// ≤ 1.08): grass ≤ 0.22 m, bush ≤ 0.11, conifer ≤ 0.21 (10.3 m geometry),
-// broadleaf ≤ 0.18 (9.2 m) — all ≤ 0.25 m contract, bases stay planted
+// amplitudes incl. max instance scale (PHASE 20 size distribution: zone mean
+// × dominant 1.55 × y-anisotropy 1.10): forest zone mean 1.25 → max y-scale
+// 2.13: grass ≤ 0.22 m, bush ≤ 0.11, conifer ≤ 0.24 (10.2 m geometry),
+// broadleaf ≤ 0.23 (9.9 m) — all ≤ 0.25 m contract, bases stay planted
 // (displacement is zero at y = 0). The FAR silhouette tier carries no sway
 // at all (optional per spec; sub-pixel at 70–100 m).
 
@@ -47,13 +57,13 @@ import { heightAt, slopeAt, mulberry32 } from './terrain';
 import { fbm, valueNoise2D, makeWeatheringMask, makeNormalFromHeight } from '../render/textures';
 import type { Noise2D } from '../render/textures';
 import { getContactGeometry, makeContactMaterial } from './lightPool';
-import { zoneMixAt } from './zones';
+import { zoneMixAt, zoneAt } from './zones';
 import type { VegMix, ZoneParams, ZoneResolver } from './zones';
 import {
-  getConiferGeometry, getConiferSimpleGeometry,
-  getBroadleafGeometry, getBroadleafSimpleGeometry,
-  getFarSilhouetteGeometry,
+  getTreeGeometry, TREE_VARIANT_COUNTS, getFarSilhouetteGeometry,
 } from './treeModels';
+import type { TreeSpecies } from './treeModels';
+import { getNeedleStreakTexture, getLeafClusterTexture } from './treeTextures';
 
 export type SpeciesKey = keyof VegMix;
 
@@ -122,6 +132,10 @@ interface Candidate {
   lat: number;   // signed lateral of the cell (for heightAt's corridor blend)
   bank: number;  // superelevation of the cell's spine sample
   params: ZoneParams;
+  // PHASE 20: zone-field gate for the ~6% warm-tinted broadleaf minority —
+  // false inside snowfield/tundra bands so autumn hues never break the snow
+  // tracks' believability (zoneAt = the dominant zone kind at the cell's t).
+  warmOk: boolean;
 }
 
 // ── shared wind uniform (the ONE object updateWind ticks) ────────────────────
@@ -197,6 +211,45 @@ function setTintAroundWhite(out: THREE.Color, rgb: readonly number[], amount: nu
   );
 }
 
+// ── PHASE 20 per-instance photo tint (colour variance from the photos) ───────
+// House constraint: ONE instanceColor per instance multiplies BOTH the trunk
+// and canopy vertex colours, so the instance tint is a multiplier AROUND
+// WHITE, not an absolute albedo. The baked foliage vertex canvas sits at hue
+// ≈ 88–92° (yellow-green, treeModels) so rotating it toward the photo hue
+// spreads effective albedo INTO the measured ranges:
+//   conifer stand (Krkonoše): hue 65–85°, sat 25–40%, light 20–40%
+//     (lum p10/p50/p90 = 30/109/191 → the light range is the p10/p90 spread
+//     around the p50 mid, as a ×0.67–1.33 luminance multiplier);
+//   broadleaf (Heart Lake / Centennial Park): hue 70–95°, sat 30–55%,
+//     light 18–38% (lum 16–191 across the frame);
+//   autumn minority (~6% broadleaf, gated out of snow/tundra by Candidate
+//   .warmOk): hue 25–50°, sat 40–60% — the autumn photo's per-tree green vs
+//     yellow vs orange coexistence (aspen/poplar look).
+// Trunk bark spread comes from the per-variant bark palettes (treeModels:
+// hue 15–40°, sat 8–22%, light 18–38% — Holma's pale grey-brown at the light
+// end) times this multiplier; documented approximation of per-instance
+// absolute bark HSL under the single-instanceColor constraint.
+const _phTint = new THREE.Color();
+function setPhotoTint(
+  out: THREE.Color, hueDeg: number, satAmt: number, lum: number,
+  zone: readonly number[],
+): void {
+  // Saturated hue direction in sRGB → linear, normalised to 1 so `satAmt` is
+  // a pure pull from white toward that hue (no luminance baked in).
+  _phTint.setHSL(hueDeg / 360, 0.65, 0.5, THREE.SRGBColorSpace);
+  const mx = Math.max(_phTint.r, _phTint.g, _phTint.b, 1e-6);
+  // Zone character (snowfield pale, dune olive…) as a mild multiplicative
+  // pull around white, composed with the hue pull before the luminance.
+  const zmx = Math.max(zone[0], zone[1], zone[2], 1e-6);
+  const zk = 1.06 / zmx;
+  out.setRGB(
+    THREE.MathUtils.lerp(1, _phTint.r / mx, satAmt) * THREE.MathUtils.lerp(1, zone[0] * zk, 0.22),
+    THREE.MathUtils.lerp(1, _phTint.g / mx, satAmt) * THREE.MathUtils.lerp(1, zone[1] * zk, 0.22),
+    THREE.MathUtils.lerp(1, _phTint.b / mx, satAmt) * THREE.MathUtils.lerp(1, zone[2] * zk, 0.22),
+  );
+  out.multiplyScalar(lum); // p10→p90 luminance spread of the photo frames
+}
+
 // ── species geometries (module-cached, userData.shared) ──────────────────────
 
 /** Grass tuft: 3 crossed tapered blade planes (DoubleSide, no alpha), base at
@@ -256,17 +309,18 @@ function getBushGeometry(): THREE.BufferGeometry {
   return bushGeo;
 }
 
-// ── tree geometry (TREES-REALISM) ────────────────────────────────────────────
-// The conifer/broadleaf builds live in treeModels.ts: LOD0 = detailed
-// (5-tier noisy skirts / 3-lobe clustered canopy on a branching trunk),
-// LOD1 = reduced (3 skirts / 2 blobs). Both tiers share the species material
-// (bark normal + weathering + wind sway); the tier is chosen per distance
-// band at build time (see the LOD block above).
-function treeFullGeometry(key: 'conifer' | 'broadleaf'): THREE.BufferGeometry {
-  return key === 'conifer' ? getConiferGeometry() : getBroadleafGeometry();
-}
-function treeSimpleGeometry(key: 'conifer' | 'broadleaf'): THREE.BufferGeometry {
-  return key === 'conifer' ? getConiferSimpleGeometry() : getBroadleafSimpleGeometry();
+// ── tree geometry + materials (PHASE 20 variant meshes) ──────────────────────
+// The conifer/broadleaf builds live in treeModels.ts: per species×band the
+// silhouette VARIANTS (treeModels.TREE_VARIANT_COUNTS) are separate
+// geometries inside the same per-species tri budgets; the band is chosen per
+// distance at build time (see the LOD block above). One material per species
+// per band (bark normal + weathering + wind sway) is shared by every variant
+// mesh of that band — variant splitting costs draws, never shader programs.
+// Broadleaf LOD0 additionally splits its merged geometry into TWO groups:
+// solid lobes/trunk/branch-cards (group 0) and alpha-tested leaf-cluster
+// cards (group 1, treeTextures.getLeafClusterTexture) → 2 draws per variant.
+function treeGeometry(key: TreeSpecies, tier: number, variant: number): THREE.BufferGeometry {
+  return getTreeGeometry(key, tier === 0 ? 0 : 1, variant);
 }
 
 /** Rock: the props.ts dodecahedron silhouette (scale 1, 0.62, 0.85) with a
@@ -345,12 +399,17 @@ function getBushMaterial(): THREE.MeshStandardMaterial {
   return bushMatV;
 }
 
-function makeTreeMaterial(): THREE.MeshStandardMaterial {
+function makeTreeMaterial(map: THREE.Texture | null = null): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({
     vertexColors: true, roughness: 0.9,
     roughnessMap: getVegWeathering(), // crevice-ish roughness break-up
     normalMap: getBarkNormal(),       // bark grain relief
     normalScale: new THREE.Vector2(0.5, 0.5),
+    // PHASE 20: conifer needle-streak albedo multiplier (treeTextures) —
+    // vertical fbm streaks on the skirt-tier UVs (and, harmlessly, on the
+    // trunk UVs where they read as bark fibre). Near-white multiplier:
+    // vertex + instance colours keep full hue authority.
+    map,
   });
   m.userData.shared = true;
   addWindSway(m, 0.011); // trees sway least
@@ -359,7 +418,7 @@ function makeTreeMaterial(): THREE.MeshStandardMaterial {
 
 let coniferMatV: THREE.MeshStandardMaterial | null = null;
 function getConiferMaterial(): THREE.MeshStandardMaterial {
-  if (!coniferMatV) coniferMatV = makeTreeMaterial();
+  if (!coniferMatV) coniferMatV = makeTreeMaterial(getNeedleStreakTexture());
   return coniferMatV;
 }
 
@@ -367,6 +426,35 @@ let broadleafMatV: THREE.MeshStandardMaterial | null = null;
 function getBroadleafMaterial(): THREE.MeshStandardMaterial {
   if (!broadleafMatV) broadleafMatV = makeTreeMaterial();
   return broadleafMatV;
+}
+
+let broadleafCardMatV: THREE.MeshStandardMaterial | null = null;
+/** Leaf-cluster card material (broadleaf LOD0 group 1): alpha-tested clumps
+ *  from treeTextures.getLeafClusterTexture — Heart Lake photo: the canopy
+ *  reads as clusters of leaves WITH GAPS, sky through them, not solid quads.
+ *  alphaTest (no transparency sort), DoubleSide, same wind sway as the solid
+ *  half so cards and lobes move as one canopy. */
+function getBroadleafCardMaterial(): THREE.MeshStandardMaterial {
+  if (!broadleafCardMatV) {
+    broadleafCardMatV = new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.9,
+      map: getLeafClusterTexture(),
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+    });
+    broadleafCardMatV.userData.shared = true;
+    addWindSway(broadleafCardMatV, 0.011);
+  }
+  return broadleafCardMatV;
+}
+
+/** Material(s) for one tree variant mesh: [solid] for conifer (any tier) and
+ *  broadleaf LOD1; [solid, cards] for broadleaf LOD0 (geometry groups). */
+function treeMaterials(key: TreeSpecies, tier: number): THREE.Material | THREE.Material[] {
+  if (key === 'conifer') return getConiferMaterial();
+  return tier === 0
+    ? [getBroadleafMaterial(), getBroadleafCardMaterial()]
+    : [getBroadleafMaterial()];
 }
 
 let farMatV: THREE.MeshStandardMaterial | null = null;
@@ -447,6 +535,8 @@ function buildCandidates(
           y: heightAt(x, z, def, lat, sm.bank),
           lat, bank: sm.bank,
           params,
+          warmOk: zoneAt(def.id, sm.t).kind !== 'snowfield'
+                 && zoneAt(def.id, sm.t).kind !== 'tundra',
         });
       }
     }
@@ -565,28 +655,50 @@ function placeOne(
     case 'conifer':
     case 'broadleaf': {
       const isBroad = key === 'broadleaf';
+      // PHASE 20 SIZE DISTRIBUTION (photos: conifer stand trees differ in
+      // height >2× within one frame): replaces the old ±36% uniform spread —
+      // ~82% of instances within ±22% of the zone mean, 13% emergent
+      // dominants at +22…+55%, 5% stunted at 0.55–0.75×.
       const [t0, t1] = P.treeScale;
-      // TREES-REALISM: the zone range IS the spread voice (forest ±36% around
-      // its mean — a belt never reads cloned); my y-jitter stays tight (±8%)
-      // so total spread ≈ ±40%, and the baked geometries (10.3 / 9.2 m) put
-      // the forest-zone mean mid-band (conifer ~13 m, broadleaf ~11 m).
-      const s = THREE.MathUtils.lerp(t0, t1, rnd()) * (isBroad ? 0.95 : 1);
+      const mean = (t0 + t1) * 0.5;
+      const roll = rnd();
+      let factor: number;
+      if (roll < 0.05) factor = 0.55 + rnd() * 0.20;        // stunted 5%
+      else if (roll < 0.18) factor = 1.22 + rnd() * 0.33;   // dominant 13%
+      else factor = 0.78 + rnd() * 0.44;                    // ±22% 82%
+      const s = mean * factor;
       _p.set(x, h - 0.15, z); // sink 0.15 — trunks stay planted through sway
       // slight lean (±2.6°) about the base — no tree stands pencil-straight;
       // rotation is about the instance origin, so the base stays planted.
       _e.set((rnd() - 0.5) * 0.09, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.09);
       _q.setFromEuler(_e);
-      // per-instance scale + yaw + lean + mild x/z anisotropy carry the
-      // silhouette variation (the LOD geometries are shared, so variety
-      // lives in the instance transform).
-      const ax = s * (0.94 + rnd() * 0.12);
-      const az = s * (0.94 + rnd() * 0.12);
-      _s.set(ax, s * (0.92 + rnd() * 0.16), az);
+      // PHASE 20 NON-UNIFORM scale: width and height jitter INDEPENDENTLY
+      // (±12% per horizontal axis, ±10% vertical → width:height ratio spread
+      // ±10–14%): a tree that is just uniformly scaled reads fake. Baked
+      // variant ratios (conifer 4.7–6.5, broadleaf 1.0–1.5, treeModels) sit
+      // inside the photo bands (4.5–7.5 / 0.9–1.6) before this jitter.
+      const ax = s * (0.88 + rnd() * 0.24);
+      const az = s * (0.88 + rnd() * 0.24);
+      _s.set(ax, s * (0.90 + rnd() * 0.20), az);
       inst.setMatrixAt(k, _m.compose(_p, _q, _s));
-      // widened tint jitter: zone-tint amount AND brightness both vary per
-      // instance — neighbouring canopies read distinct at a glance.
-      setTintAroundWhite(_col, P.foliageTint, 0.52 + rnd() * 0.20);
-      _col.multiplyScalar(0.84 + rnd() * 0.32);
+      // PHASE 20 COLOUR VARIANCE (see setPhotoTint): photo-range hue/sat
+      // pull + p10/p90 luminance spread + warm minority on broadleaf.
+      let hueDeg: number, satAmt: number, lum: number;
+      if (isBroad) {
+        lum = 0.64 + rnd() * 0.72; // light 18–38% around the 28% mid
+        if (c.warmOk && rnd() < 0.06) {
+          hueDeg = 25 + rnd() * 25;      // 25–50° autumn
+          satAmt = 0.85 + rnd() * 0.15;  // sat 40–60%, strong pull
+        } else {
+          hueDeg = 70 + rnd() * 25;      // 70–95°
+          satAmt = 0.45 + rnd() * 0.30;  // sat 30–55%
+        }
+      } else {
+        hueDeg = 65 + rnd() * 20;      // 65–85°
+        satAmt = 0.42 + rnd() * 0.26;  // sat 25–40%
+        lum = 0.67 + rnd() * 0.66;     // light 20–40% around the 30% mid
+      }
+      setPhotoTint(_col, hueDeg, satAmt, lum, P.foliageTint);
       inst.setColorAt(k, _col);
       if (decals) { // MID-tier trees pass null — decals are a near-band detail
         _p.set(x, h + 0.02, z);
@@ -639,11 +751,15 @@ function placeFar(
 }
 
 /**
- * One chunk of zone-driven vegetation: ≤ 9 InstancedMeshes (grass/bush/rock
- * one each + conifer & broadleaf × 2 LOD tiers + one far-silhouette mesh) +
- * 1 contact-decal mesh → ≤ 9 draws/chunk (forest chunks; empty tiers are
- * skipped). `zoneResolver` defaults to zones.ts zoneMixAt bound to def.id.
- * Build-time only; zero per-frame cost (wind is a shared-uniform tick).
+ * One chunk of zone-driven vegetation: grass/bush/rock one InstancedMesh each
+ * + tree VARIANT meshes per species×band (empty variants skipped) + one
+ * far-silhouette mesh + 1 contact-decal mesh. PHASE 20: worst forest chunk =
+ * 21 draws (18 meshes; the three broadleaf LOD0 meshes carry two material
+ * groups each) vs phase-19b's 9 — the variant split forces the extra draws;
+ * the 2,000-draw cap is nowhere near (city live audit was 864 at phase 19b;
+ * see the phase-20 batch report for the estimated delta). `zoneResolver`
+ * defaults to zones.ts zoneMixAt bound to def.id. Build-time only; zero
+ * per-frame cost (wind is a shared-uniform tick).
  */
 export function buildVegetationChunk(
   def: TrackDef, spine: TrackSpine, chunkIndex: number,
@@ -678,26 +794,56 @@ export function buildVegetationChunk(
   const contacts: THREE.Matrix4[] = []; // LOD0 trees + bushes (grass/rock/MID skip)
   for (const sp of SPECIES) {
     if (sp.key === 'conifer' || sp.key === 'broadleaf') {
-      // Two LOD tiers: NEAR = full geometry, MID = reduced simple geometry.
+      // Two LOD tiers: NEAR = full variant geometry, MID = simplified variant
+      // geometry (same silhouette families, ≤ mid budget). PHASE 20: each
+      // variant is its own InstancedMesh sharing the band's material —
+      // pass 1 (stream A) assigns variant + candidate per instance, pass 2
+      // (stream B) places them into the per-variant meshes. Empty variants
+      // are skipped → no draw. Deterministic per species + tier:
+      // seed + chunk·7919 + salt + tier·131 (+7 for stream B).
       for (let tier = 0; tier < 2; tier++) {
         const band = tier === 0 ? nearCands : midCands;
         if (band.length === 0) continue;
         const { cum, total } = cumWeights(band, sp.key);
         const count = Math.round(total);
         if (count === 0) continue;
-        // Deterministic per species + tier: seed + chunk·7919 + salt + tier·131.
-        const rnd = mulberry32(def.seed + chunkIndex * 7919 + sp.salt + tier * 131);
-        const geo = tier === 0 ? treeFullGeometry(sp.key) : treeSimpleGeometry(sp.key);
-        const mat = sp.key === 'conifer' ? getConiferMaterial() : getBroadleafMaterial();
-        const inst = new THREE.InstancedMesh(geo, mat, count);
-        inst.castShadow = true;
-        const decals = tier === 0 ? contacts : null; // mid trees: no contact discs
+        const nVar = TREE_VARIANT_COUNTS[sp.key][tier];
+        const rndA = mulberry32(def.seed + chunkIndex * 7919 + sp.salt + tier * 131);
+        const variantOf = new Int32Array(count);
+        const candOf = new Int32Array(count);
         for (let k = 0; k < count; k++) {
-          placeOne(sp.key, band[pickWeighted(cum, rnd() * total)], rnd, def, inst, k, decals);
+          const u = rndA();
+          let vi: number;
+          if (sp.key === 'conifer' && tier === 0) {
+            // ~4% bare dead spike (variant 3), the rest split over the three
+            // silhouette families (Krkonoše photo: dead spires in the stand).
+            vi = u < 0.04 ? 3 : Math.min(2, Math.floor(((u - 0.04) / 0.96) * 3));
+          } else {
+            vi = Math.min(nVar - 1, Math.floor(u * nVar));
+          }
+          variantOf[k] = vi;
+          candOf[k] = pickWeighted(cum, rndA() * total);
         }
-        inst.instanceMatrix.needsUpdate = true;
-        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-        group.add(inst);
+        const perVar = new Int32Array(nVar);
+        for (let k = 0; k < count; k++) perVar[variantOf[k]]++;
+        const rndB = mulberry32(def.seed + chunkIndex * 7919 + sp.salt + tier * 131 + 7);
+        const decals = tier === 0 ? contacts : null; // mid trees: no contact discs
+        const slot = new Int32Array(nVar);
+        for (let v = 0; v < nVar; v++) {
+          if (perVar[v] === 0) continue; // empty variant → no instanced draw
+          const inst = new THREE.InstancedMesh(
+            treeGeometry(sp.key, tier, v), treeMaterials(sp.key, tier), perVar[v],
+          );
+          inst.castShadow = true;
+          for (let k = 0; k < count; k++) {
+            if (variantOf[k] !== v) continue;
+            placeOne(sp.key, band[candOf[k]], rndB, def, inst, slot[v], decals);
+            slot[v]++;
+          }
+          inst.instanceMatrix.needsUpdate = true;
+          if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+          group.add(inst);
+        }
       }
       continue;
     }

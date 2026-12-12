@@ -181,6 +181,19 @@ kits; rival/civvy/police cars leave the cardboard-box era for bevelled
 extruded silhouettes with three body variants each and the hero's
 clearcoat/glass/chrome material language; and the bay gets a converted CC0
 date palm. Draw audit 864 ≤ 2,000, six-track soak 0/0, strict tsc clean.
+**Phase 20 — variation & realism:** the operator's critique was that trees
+and buildings repeat too closely and don't look real, with real photos as
+the target. Seven reference photographs were viewed and measured — foliage
+luminance spanning deep shadow to sun tips, per-tree hue spread, canopies
+as leaf clusters with gaps, neighbour albedo and roofline variance — and
+both fleets were rebuilt against them: trees now come in shape variants
+(tall spruce, drooping fir, broken-top spires, rare dead spikes; round /
+oval / wide broadleaf) with 82/13/5 % size buckets, anisotropic scale,
+photo-range colour jitter, needle-streak and leaf-cluster canvas textures
+and canopy-underside AO; cities now mix stone / concrete / glass / brick /
+cream neighbours with per-family window grids, spire / stepped / hip
+crowns, street-level signage and awnings, and rare 160–220 m landmarks.
+Draw audit 1,158 ≤ 2,000, six-track soak 0/0, strict tsc clean.
 The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest
 shipped. **Week 14 — reach & soak (roadmap complete):** on-screen **touch
 pads** (steer / GAS / BRK / handbrake / reset / pause, plus a drag-mode shift

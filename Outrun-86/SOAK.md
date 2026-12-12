@@ -971,6 +971,107 @@ target-hardware limit. The follow-up ships the literal ask:
   audit 864 ≤ 2,000; six-track soak 0/0 with 0 console errors; the
   mountains after-shot shows the forest wall to the ridgeline.
 
+## Phase 20 — variation & realism pass against photo targets (2026-12-12)
+
+Operator directive: trees and buildings are too similar (size, textures),
+they don't look real — look up photos and use them as targets. Method: seven
+Wikimedia Commons reference photos were viewed and their palettes measured
+in-browser (raw HTTP clients get 429 robot-policy from upload.wikimedia.org);
+refs live in `.assets/phase20-refs/` (gitignored, **reference only — nothing
+is shipped from them**, so no manifest/credit obligation). Two batches on
+disjoint files: trees and city.
+
+**Photo targets (measured in-page, HSL / mean RGB / luminance p10·p50·p90):**
+
+| ref | source (Wikimedia Commons file) | measurement | lesson |
+|---|---|---|---|
+| conifer stand | Mountain spruce forest of the Krkonoše Mts | foliage HSL(71°,33%,34%) RGB(105,115,58), lum 30/109/191 | height spread >2× in-frame; broken crowns, dead spires; shadow→sun-tip luminance range |
+| spruce interior | Spruce forest at Holma | foliage HSL(77°,36%,50%) RGB(147,174,83), lum 92/167/222 | pale straight trunks, diameter variance |
+| broadleaf canopy | Forest Canopy Heart Lake Conservation Area Ontario | HSL(76°,52%,27%) RGB(84,103,33), lum 22/81/188 | canopy = leaf clusters WITH GAPS, not a solid mass |
+| broadleaf canopy 2 | Forest canopy in Centennial Park, Moncton, New Brunswick | HSL(82°,33%,29%) RGB(80,99,49), lum 16/75/191 | deep-shadow median vs bright tips |
+| autumn canopy | (deciduous canopy shot, autumn) | per-tree hue spread green↔yellow↔orange in one frame | justifies wide per-instance hue jitter |
+| city skyline | View of Manhattan from Liberty Island ferry, NYC | facades tan/glass/bronze/cream mix; lit HSL(46°,29%,83%) | albedo + roofline variance between neighbours |
+| street facades / stone | Facades of Handelskade, Willemstad; 40 Wall Street | neighbour hue spread + street-level signage; stone HSL(204°,9%,53%) | street-level colour bands; crown/spire detail |
+
+**Trees (vegetation.ts + treeModels.ts rewrite + NEW treeTextures.ts):**
+
+- **Shape variants:** conifer v0 tall-narrow spruce (h:w ≈6.0–6.5), v1 broad
+  fir with drooping/wavy rims, v2 broken-top spire (196 tris), v3 bare dead
+  spike ≈4% of conifers (50 tris); broadleaf v0 round, v1 oval with bare
+  branch cards, v2 wide oak; LOD1 mirrors the families; the 4-tri far tier
+  and FAR_FLAT densities are byte-identical to 19b (×60 preserved).
+- **Tri budgets (audit-measured):** LOD0 conifer ≤216, broadleaf ≤328,
+  dead spike ≤60; LOD1 ≤46/50. Worst chunk **808,649 tris** (19b code
+  reproduces 837,761 on the same harness; the −29,112 delta is fully
+  attributed to the variant tri mix) — ≤900k with ~91k headroom.
+- **Size distribution:** 82% within ±22%, 13% emergent +22…+55%, 5% stunted
+  0.55–0.75×; independent anisotropic width:height jitter (±12%/±10%);
+  conifer h:w 4.5–7.5, broadleaf 0.9–1.6 (photo-derived).
+- **Photo-range colour:** conifer hue 65–85° / sat 25–40% / light 20–40%;
+  broadleaf 70–95° / 30–55% / 18–38%; ~6% warm-shifted broadleaf
+  (25–50° / 40–60%) gated out of snowfield/tundra zones; bark palettes
+  hue 15–40° / sat 8–22% / light 18–38%.
+- **Texture + AO:** canvas needle-streak albedo on skirt tiers; alpha-tested
+  leaf-cluster cards with gaps (foliage reads as clumps, not quads); canopy
+  vertex AO (underside ×0.55, top ×1.12). All shared (`userData.shared`),
+  build-time only, zero payload, zero per-frame work.
+- **Parity/gates:** built tree totals == phase-19b baseline exactly on all
+  six tracks (510,063 / 286,081 / 211,198 / 143,406 / 2,698 / 2,613);
+  determinism ×2 byte-identical; corridor min 12.7 m; tsc strict clean;
+  draws worst forest chunk 21 (variant split; cap 2,000); live all-pass
+  audit 1,158 ≤ 2,000 confirmed at integration.
+- **Accepted synthetic residuals (batch self-critique):** one `instanceColor`
+  per instance couples canopy hue to trunk tint; leaf cards share a single
+  cluster texture (card-to-card repetition at close range); needle streaks
+  are UV-space; the lobe mass under the cards still facets at mid distance;
+  size outliers are i.i.d. rather than even-aged cohorts; 21 draws/chunk is
+  the honest price of the house InstancedMesh pattern (BatchedMesh collapse
+  rejected for teardown/shadow convention reasons).
+
+**City (cityProps.ts + src/render/textures.ts):**
+
+- **Five photo-derived albedo families** (stone/tan, grey concrete,
+  blue-green glass, brick, cream) picked per lot by height band + seeded
+  hash — observed mix over 1,365 lots/track: 23.5 / 16.1 / 10.0 / 26.5 /
+  23.9 %. Per-family window grids (punched / ribbon / mullion, 2.4–4.6 m
+  spacing, aspect 0.55–1.4, spandrel/pier banding) with lit colour-temp
+  spread (warm 30–45° vs cool-white 50–62°).
+- **Roofline + street level:** crown classes flat 41.5 % / stepped 28.5 % /
+  spire 17.2 % / hip 12.7 %; storefront glow re-clamped 1.3 → 1.05; awnings
+  on ~20 % of street-wall lots; emissive signage band on ~15 % of mid-rise;
+  neon accents ≤2 %; per-instance `aUvJit` de-repeat on diffuse **and**
+  emissive UVs + ±6° hue / ±4 % lightness jitter so neighbours never
+  phase-lock. Landmark outliers 160–220 m (≤3/track), micro lots ~10 %,
+  footprint width ±15 % (depth follows width with ±5 % wobble — independent
+  per-axis jitter pushed narrow-face bay spacing outside the 2.4–4.6 m
+  band; documented in the header).
+- **Bloom math:** lit-window peak linear 0.88 warm / 0.83 cool at intensity
+  1.5, signage 1.0 / 0.82, accents 1.05, storefront 1.05 — all under the
+  pinned-1.0 caps (white ≤0.85 / coloured ≤1.1); lit-window luminance ≈0.60
+  keeps bloom reserved for lamps/neon.
+- **Deviations:** placed yield 85 % (≈136 lots/chunk) vs ≈91 % pre-batch —
+  the ±15 % jitter extends class tails so spacing rejection bites harder;
+  lot budget 160/chunk kept.
+- **Accepted synthetic residuals (batch self-critique):** lit windows are
+  emissive in every mood (bright mood shows a glowing checkerboard a real
+  facade wouldn't); the glass family's mullion cells alternate lit/unlit at
+  high contrast where real curtain walls read as continuous bands; blocks
+  remain yawed boxes with crowns-only setbacks (mid-facade set-backs and
+  corner quoining were removed to keep the panel tile seamless); street
+  level is box-simple at probe range.
+
+**Phase 20 verification (integration):** tsc strict clean; determinism —
+trees ×2 byte-identical, city hash identical across 3 processes + 2 in-run
+passes; city all-pass draw audit **1,158 ≤ 2,000** (phase-19b: 864; the
+variant + family splits are the honest price), unculled props/chunk max 23;
+worst-chunk tris trees 808,649 / city props-only 38,096, both ≤900k;
+six-track soak **0/0** with 0 console errors; after-evidence in
+`evidence/phase20/after/` plus bright-mood albedo proofs in
+`evidence/phase20/city-bright/`. Infra note: `node_modules/.bin` and the
+`@rolldown/binding-win32-x64-msvc` package.json were pruned by an external
+cleaner mid-phase — repaired with `npm rebuild` + a single `--no-save`
+optional-dep reinstall; `package.json`/`package-lock.json` untouched.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)
