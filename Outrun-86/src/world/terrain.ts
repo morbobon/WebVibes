@@ -95,6 +95,28 @@ export function slopeAt(
 
 let groundTex: THREE.CanvasTexture | null = null;
 let groundNormal: THREE.CanvasTexture | null = null; // phase 8: shared tiled normal
+
+// Phase 11 realism: macro colour patches. A pure height/slope gradient reads
+// clay-flat from any lingering camera; world-space value noise at ~60 m scale
+// gives the ground large-scale blotch the 8 m grid texture cannot carry.
+// World-space hash (not chunk-local) so patches stay stable across chunks.
+function hash2(ix: number, iz: number): number {
+  let n = (ix * 374761329 + iz * 668265263) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  n ^= n >>> 16;
+  return (n >>> 0) / 4294967295;
+}
+function macroPatch(x: number, z: number): number {
+  const fx = x / 60, fz = z / 60;
+  const ix = Math.floor(fx), iz = Math.floor(fz);
+  const tx = fx - ix, tz = fz - iz;
+  const sx = tx * tx * (3 - 2 * tx), sz = tz * tz * (3 - 2 * tz);
+  const h00 = hash2(ix, iz), h10 = hash2(ix + 1, iz);
+  const h01 = hash2(ix, iz + 1), h11 = hash2(ix + 1, iz + 1);
+  const a = h00 + (h10 - h00) * sx;
+  const b = h01 + (h11 - h01) * sx;
+  return a + (b - a) * sz; // 0..1
+}
 function makeGroundTexture(): THREE.CanvasTexture {
   // Phase 10: 256 px (was 128) at the same 8 m UV tile = 32 px/m, matching
   // the road's grain density; dot count scales with area so the grain reads
@@ -140,19 +162,21 @@ export function buildTerrainChunk(
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const colorFor = (h: number, slope: number): void => {
-    // valley scrub → rock → snow, modulated by slope (steep = rock)
+  const colorFor = (h: number, slope: number, x: number, z: number): void => {
+    // valley scrub → rock → snow, modulated by slope (steep = rock), then
+    // macro patches (phase 11): the raw gradient reads clay-flat on camera.
     const t = THREE.MathUtils.clamp(h / 70, 0, 1);
     const steep = THREE.MathUtils.clamp(slope * 1.6, 0, 1);
+    const k = 0.88 + macroPatch(x, z) * 0.24;
     if (def.id === 'desert') {
       // Week 13 — sand flats grading into red-rock mesas; no snow line here.
       const sr = THREE.MathUtils.lerp(0.72, 0.56, t);
       const sg = THREE.MathUtils.lerp(0.62, 0.4, t);
       const sb = THREE.MathUtils.lerp(0.42, 0.28, t);
       colors.push(
-        THREE.MathUtils.lerp(sr, 0.48, steep),
-        THREE.MathUtils.lerp(sg, 0.34, steep),
-        THREE.MathUtils.lerp(sb, 0.26, steep),
+        THREE.MathUtils.lerp(sr, 0.48, steep) * k,
+        THREE.MathUtils.lerp(sg, 0.34, steep) * k * 0.99,
+        THREE.MathUtils.lerp(sb, 0.26, steep) * k * 0.95,
       );
       return;
     }
@@ -168,7 +192,7 @@ export function buildTerrainChunk(
     r = THREE.MathUtils.lerp(r, 0.3, steep);
     g = THREE.MathUtils.lerp(g, 0.29, steep);
     b = THREE.MathUtils.lerp(b, 0.28, steep);
-    colors.push(r, g, b);
+    colors.push(r * k, g * k * 0.99, b * k * 0.95);
   };
 
   for (let a = 0; a <= ALONG; a++) {
@@ -181,7 +205,7 @@ export function buildTerrainChunk(
       const h = heightAt(x, z, def, lat, sm.bank);
       positions.push(x, h, z);
       uvs.push(lat / 8, (a / ALONG) * (spine.length / 8));
-      colorFor(h, slopeAt(x, z, def, lat, sm.bank));
+      colorFor(h, slopeAt(x, z, def, lat, sm.bank), x, z);
     }
   }
   const row = ACROSS + 1;

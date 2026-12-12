@@ -5,6 +5,7 @@ import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
 import { getProp } from './propAssets';
 import { buildOceanChunk } from '../render/shaders/ocean';
+import { makePoolMaterial } from './lightPool';
 
 // Week 8 — seaside dressing for "The Bay" (TDD §4.2): the animated ocean slice
 // on the +lateral side, painted cross-card palms on the land side and the
@@ -15,8 +16,9 @@ import { buildOceanChunk } from '../render/shaders/ocean';
 // never disposes them. Zero per-frame cost — the ocean's only animation is
 // the shared material's uTime, ticked by updateOcean() in main.
 //
-// Bloom rule (TDD §3.1): the light pools are the only emissives here and sit
-// at intensity 1.15 so they keep a gentle halo; everything else stays ≤ 1.
+// Bloom rule (TDD §3.1): the pools are additive radial-falloff quads (shared
+// lightPool FX) — they tint the promenade without crossing the pinned 1.0
+// threshold; nothing else on this track exceeds 1.
 
 // ── shared palm assets ───────────────────────────────────────────────────────
 // ONE 128×128 canvas paints trunk + fronds for every palm; the cross-card is
@@ -136,12 +138,9 @@ function getPoolGeometry(): THREE.BufferGeometry {
   return poolGeo;
 }
 
-const poolMat = new THREE.MeshStandardMaterial({
-  color: 0x1a120a,
-  emissive: 0xffb46b,
-  emissiveIntensity: 1.15, // just > 1 → a gentle halo, not a frame-wide veil
-});
-poolMat.userData.shared = true;
+// Phase 11: radial additive falloff from the shared light-pool FX — the
+// opaque emissive disc read as a flat cream sticker in screenshot review.
+const poolMat = makePoolMaterial(0xffb46b, 0.6);
 
 // ── shared dune-grass assets ─────────────────────────────────────────────────
 let grassGeo: THREE.BufferGeometry | null = null;

@@ -615,6 +615,33 @@ loop".
   steer — 0 resets, 0 falls, max lateral 5.01 / 6.07 / 4.88 / 5.58 / 5.58 /
   5.07 against half-widths 6 / 7 / 6 / 6.5 / 6.5 / 6; 0 console errors.
 
+## Phase 11 — realism pass (2026-12-12)
+
+- Wet surface is now rain-slick, not damp tarmac: roughness 0.55 → 0.16 with
+  the aggregate normal flattened (0.55 → 0.22) and `envMapIntensity` 1.15, so
+  the PMREM sky env streaks across the asphalt the way a water film does.
+  City's whole road and the bay's coast half ride this material.
+- Street-lamp light pools, two iterations: opaque emissive discs (first cut)
+  read as flat cream paper cutouts on the shoulder in screenshot review, so
+  pools became radial-alpha additive quads (`world/lightPool.ts`, shared with
+  the bay boardwalk pools whose flat stickers got the same treatment) plus a
+  second instanced quad — the radial texture stretched 1.8 × 10 m along the
+  tangent — lying on the slick asphalt inside the road edge: with the chase
+  camera always behind, the elongated streak reads as the reflection a wet
+  road would carry. Additive + depthWrite off: no z-fight, peak radiance
+  under the pinned 1.0 threshold (heads bloom, pools tint).
+- Terrain macro patches: world-space value noise at ~60 m scale modulates
+  vertex colour ±12 % (warm/cool blotch) — the pure height/slope gradient
+  read clay-flat on any lingering camera; world-space hash keeps patches
+  stable across chunk boundaries.
+- Shadow frustum ±40 → ±26 m: the key light follows the car, so the tighter
+  box buys ~1.5 × texel density exactly where the eye reads shadow (car
+  contact shadow, props beside the road).
+- Evidence: city night drive (pools + streaks + wet sheen under rain), bay
+  dusk (soft boardwalk pools), mountains title (macro blotch). Draws 134
+  city / 73 mountains vs ≤ 2,000; six-track soak re-run 0 resets / 0 falls /
+  lateral inside bound; 0 console errors; `tsc --noEmit` strict clean.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

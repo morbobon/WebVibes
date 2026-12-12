@@ -1,6 +1,6 @@
 # OUTRUN // 86
 
-![OUTRUN // 86 — The Mountains at sunset: real BlendSwap pine and boulder props instanced along the ridge, hero car under material discipline with no bloom halo](screenshot.jpeg)
+![OUTRUN // 86 — City Lights in the rain: rain-slick asphalt carrying street-lamp light pools and reflection streaks, neon window towers, delineator posts along the kerbs](screenshot.jpeg)
 
 **Status: Week 14 of 14 — roadmap complete. Touch controls + PWA install,
 MP auto-reconnect, final soak and the evidenced launch checklist (see
@@ -88,6 +88,16 @@ phases now read satin white with zero pool. Slice smoke green on the shipping
 build — credits (14 provenance lines), radio toggle, pause menu, save
 persistence, 0 console errors — and the six-track soak re-ran clean (0
 resets, 0 falls, lateral inside the guardrail bound, 73–123 draws).
+**Realism pass:** the wet surface stopped pretending to be damp tarmac —
+roughness 0.16 with the aggregate normal flattened so the PMREM sky env
+streaks across the asphalt like a water film; street lamps gained light
+pools and the slick road gained reflection streaks (radial-alpha additive
+quads from a shared `lightPool` module after an opaque-disc first cut read
+as paper stickers in screenshot review — the bay boardwalk pools got the
+same treatment); terrain vertex colours picked up ~60 m macro blotches so
+the ground stops reading clay-flat; and the shadow frustum tightened to ±26
+m around the car-following key for ~1.5 × contact-shadow texel density.
+City 134 / mountains 73 draws, soak and smoke green, threshold still pinned.
 The payload audit re-runs green at **5.01 MB / 25 MB** with the manifest
 shipped. **Week 14 — reach & soak (roadmap complete):** on-screen **touch
 pads** (steer / GAS / BRK / handbrake / reset / pause, plus a drag-mode shift

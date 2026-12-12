@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
+import { makePoolMaterial } from './lightPool';
 
 // Night-city roadside dressing for the "City Lights" track (TDD §4.2):
 // skyscrapers with emissive window grids, street lamps along both road edges,
@@ -127,6 +128,39 @@ const lampMat = new THREE.MeshStandardMaterial({
 });
 poleMat.userData.shared = true;
 lampMat.userData.shared = true;
+
+// ── phase 11 realism: street-lamp light pools + wet-road streaks ─────────────
+// An emissive head with nothing under it reads as a stuck-on sticker; a real
+// lamp spills a warm pool onto the shoulder. First attempt (opaque emissive
+// disc) read as a flat paper cutout, so the pool is a radial-alpha additive
+// quad: light falls off toward the rim and accumulates on the dark ground
+// instead of painting over it. A second instanced quad — the same radial
+// texture stretched along the track — lies on the slick asphalt: with the
+// chase camera always behind, an elongated additive streak reads as the
+// window/lamp reflection a wet road would carry. Additive + depthWrite off:
+// no z-fight with the heightfield, no sort artefacts, peak radiance stays
+// under the pinned bloom threshold (the heads bloom, the pools do not).
+let streetPoolGeo: THREE.BufferGeometry | null = null;
+function getStreetPoolGeometry(): THREE.BufferGeometry {
+  if (!streetPoolGeo) {
+    streetPoolGeo = new THREE.CircleGeometry(3.2, 22);
+    streetPoolGeo.rotateX(-Math.PI / 2); // lie flat, normal up
+    streetPoolGeo.userData.shared = true;
+  }
+  return streetPoolGeo;
+}
+let streakGeo: THREE.BufferGeometry | null = null;
+function getStreakGeometry(): THREE.BufferGeometry {
+  if (!streakGeo) {
+    // 1.8 m wide, 10 m along the track: the wet-asphalt reflection streak.
+    streakGeo = new THREE.PlaneGeometry(1.8, 10);
+    streakGeo.rotateX(-Math.PI / 2);
+    streakGeo.userData.shared = true;
+  }
+  return streakGeo;
+}
+const streetPoolMat = makePoolMaterial(0xffc078, 0.55);
+const streetStreakMat = makePoolMaterial(0xffb46b, 0.3);
 
 // ── shared neon-sign assets ──────────────────────────────────────────────────
 // Four neon colours, instanced per material (one InstancedMesh per material
@@ -277,6 +311,8 @@ export function buildCityPropsChunk(
   const lampLat = def.roadWidth / 2 + 1.5;
   const poles: THREE.Matrix4[] = [];
   const heads: THREE.Matrix4[] = [];
+  const pools: THREE.Matrix4[] = [];
+  const streaks: THREE.Matrix4[] = [];
   for (let i = i0; i <= i1; i += lampStep) {
     const sm = spine.samples[i];
     for (const side of [1, -1]) {
@@ -290,10 +326,22 @@ export function buildCityPropsChunk(
       poles.push(m.clone().compose(pos, q, scl));
       pos.set(x, y + 7, z);
       heads.push(m.clone().compose(pos, q, scl));
+      pos.set(x, y + 0.02, z);
+      pools.push(m.clone().compose(pos, q, scl));
+      // wet-asphalt streak: inside the road edge, stretched along the tangent
+      const slat = side * (def.roadWidth / 2 - 1.2);
+      const sx2 = sm.x + sm.sx * slat;
+      const sz2 = sm.z + sm.sz * slat;
+      const sy = heightAt(sx2, sz2, def, slat, sm.bank);
+      pos.set(sx2, sy + 0.02, sz2);
+      scl.set(1, 1, 1);
+      streaks.push(m.clone().compose(pos, q, scl));
     }
   }
   instanced(getPoleGeometry(), poleMat, poles, false);
   instanced(getHeadGeometry(), lampMat, heads, false);
+  instanced(getStreetPoolGeometry(), streetPoolMat, pools, false);
+  instanced(getStreakGeometry(), streetStreakMat, streaks, false);
 
   // ── neon signs: a handful, on road-facing building sides ──────────────────
   // Phase 8: was one Mesh per sign — up to 6 per chunk × 7 active chunks ≈ 42

@@ -222,8 +222,12 @@ function makeRoadTexture(surf: SurfaceId): THREE.CanvasTexture {
 // them (geometry stays per-chunk, disposed normally). `def.surfaces` t-ranges
 // reach both the wheel friction path (collider split in buildRoadChunk) and
 // the visible ribbon.
+// Phase 11 realism: 'wet' is rain-slick asphalt, not damp tarmac — 0.16 lets
+// the PMREM sky env streak across the road the way a water film does (city
+// neon windows read in the reflection at grazing angles). Ice keeps its own
+// lower roughness; everything else stays matte.
 const SURFACE_ROUGH: Record<SurfaceId, number> = {
-  asphalt: 0.95, wet: 0.55, gravel: 0.98, dirt: 0.98, snow: 0.85, ice: 0.3,
+  asphalt: 0.95, wet: 0.16, gravel: 0.98, dirt: 0.98, snow: 0.85, ice: 0.3,
 };
 const surfaceTexs = new Map<SurfaceId, THREE.CanvasTexture>();
 const surfaceMats = new Map<SurfaceId, THREE.MeshStandardMaterial>();
@@ -237,10 +241,15 @@ function roadMaterial(surf: SurfaceId): THREE.MeshStandardMaterial {
     if (!t) { t = makeRoadTexture(surf); surfaceTexs.set(surf, t); }
     // Phase 8: tiled normal map gives the strip aggregate relief under the
     // key light (flat matte plastic was part of the "junior dev" read).
+    // Phase 11: a water film flattens the aggregate (normalScale down on the
+    // slick surfaces) and reflects the env (wet picks up sky/neon streaks).
+    const slick = surf === 'wet' || surf === 'ice';
+    const ns = slick ? 0.22 : 0.55;
     m = new THREE.MeshStandardMaterial({
       map: t, roughness: SURFACE_ROUGH[surf],
       normalMap: makeTileableNormalMap(SURFACE_SEED[surf], 256, 1.1),
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(ns, ns),
+      envMapIntensity: surf === 'wet' ? 1.15 : 1,
     });
     m.userData.shared = true;
     surfaceMats.set(surf, m);

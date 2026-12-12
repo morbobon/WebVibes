@@ -269,7 +269,10 @@ export class SkyRig {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(1024, 1024);
     const sc = this.sun.shadow.camera;
-    sc.left = -40; sc.right = 40; sc.top = 40; sc.bottom = -40;
+    // Phase 11: ±26 m not ±40 — the key follows the car, so a tighter frustum
+    // buys ~1.5× texel density exactly where the eye reads shadow (the car's
+    // own contact shadow and the props beside it) without losing coverage.
+    sc.left = -26; sc.right = 26; sc.top = 26; sc.bottom = -26;
     sc.near = 1; sc.far = 400;
     this.sun.shadow.normalBias = 0.025; // PCF acne guard (Week-4 look pass)
     this.fill = new THREE.DirectionalLight(0x8a95b8, 0.35);
