@@ -94,3 +94,9 @@ priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
     software-GL quantised — re-measure first); TAA needs jittered projection +
     a history buffer across frames and interacts with the dynamic-resolution
     controller. Neither is adopted without a spike.
+15. **Rural pine albedo lift (phase 21 follow-up)** — the phase-21 nature
+    audit found no `0x000000` in the world props files, but `props.ts`
+    pineMat sits at #1d3323 (lum ≈12 %): readable as near-black under the
+    low-sun moods, which undercuts the lifted highland palette and the
+    L-system conifer read. One-line albedo lift + re-shoot the nordic/
+    mountains moods when a palette batch is open; no geometry or draw cost.

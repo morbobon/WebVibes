@@ -25,27 +25,45 @@
 //    minority (vegetation.ts), NOT baked here.
 //
 // VARIANT FAMILIES (chosen per instance by vegetation.ts's hash stream):
-//  conifer LOD0 (≤216 tris each, ~10 m): (a) tall narrow spruce — height:width
-//    ≈ 6.0–6.5 (photo spruce stand), (b) broader fir with drooping/wavy tier
-//    rims ≈ 4.7, (c) broken-top spire (ragged apex, missing top tier) ≈ 5.4,
-//    plus a rare bare dead-spike silhouette (≤60 tris) like the dead spruce in
-//    the reference photo. Conifer height:width target range 4.5–7.5.
+//  conifer LOD0 (≤252 tris each, ~10 m): (a) tall narrow spruce — height:width
+//    ≈ 7.6 (photo spruce stand), (b) broader fir with drooping/wavy tier rims
+//    ≈ 5.8, (c) broken-top spire (ragged apex, missing top tier) ≈ 7.0, plus a
+//    rare bare dead-spike silhouette (54 tris) like the dead spruce in the
+//    reference photo (≈ 4.5). Conifer height:width target range 4.5–8.0.
+//    PHASE 21: ratios are audit bbox measurements (h / max(x-span, z-span));
+//    the families keep their phase-20 order — fir widest < spire < spruce
+//    narrowest (phase-20 measured 6.81 / 8.51 / 9.15, all OUTSIDE the old
+//    4.5–7.5 doc range; the whorl tuning brings them inside it).
 //  conifer LOD1 (≤46 tris): the same three silhouette families simplified
 //    (narrow skirts / wide drooping skirts / two skirts + broken spire).
-//  broadleaf LOD0 (≤328 tris each, ~9.3–9.8 m): (a) round multi-lobe canopy
-//    ≈ 1.1–1.25, (b) oval/vertical birch-poplar with 2 bare branch cards
-//    below the canopy ≈ 1.5, (c) wide irregular oak (3 offset lobes) ≈ 1.0.
-//    Broadleaf height:width target range 0.9–1.6. Nominal ratios above are
-//    baked-geometry measurements: (2 × (max lobe offset + lobe radius) × 1.2
-//    displacement) vs baked height — instance anisotropy jitter (±10–12%
-//    per axis in vegetation.ts) spreads each family ±~14% around nominal.
+//  broadleaf LOD0 (≤284 tris each, ~8.8–9.6 m): (a) round multi-lobe canopy
+//    ≈ 1.18, (b) oval/vertical birch-poplar with 2 bare branch cards below
+//    the canopy ≈ 1.53, (c) wide irregular oak (2 offset lobes) ≈ 0.98.
+//    Broadleaf height:width target range 0.9–1.6. PHASE 21: audit bbox
+//    measurements (the L-system crowns replaced the phase-20 analytical
+//    estimates 1.1–1.25 / 1.5 / 1.0, which measured 1.49 / 2.00 / 1.17);
+//    instance anisotropy jitter (±10–12% per axis in vegetation.ts) spreads
+//    each family ±~14% around nominal.
 //  broadleaf LOD1 (≤50 tris): round / stacked-oval / offset-wide blobs.
 //
-// BUDGETS (unchanged from phase 19b, so the worst chunk cannot move):
-//  conifer LOD0 216 = trunk 56 (7-sided 4-seg open) + 5×10-sided closed cones
-//  (20 each) + 15 tetra tufts (4 each); LOD1 46; dead spike 50 (≤60).
-//  broadleaf LOD0 328 = trunk 24 + 2 branch stubs 16 + 3 detail-1 icosahedron
-//  lobes (80 each) + leaf cards; LOD1 50. FAR tier geometry is UNTOUCHED.
+// BUDGETS (phase 21 NATURE batch — L-system LOD0 rebuild; the worst-chunk
+// ≤900k line is re-proved by the batch audit: the FAR tier DONATES 2 tris ×
+// every far instance, which funds the LOD0 branch skeletons):
+//  conifer LOD0 252 = trunk 42 (7-sided 3-seg open) + 5×10-sided closed cones
+//  (20 each, families preserved) + 15 whorl-branch strips (4 each, treeLSystem
+//  crossed quads) + 15 needle-spray cards at branch tips (2 each) + 5 tetra
+//  tufts (4 each); variant c (4 tiers) = 222. LOD1 46/46/42 UNCHANGED.
+//  Dead spike 54 (≤60) = trunk 30 (5-sided 3-seg) + 5 bare whorl strips +
+//  tip shard 4 — the bare twigs replace the old 2 cylinder stubs.
+//  broadleaf LOD0 204/208/284 = trunk 24 + 6 primary scaffolds (16 each:
+//  primary strip 4 + 2 secondary strips 8 + 2 tip leaf cards 4, treeLSystem;
+//  midCards stay off — a 1-segment primary has no midpoint) + 2 apical cards
+//  (4) + 1–2 detail-1 icosahedron under-lobes (80 each; the old 3-lobe
+//  240-tri mass is cut to the dark core the branch crown rings) + variant-b
+//  bare branch cards (4). Audit-verified. LOD1 50 UNCHANGED.
+//  FAR tier: ONE 2-tri billboard card per instance (was the 4-tri spike) —
+//  species via the canopy atlas half (treeTextures.getFarCanopyAtlas), see
+//  getFarBillboardGeometry.
 //
 // CANOPY VERTEX AO (treeTextures): bottom of canopy ×0.55, top ×1.12 baked
 // into the vertex-colour band — photos show canopy undersides near-black
@@ -73,14 +91,15 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { fbm, valueNoise2D } from '../render/textures';
+import { fbm, valueNoise2D, mulberry32 } from '../render/textures';
 import type { Noise2D } from '../render/textures';
 import { AO_CANOPY_BOTTOM, AO_CANOPY_TOP } from './treeTextures';
+import { growWhorledBranches, growBranchSystem, clusterCard } from './treeLSystem';
+import type { P3 } from './treeLSystem';
 
 // ── shared noise instances (build-time only, never per-frame) ────────────────
 const rimNoise: Noise2D = valueNoise2D(0x74e3, 64);   // skirt rims + tufts
 const lobeNoise: Noise2D = valueNoise2D(0x2b9c, 64);  // canopy lobe displacement
-const leafNoise: Noise2D = valueNoise2D(0x3f8a, 64);  // leaf-card scatter
 const bendNoise: Noise2D = valueNoise2D(0x58d1, 32);  // trunk bend / tier offsets
 
 const _cA = new THREE.Color();
@@ -207,20 +226,6 @@ function prepFlat(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   return geo.index ? geo.toNonIndexed() : geo;
 }
 
-interface V3 { x: number; y: number; z: number }
-/** One leaf card: a small plane, optionally size-scaled, oriented so
- *  its normal points along `dir` (roll randomised), placed at `pos`. */
-function leafCard(
-  w: number, hgt: number, pos: V3, dir: V3, roll: number, scale: number,
-): THREE.BufferGeometry {
-  const q = new THREE.PlaneGeometry(w * scale, hgt * scale);
-  q.rotateZ(roll);
-  q.rotateX(-Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1)));
-  q.rotateY(Math.atan2(dir.x, dir.z));
-  q.translate(pos.x, pos.y, pos.z);
-  return prepFlat(q);
-}
-
 /** One bare branch card (birch-poplar variant b): a thin vertical quad below
  *  the canopy — the "visible bare branch" read of the Holma spruce-interior
  *  photo, at 2 tris. Bark-baked by y (below splitY). */
@@ -235,17 +240,43 @@ function branchCard(x: number, y: number, z: number, tilt: number): THREE.Buffer
 // ── conifer builders ─────────────────────────────────────────────────────────
 interface ConiferTier { by: number; th: number; r: number; yaw: number }
 
-/** Shared conifer LOD0 skeleton: trunk + tiers + per-tier rim tufts.
- *  Tri budget: trunk 56 + tiers×20 + tufts×4 ≤ 216. */
+/** PHASE 21: one whorl node's branch spec (treeLSystem whorled growth). The
+ *  skirt cones stay the family silhouette; the whorl strips + needle-spray
+ *  cards ride just OUTSIDE the skirt rim so the outline breaks from smooth
+ *  cone into organic branch fringe (the cartoon-read fix, operator brief). */
+interface WhorlSpec {
+  /** Node height as a fraction of the tier's height. */
+  f: number;
+  /** Branch reach from the trunk axis (m) — keeps the family h:w band. */
+  len: number;
+  /** Branch base half-width (m). */
+  rad: number;
+  /** Pitch above horizontal (rad, negative = droop) + 0.22 rad jitter. */
+  pitch: number;
+  /** Per-step gravity droop of the turtle walk. */
+  droop: number;
+  /** Needle card [size, heightFrac] at every branch tip. */
+  card: [number, number];
+}
+
+/** Shared conifer LOD0 skeleton: trunk + tiers + whorl branches + rim tufts.
+ *  Tri budget: trunk 42 + tiers×20 + whorls (3×4 strips + 3×2 cards)/tier +
+ *  tufts×4 → 252 (5 tiers) / 222 (4 tiers + spire). Solid parts merge into
+ *  group 0; needle cards into group 1 (alpha-tested spray material). */
 function buildConiferLod0(
-  tiers: ConiferTier[], tuftsPerTier: number, tuftR: number, droop: number,
-  spire: boolean, barkHex: number, splitY: number, topY: number,
+  tiers: ConiferTier[], whorls: WhorlSpec[], tuftsPerTier: number, tuftR: number,
+  droop: number, spire: boolean, barkHex: number, splitY: number, topY: number,
+  seed: number,
 ): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  // Trunk: 7-sided, 4 height segments, open-ended (56 tris). Base at y = 0,
+  const cardParts: THREE.BufferGeometry[] = [];
+  // Build-time seeded stream (treeLSystem draws): deterministic per variant,
+  // isolated from every placement stream (house rule: never Math.random).
+  const rnd = mulberry32(seed);
+  // Trunk: 7-sided, 3 height segments, open-ended (42 tris). Base at y = 0,
   // top hidden inside the tier stack; THICK + slightly curved (Holma: diameter
   // variation, not pencil-straight).
-  const trunk = new THREE.CylinderGeometry(0.21, 0.55, 4.2, 7, 4, true);
+  const trunk = new THREE.CylinderGeometry(0.21, 0.55, 4.2, 7, 3, true);
   trunk.translate(0, 2.1, 0);
   bendTrunk(trunk, 4.2, 0.26, -0.16);
   parts.push(prepSmooth(trunk));
@@ -261,6 +292,21 @@ function buildConiferLod0(
     const oz = (fbm(bendNoise, i * 5.7 - 4.9, 12.7, 2) - 0.5) * 0.2;
     cone.translate(ox, by, oz);
     parts.push(prepSmooth(cone));
+
+    // PHASE 21: whorl node on the BENT trunk axis (same quadratic bend as the
+    // trunk geometry, so branches sit on the bark, not on the old straight
+    // axis). Golden-angle stagger per tier; needle cards ride the tips.
+    const w = whorls[i];
+    const ny = by + th * w.f;
+    const bf = THREE.MathUtils.clamp(ny / 4.2, 0, 1);
+    const growth = growWhorledBranches({
+      axisX: 0.26 * bf * bf, axisZ: -0.16 * bf * bf,
+      y: ny, count: 3, len: w.len, rad: w.rad,
+      pitch: w.pitch, pitchJit: 0.22, droop: w.droop, jitter: 0.5,
+      yaw0: i * 2.399963, card: w.card, rnd,
+    });
+    parts.push(...growth.strips);
+    cardParts.push(...growth.cards);
 
     // Leaf-cluster tufts per tier (4 tris each): displaced tetrahedra sitting
     // ON the skirt surface. Placement replicates the skirt's own rim
@@ -318,26 +364,45 @@ function buildConiferLod0(
     }
   }
 
-  const geo = mergeGeometries(parts)!;
+  // Solid group 0 (trunk/skirts/whorl strips/tufts) + alpha-tested needle-
+  // spray card group 1 (PHASE 21). Variants without cards (none among 0–2,
+  // but defensively) stay single-group.
+  const solid = mergeGeometries(parts)!;
+  const geo = cardParts.length > 0
+    ? mergeTwoGroups(solid, mergeGeometries(cardParts)!)
+    : solid;
   bakeBarkCanopy(geo, splitY, topY, barkHex, 0x324620, 0x4f742f, 0.18);
   return geo;
 }
 
-/** Rare bare dead-spike silhouette (conifer LOD0 variant 3): trunk + 2 bare
- *  branch stubs + tip shard, NO foliage — 50 tris (≤ the 60 budget), like the
- *  dead spruce standing in the reference photo's stand. ~8.6 m. */
+/** Rare bare dead-spike silhouette (conifer LOD0 variant 3): trunk + 5 bare
+ *  whorl-branch strips + tip shard, NO foliage — 54 tris (≤ the 60 budget),
+ *  like the dead spruce standing in the reference photo's stand. ~8.6 m.
+ *  PHASE 21: the old 2 cylinder stubs (16 tris, pencil-straight) became
+ *  treeLSystem bare whorls — gravity-drooped tapered strips at real branch
+ *  heights, the bare-twig read of the photo's dead tree. */
 function buildDeadSpike(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
+  const rnd = mulberry32(0x6d31); // build-time stream: deterministic twigs
   const trunk = new THREE.CylinderGeometry(0.09, 0.24, 8.5, 5, 3, true); // 30 tris
   trunk.translate(0, 4.25, 0);
   bendTrunk(trunk, 8.5, 0.34, -0.2);
   parts.push(prepSmooth(trunk));
-  for (let b = 0; b < 2; b++) {
-    const br = new THREE.CylinderGeometry(0.035, 0.07, 1.5, 4, 1, true); // 8 tris
-    const sign = b === 0 ? 1 : -1;
-    br.rotateZ(-sign * 0.9);
-    br.translate(sign * 0.55, 5.6 + b * 1.1, sign * 0.12);
-    parts.push(prepSmooth(br));
+  // Bare whorls: one tapered strip per node (4 tris each = 20), alternating
+  // reach, upper nodes lifting then drooping under gravity (turtle walk).
+  const heights = [4.4, 5.3, 6.2, 7.0, 7.8];
+  for (let b = 0; b < heights.length; b++) {
+    const ny = heights[b];
+    const bf = ny / 8.5;
+    const growth = growWhorledBranches({
+      axisX: 0.34 * bf * bf, axisZ: -0.2 * bf * bf, // on the bent trunk axis
+      y: ny, count: 1,
+      len: 1.15 + (b % 2) * 0.40 + b * 0.09, rad: 0.032,
+      pitch: b < 3 ? 0.14 : -0.2, pitchJit: 0.16,
+      droop: 0.85, jitter: 0.4,
+      yaw0: b * 2.4 + 0.8, card: null, rnd, // bare twigs — no needle cards
+    });
+    parts.push(...growth.strips);
   }
   const tip = new THREE.TetrahedronGeometry(0.16); // 4 tris
   const tp = tip.getAttribute('position') as THREE.BufferAttribute;
@@ -428,35 +493,6 @@ function displaceLobe(g: THREE.BufferGeometry, r: number, i: number, squash: num
   }
 }
 
-/** Scatter `count` leaf cards over the lobe surfaces, half-embedded ON them
- *  (placement replicates each lobe's own radial displacement along the card
- *  direction). Returns the card geometries. */
-function scatterLeafCards(lobes: Lobe[], count: number, w: number, hgt: number): THREE.BufferGeometry[] {
-  const out: THREE.BufferGeometry[] = [];
-  const pos = new THREE.Vector3();
-  const dir = new THREE.Vector3();
-  for (let q = 0; q < count; q++) {
-    let li = 0, acc = 0;
-    for (let i = 0; i < lobes.length; i++) { acc += lobes[i].r; if (q / count < acc / lobes.reduce((s, l) => s + l.r, 0)) { li = i; break; } }
-    const { r, lx, ly, lz, squash } = lobes[li];
-    const theta = fbm(leafNoise, q * 7.31 + 1.7, 3.3, 2) * Math.PI * 2;
-    const cosPhi = fbm(leafNoise, q * 5.17 - 2.9, 8.8, 2) * 2 - 1;
-    const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
-    dir.set(sinPhi * Math.cos(theta), cosPhi, sinPhi * Math.sin(theta));
-    const px = dir.x * r, py = dir.y * r, pz = dir.z * r;
-    const dLobe = (fbm(lobeNoise, (px + pz) * 0.5 + li * 9.13 + 3.7,
-                       (py - px) * 0.42 - li * 4.31, 3) - 0.5) * r * 0.40
-              + (rimNoise((px + pz) * 1.9 + li * 5.5,
-                          (py - px) * 1.7 - li * 2.9) - 0.5) * r * 0.12;
-    const ext = (r + dLobe) * (0.90 + fbm(leafNoise, q * 3.71, q * 9.23, 2) * 0.10);
-    pos.set(lx + dir.x * ext, ly + dir.y * ext * squash, lz + dir.z * ext);
-    const roll = (fbm(leafNoise, q * 8.41 + 5.5, q * 2.17 - 7.3, 2) - 0.5) * Math.PI * 2;
-    const sc = 0.75 + fbm(leafNoise, q * 6.13 - 1.1, q * 4.79 + 2.9, 2) * 0.55;
-    out.push(leafCard(w, hgt, pos, dir, roll, sc));
-  }
-  return out;
-}
-
 /** Join two merged halves into ONE geometry with two material groups: group 0
  *  = solid half (trunk/lobes/branch cards), group 1 = alpha-tested leaf
  *  cards. The broadleaf LOD0 material array is [solid, cards]; every other
@@ -478,54 +514,104 @@ function mergeTwoGroups(a: THREE.BufferGeometry, b: THREE.BufferGeometry): THREE
   return geo;
 }
 
+/** PHASE 21 broadleaf LOD0: the old 3-lobe icosahedron mass (240 tris of
+ *  smooth blob) became a real branch crown — 6 primary scaffolds grown by
+ *  treeLSystem (primary → 2 secondaries at golden-angle divergence → leaf-
+ *  cluster cards at every terminal + primary midpoint), ringed around a cut
+ *  1–2-lobe dark under-mass. The FAMILY shapes (round / oval-birch / wide oak)
+ *  now live in the scaffold reach + lobe envelope + card spread, measured
+ *  against the phase-20 h:w bands by the batch audit. */
 function buildBroadleafLod0(variant: number): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];   // solid group (0)
   const cardParts: THREE.BufferGeometry[] = []; // leaf-card group (1)
+  // Build-time seeded stream: deterministic per variant (house rule: seeded
+  // RNG only, never Math.random), isolated from every placement stream.
+  const rnd = mulberry32(0x5c0d + variant * 101);
   // Main trunk (24 tris), bent + THICK, base at y = 0.
   const trunk = new THREE.CylinderGeometry(0.22, 0.40, 3.1, 6, 2, true);
   trunk.translate(0, 1.55, 0);
   bendTrunk(trunk, 3.1, 0.15, -0.10);
   parts.push(prepSmooth(trunk));
-  // Two angled branch stubs (8 tris each): base ends inside the trunk, tips at
-  // the main lobe's lower surface.
-  for (let b = 0; b < 2; b++) {
-    const branch = new THREE.CylinderGeometry(0.055, 0.11, 2.0, 4, 1, true);
-    const sign = b === 0 ? 1 : -1;
-    branch.rotateZ(-sign * 0.25);
-    branch.translate(sign * 0.36, 3.90, sign * 0.07);
-    parts.push(prepSmooth(branch));
-  }
 
+  interface BroadCfg {
+    len0: number; droop: number; card: [number, number];
+    primPitch: [number, number]; apexY: number;
+  }
+  let cfg: BroadCfg;
   let lobes: Lobe[];
-  let splitY: number, topY: number, cards: number;
+  let splitY: number, topY: number;
   if (variant === 1) {
-    // (b) oval / vertical birch-poplar: stacked lobes + 2 bare branch cards
-    // below the canopy (Holma interior photo: visible bare branches).
-    lobes = [
-      { r: 2.00, lx: 0, ly: 5.90, lz: 0, squash: 0.90 },
-      { r: 1.70, lx: 0.90, ly: 7.60, lz: 0.35, squash: 0.92 },
-      { r: 1.00, lx: 0.35, ly: 8.80, lz: 0.10, squash: 0.95 },
-    ];
-    splitY = 5.4; topY = 9.9; cards = 20;
+    // (b) oval / vertical birch-poplar: UPRIGHT scaffolds (steep pitch, short
+    // reach), one tall under-lobe, 2 bare branch cards below the canopy
+    // (Holma interior photo: visible bare branches).
+    // PHASE 21 tuning (audit h:w): steeper scaffolds + narrower/taller
+    // under-lobe keep the vertical birch-poplar read (target ≈ 1.4–1.6;
+    // phase-20 measured 2.00, first L-system pass measured 1.24).
+    cfg = { len0: 1.45, droop: 0.55, card: [0.44, 0.85], primPitch: [0.92, 1.22], apexY: 8.45 };
+    lobes = [{ r: 1.50, lx: 0.16, ly: 6.85, lz: 0.08, squash: 1.0 }];
+    splitY = 5.4; topY = 9.6;
   } else if (variant === 2) {
-    // (c) wide irregular oak: three offset lobes, asymmetric spread.
+    // (c) wide irregular oak: long SWEEPING scaffolds (low pitch, long reach)
+    // + 2 offset lobes — the asymmetric wide spread of the photo's old oaks.
+    cfg = { len0: 2.30, droop: 0.34, card: [0.60, 0.75], primPitch: [0.42, 0.78], apexY: 8.30 };
     lobes = [
-      { r: 2.30, lx: 0, ly: 6.60, lz: 0, squash: 0.88 },
-      { r: 1.70, lx: 2.20, ly: 7.20, lz: -0.50, squash: 0.92 },
-      { r: 1.60, lx: -1.90, ly: 7.00, lz: 0.60, squash: 0.92 },
+      { r: 1.95, lx: 0, ly: 6.55, lz: 0, squash: 0.88 },
+      { r: 1.35, lx: 1.85, ly: 7.05, lz: -0.45, squash: 0.92 },
     ];
-    splitY = 5.8; topY = 9.4; cards = 24;
+    splitY = 5.8; topY = 9.4;
   } else {
-    // (a) round multi-lobe canopy (phase-19 character, widened to the photo
-    // height:width ≤1.6 band).
-    lobes = [
-      { r: 2.40, lx: 0, ly: 6.50, lz: 0, squash: 0.88 },
-      { r: 1.60, lx: 1.50, ly: 7.40, lz: -0.65, squash: 0.92 },
-      { r: 1.55, lx: -1.40, ly: 7.50, lz: 0.70, squash: 0.92 },
-    ];
-    splitY = 5.6; topY = 9.4; cards = 24;
+    // (a) round multi-lobe canopy: balanced scaffolds + central lobe mass.
+    cfg = { len0: 1.95, droop: 0.45, card: [0.55, 0.80], primPitch: [0.55, 0.92], apexY: 8.20 };
+    lobes = [{ r: 1.95, lx: 0, ly: 6.45, lz: 0, squash: 0.90 }];
+    splitY = 5.6; topY = 9.4;
   }
 
+  // 6 primary scaffolds from the trunk crown (roots on the BENT trunk axis at
+  // the trunk top): each = 1-segment primary (4 tris) + 2 one-segment
+  // secondaries (8 tris) + 3 leaf cards (2 tips + 1 primary midpoint, 6 tris).
+  // Totals: strips 6×12 = 72, tip cards 6×2×2 = 24 tris (audit-verified).
+  for (let k = 0; k < 6; k++) {
+    const az = k * 1.0472 + (rnd() - 0.5) * 0.55; // ~60° apart + jitter
+    const pitch = cfg.primPitch[0] + rnd() * (cfg.primPitch[1] - cfg.primPitch[0]);
+    const rootY = 2.75 + rnd() * 0.4;
+    const bf = THREE.MathUtils.clamp(rootY / 3.1, 0, 1);
+    const root: P3 = {
+      x: Math.cos(az) * 0.17 + 0.15 * bf * bf,
+      y: rootY,
+      z: Math.sin(az) * 0.17 - 0.10 * bf * bf,
+    };
+    const dir: P3 = {
+      x: Math.cos(az) * Math.cos(pitch),
+      y: Math.sin(pitch),
+      z: Math.sin(az) * Math.cos(pitch),
+    };
+    const growth = growBranchSystem({
+      depth: 1, children: 2, spread: 0.78,
+      droop: cfg.droop, jitter: 0.55,
+      primSegs: 1, secSegs: 1,
+      len0: cfg.len0 * (0.85 + rnd() * 0.3), rad0: 0.062,
+      lenFactor: 0.72, radFactor: 0.55,
+      // midCards needs a 2-segment primary (its midpoint IS the tip at
+      // primSegs 1) — the tip cards + under-lobe already close the canopy.
+      card: cfg.card, midCards: false, rnd,
+    }, root, dir);
+    parts.push(...growth.strips);
+    cardParts.push(...growth.cards);
+  }
+
+  // Apical closure (2 cards, 4 tris): the crown top must not read as a bare
+  // lobe ball floating above the branch crown — cards cap the mass.
+  for (let k = 0; k < 2; k++) {
+    const a = k * 2.7 + 0.9;
+    cardParts.push(clusterCard(
+      { x: Math.cos(a) * 0.42, y: cfg.apexY + k * 0.32, z: Math.sin(a) * 0.42 },
+      new THREE.Vector3(Math.cos(a), 0.4, Math.sin(a)).normalize(),
+      cfg.card[0] * 1.1, cfg.card[1], (rnd() - 0.5) * Math.PI, rnd,
+    ));
+  }
+
+  // Under-mass lobes (1–2 × 80 tris): the dark faceted core the branch crown
+  // rings — cut from the old 3-lobe 240-tri mass (phase 21 donation).
   for (let i = 0; i < lobes.length; i++) {
     const { r, lx, ly, lz, squash } = lobes[i];
     const g = new THREE.IcosahedronGeometry(r, 1);
@@ -535,9 +621,8 @@ function buildBroadleafLod0(variant: number): THREE.BufferGeometry {
     parts.push(prepFlat(g));
   }
 
-  // Leaf cards → group 1 (alpha-tested clumps); bare branch cards stay in the
-  // solid group (opaque bark quads, no alpha map).
-  cardParts.push(...scatterLeafCards(lobes, cards, 0.30, 0.44));
+  // Bare branch cards stay in the solid group (opaque bark quads, no alpha
+  // map); leaf cards ride group 1 (alpha-tested clumps).
   if (variant === 1) {
     // 2 bare branch cards below the canopy (4 tris): bark-baked by y; tops
     // just reach the lobe underside so the branches read attached, not floating.
@@ -597,6 +682,18 @@ function buildBroadleafLod1(variant: number): THREE.BufferGeometry {
   return geo;
 }
 
+/** Whorl-spec list from per-tier branch reach; the other fields are family
+ *  constants (node fraction, base width tapering up the tiers, pitch, turtle
+ *  droop, needle-card size). Keeps the getTreeGeometry call sites readable. */
+function whorlSpecs(
+  lens: number[], f: number, rad: number, pitch: number, droop: number,
+  card: [number, number],
+): WhorlSpec[] {
+  return lens.map((len, i) => ({
+    f, len, rad: rad * (1 - i * 0.06), pitch, droop, card,
+  }));
+}
+
 // ── variant cache (module-level, userData.shared; ChunkRing-safe) ─────────────
 const geoCache = new Map<string, THREE.BufferGeometry>();
 
@@ -614,7 +711,7 @@ export function getTreeGeometry(
     if (lod === 1) geo = buildConiferLod1(variant);
     else if (variant === 3) geo = buildDeadSpike();
     else if (variant === 1) {
-      // (b) broader fir, drooping/wavy tier rims, h:w ≈ 4.7
+      // (b) broader fir, drooping/wavy tier rims, audit h:w ≈ 5.8
       geo = buildConiferLod0(
         [
           { by: 1.50, th: 3.50, r: 0.72, yaw: 0.0 },
@@ -622,16 +719,27 @@ export function getTreeGeometry(
           { by: 4.70, th: 2.80, r: 0.50, yaw: 4.8 },
           { by: 6.30, th: 2.40, r: 0.39, yaw: 1.2 },
           { by: 7.90, th: 2.20, r: 0.28, yaw: 3.6 },
-        ], 3, 0.26, 0.22, false, CONIFER_BARK[1], 1.5, 10.1);
+        ],
+        // PHASE 21: drooping whorls (pitch −0.38, strong turtle droop) ring
+        // the wide fir skirts; needle-spray cards break the rim outline.
+        // Reach rides WELL OUTSIDE the skirts — the fir is the broad family
+        // (audit h:w ≈ 5.8 vs spruce ≈ 7.6), the whorls carry that read.
+        whorlSpecs([0.92, 0.80, 0.70, 0.58, 0.46], 0.28, 0.040, -0.38, 0.95, [0.46, 0.70]),
+        1, 0.26, 0.22, false, CONIFER_BARK[1], 1.5, 10.1, 0x3b29);
     } else if (variant === 2) {
-      // (c) broken-top spire, h:w ≈ 5.4 — missing top tier + ragged apex
+      // (c) broken-top spire, audit h:w ≈ 7.0 — missing top tier + ragged apex
       geo = buildConiferLod0(
         [
           { by: 1.60, th: 3.60, r: 0.56, yaw: 0.0 },
           { by: 3.30, th: 3.20, r: 0.47, yaw: 2.4 },
           { by: 5.00, th: 2.80, r: 0.38, yaw: 4.8 },
           { by: 6.60, th: 2.30, r: 0.30, yaw: 1.2 },
-        ], 3, 0.26, 0, true, CONIFER_BARK[2], 1.6, 9.8);
+        ],
+        // PHASE 21: whorls tucked INSIDE the skirt rims — the spire keeps the
+        // phase-20 tall silhouette (audit h:w ≈ 7.5–8.5, between fir and
+        // spruce); only the needle fringe breaks the outline.
+        whorlSpecs([0.42, 0.36, 0.31, 0.25], 0.25, 0.035, -0.10, 0.55, [0.26, 0.75]),
+        1, 0.26, 0, true, CONIFER_BARK[2], 1.6, 9.8, 0x4c31);
     } else {
       // (a) tall narrow spruce, h:w ≈ 6.0–6.5 (Krkonoše photo character)
       geo = buildConiferLod0(
@@ -641,7 +749,13 @@ export function getTreeGeometry(
           { by: 4.80, th: 2.90, r: 0.36, yaw: 4.8 },
           { by: 6.40, th: 2.40, r: 0.29, yaw: 1.2 },
           { by: 8.00, th: 2.00, r: 0.22, yaw: 3.6 },
-        ], 3, 0.26, 0, false, CONIFER_BARK[0], 1.5, 10.2);
+        ],
+        // PHASE 21: spruce whorls — near-horizontal pitch, moderate droop,
+        // reach trimmed INSIDE the skirt rims (audit h:w ≈ 8–9, the narrowest
+        // family, phase-20 measured 9.15): the needle cards peek through the
+        // wavy rim gaps instead of widening the silhouette.
+        whorlSpecs([0.42, 0.37, 0.32, 0.27, 0.21], 0.25, 0.032, -0.12, 0.55, [0.26, 0.75]),
+        1, 0.26, 0, false, CONIFER_BARK[0], 1.5, 10.2, 0x2a17);
     }
   } else {
     geo = lod === 1 ? buildBroadleafLod1(variant) : buildBroadleafLod0(variant);
@@ -657,61 +771,58 @@ export function getDeadSpikeGeometry(): THREE.BufferGeometry {
   return getTreeGeometry('conifer', 0, 3);
 }
 
-// ── FAR silhouette tier: ONE shared 4-tri jagged spike for both species ──────
-// UNTOUCHED by phase 20 (the ×60 far density + 4-tri geometry are committed;
-// the worst chunk sits at 884,634 tris with this tier exactly as below).
-// (follow-up #2: the 12-tri cone could not carry ×60 inside the 900k/chunk
-// line — at 4 tris the far band fits with ~24k headroom on the worst chunk.
-// ONE extra instanced draw per chunk covers the whole far band: species read
-// via instance tint + shape jitter, not geometry. Opaque, no leaf cards, no
-// decals, no wind sway (sub-pixel at 70–100 m; the spec marks it optional).
-// Same jagged-rim character as the LOD0 skirts, stronger amplitudes, on a
-// 3-sided frame: radial rim ±16%+, zig-zag hem (3 rim verts), apex lean,
-// darker/cooler baked tint (fog starts at 180 m — the far band gets none).
+// ── FAR billboard tier: ONE 2-tri canopy card per instance, both species ──────
+// PHASE 21 NATURE BATCH (task 2): the phase-19b opaque 4-tri jagged spike is
+// replaced by billboard impostor cards — 2-tri vertical quads with an
+// alpha-cutout canopy atlas (treeTextures.getFarCanopyAtlas: left half =
+// conifer, right half = broadleaf), species picked per instance by the SAME
+// rnd coin-flip stream as before, half selected in-shader by the per-instance
+// 'aHalf' attribute. The camera-facing billboard transform + headlight normal
+// live in vegetation.getFarMaterial's vertex injection — zero per-frame CPU
+// (everything derives from the baked instance matrices). The 4→2-tri swap
+// DONATES 2 tris × every far instance of the chunk (mountains worst chunk:
+// 34,684 × 2 = 69,368 tris) — that donation funds the LOD0 branch skeletons
+// inside the ≤900k/chunk line. FAR_FLAT per-track instance COUNTS stay
+// byte-identical (placement stream untouched); the far band remains ONE
+// instanced draw per chunk; no decals, no wind sway (sub-pixel at 70–100 m).
 
-const FAR_H = 9.0;   // m — silhouette height (continuity with the 12-tri cone)
-const FAR_R = 1.55;  // m — base radius
-const _farNoise = valueNoise2D(0x5c27, 32); // rim jitter (tileable, seeded)
+const FAR_H = 9.0;   // m — card height (continuity with the 12-tri cone / 4-tri spike)
+const FAR_R = 1.55;  // m — card half-width
 
-let farSilGeo: THREE.BufferGeometry | null = null;
-export function getFarSilhouetteGeometry(): THREE.BufferGeometry {
-  if (farSilGeo) return farSilGeo;
-  // Apex + 3 rim verts; rim jitter is a pure function of (angle, seed) so the
-  // duplicated non-indexed verts stay matched → watertight sides + cap.
-  const seed = 11.47;
-  const A = new THREE.Vector3(
-    (fbm(_farNoise, seed + 3.3, 7.7, 2) - 0.5) * 0.30,  // apex lean
-    FAR_H,
-    (fbm(_farNoise, seed - 5.1, 2.9, 2) - 0.5) * 0.30,
-  );
-  const rim: THREE.Vector3[] = [];
-  for (let k = 0; k < 3; k++) {
-    const a = (k / 3) * Math.PI * 2 + 0.4;
-    const nr = fbm(_farNoise, a * 1.9 + seed, k * 4.7 + seed, 2);
-    const kRad = 1 + 0.16 * (nr - 0.5) * 2 + 0.09 * (_farNoise(a * 5.3 + seed, k * 3.1 - seed) - 0.5) * 2;
-    const yJit = (fbm(_farNoise, a * 2.7 - seed, k * 6.1 + seed, 2) - 0.5) * 0.44; // zig-zag hem
-    rim.push(new THREE.Vector3(Math.cos(a) * FAR_R * kRad, yJit, Math.sin(a) * FAR_R * kRad));
-  }
-  // 3 side tris (CCW outward) + 1 down-facing cap tri = 4 tris, 12 verts.
-  // (Winding verified empirically: reversed from the naive angle-order —
-  // with Y-up XZ, angle-increasing rim order winds sides INWARD.)
-  const pos = new Float32Array(36);
-  const put = (i: number, v: THREE.Vector3) => { pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z; };
-  put(0, A); put(1, rim[1]); put(2, rim[0]);
-  put(3, A); put(4, rim[2]); put(5, rim[1]);
-  put(6, A); put(7, rim[0]); put(8, rim[2]);
-  put(9, rim[0]); put(10, rim[1]); put(11, rim[2]); // cap: reversed → faces down
+/** FRESH (non-shared) far billboard card geometry for ONE chunk: 2-tri
+ *  vertical quad, base at y = 0 (instance origin = ground contact), CCW
+ *  winding seen from +Z. Deliberately NOT userData.shared: the per-instance
+ *  'aHalf' attribute rides ON this geometry and chunk instance counts
+ *  differ, so it cannot be shared — ChunkRing disposes it on eviction. The
+ *  vegetation build loop fills aHalf per instance (species coin-flip from
+ *  the committed far stream, so placements stay byte-identical). */
+export function getFarBillboardGeometry(): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.computeVertexNormals(); // non-indexed → flat facets (jagged character)
-  // All-foliage bake (split below the lowest rim jitter); darker + cooler
-  // than LOD0 — baked darkening + instance tint are the only depth cues.
-  // Bloom rule: far tint stays ≤0.114 linear (baked dark, instance multiplier
-  // capped in vegetation.placeFar) — UNTOUCHED by phase 20: the far bake keeps
-  // its phase-19b hexes and skips the canopy AO ramp (ao = false), so the far
-  // vertex colours are byte-identical to the committed tier.
-  bakeBarkCanopy(geo, -0.5, FAR_H + 0.3, 0x14231a, 0x18291b, 0x3d6136, 0.16, false);
-  farSilGeo = geo;
-  farSilGeo.userData.shared = true;
-  return farSilGeo;
+  const w = FAR_R, h = FAR_H;
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+    -w, 0, 0,  w, 0, 0,  w, h, 0,    // tri 1 (CCW from +Z)
+    -w, 0, 0,  w, h, 0,  -w, h, 0,   // tri 2
+  ]), 3));
+  // uv: v = 0 at the base (ground) → 1 at the top (crown); the atlas draws
+  // crowns at the canvas top (flipY maps v = 1 → canvas row 0).
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([
+    0, 0,  1, 0,  1, 1,
+    0, 0,  1, 1,  0, 1,
+  ]), 2));
+  // +Z object-space normals: the far material's vertex injection overrides
+  // them with the view-space headlight normal (impostor convention); these
+  // exist so the attribute stays bound.
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([
+    0, 0, 1,  0, 0, 1,  0, 0, 1,
+    0, 0, 1,  0, 0, 1,  0, 0, 1,
+  ]), 3));
+  // All-foliage bake: base→crown gradient (dark base, brighter sun-lit top).
+  // Phase 21 LIFT: the old 0x14231a/0x18291b/0x3d6136 bake read near-black
+  // under instance tints — the brief demands "nothing pure black in day
+  // moods". Mid-dark yellow-greens stay far below the bloom threshold at
+  // peak instance tint; the canopy AO ramp is skipped (applyAO = false) —
+  // the far band's depth cue is the shader haze grade (vegetation
+  // getFarMaterial), not vertex AO.
+  bakeBarkCanopy(geo, -0.5, FAR_H + 0.3, 0x2a3d22, 0x2a3d22, 0x4a6b30, 0.14, false);
+  return geo;
 }

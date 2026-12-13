@@ -1,6 +1,6 @@
 # OUTRUN // 86
 
-![OUTRUN // 86 — City Lights in the rain at speed: raymarched screen-space reflections mirror the towers, lamps and neon across rain-slick asphalt, with camera-facing rain streaks, street-lamp light pools and grounded building bases](screenshot.jpeg)
+![OUTRUN // 86 — City Lights in the rain at speed: a white-and-blue metallic hero car runs rain-slick asphalt where raymarched screen-space reflections mirror the towers, lamps and neon, with lobed-crown street trees and clean street-lamp light pools](screenshot.jpeg)
 
 **Status: Week 14 of 14 — roadmap complete. Touch controls + PWA install,
 MP auto-reconnect, final soak and the evidenced launch checklist (see
@@ -259,3 +259,26 @@ a `?ws=` override wins; https → same-origin `wss://host/ws`; http → the dev 
 Localhost skips the probe entirely (the relay is optional in dev). `?mp=0` / `?mp=1` force
 the multiplayer entry off/on for testing; one failed probe on a static host logs a single
 benign WebSocket-error line in the console by design.
+
+**Phase 21 — operator triage + cars/nature realism (2026-12-13):** the lens
+flare that "multiplied" was screen-wide bright extraction stacking a ghost
+train per lit pixel — rebuilt as ONE sun-anchored source (single bright tap
+at the projected sun uv + 5 analytic ghosts + 1 gated streak, energy under 1
+linear, taps 22 → 2). Traffic runs on the right now (the spine side vector is
+the *left* normal — sign flip, proven on the 18 m street), and traffic
+collides: 3.0 m world gate, lateral impulse, startle brake, lane nudge, and
+a stopped player reads as an in-lane obstacle. Seven police defects fixed,
+including the two the operator felt most: cruisers materialising ahead on
+closed circuits, and a standstill surround that ground the parked car
+instead of pinning it (the surround now parks at 4.0–4.3 m — inside bust
+range, outside the body shell — and arrests); mode RESTART no longer carries
+the previous run's speed into the new mode. The hero car left its "pastel
+pee-mustard" (a vertex-count paint-routing bug picking the black grille trim)
+for three metallic liveries on physical paint over the per-mood PMREM —
+rosso + black, gunmetal + carbon weave, white + blue (`L` cycles) — and the
+cartoon trees became seeded L-system branching with 2-tri far-band imposters
+graded to the live fog colour, textured corridor-biased grass and extended
+contact-shadow decals. Draw audit max 663 ≤ 2,000, worst chunk 859,698 ≤
+900k, FAR placement byte-identical to phase 20, six-track soak 0/0, tsc
+strict clean; before/after evidence in `evidence/phase21/`, details in
+SOAK.md "Phase 21".

@@ -27,7 +27,7 @@ import { RapierVehicle, KNOBS } from './physics/vehicle';
 import { Car } from './cars/controller';
 import { applyEnvironment } from './cars/environment'; // phase 18 car IBL bake
 import { HandlingLab } from './dev/lab';
-import { TrafficFleet } from './ai/traffic';
+import { TrafficFleet, type TrafficPlayer } from './ai/traffic';
 import { RivalFleet, type RivalPersonality } from './ai/rivals';
 import { MPClient, probeRelay, RemoteFleet, SEND_INTERVAL } from './net/client';
 import { MostWanted } from './modes/mostWanted';
@@ -364,6 +364,13 @@ async function boot(): Promise<void> {
     resultShown = false;
     touch.setDragMode(modeId === 'drag');
 
+    // Phase 21: mode re-entry (pause RESTART, title→mode) must spawn at the
+    // line like a fresh world build. The chassis body survives across modes,
+    // so without this a restarting player carried the previous run's pose AND
+    // speed into the new mode (probe: 51 km/h coast straight into Most Wanted,
+    // where the rubber-band fleet then read as "cops acting very strange").
+    vehicle.reset(spine.def.spawnIndex);
+
     const info = modeInfo(modeId);
     if (modeId === 'mostWanted') {
       hud.setHeat(1);
@@ -426,7 +433,7 @@ async function boot(): Promise<void> {
     // Phase 18 — civvies + opposing flow ride along on EVERY stage track
     // (rural cruise band, roadWidth-derived lanes/counts, light grid city-only).
     // (Championship rounds already line traffic up inside startRound.)
-    if (spine.def.id !== 'drag' && !traffic) traffic = new TrafficFleet(scene, spine);
+    if (spine.def.id !== 'drag' && !traffic) traffic = new TrafficFleet(scene, spine, { vehicle });
   };
 
   /** Championship: line up round N's race on its venue track (§6.2). */
@@ -436,7 +443,7 @@ async function boot(): Promise<void> {
     if (spine.def.id !== trackId) rebuildWorld(TRACKS[trackId]);
     qr?.dispose(); qr = null;
     traffic?.dispose();
-    traffic = spine.def.id !== 'drag' ? new TrafficFleet(scene, spine) : null;
+    traffic = spine.def.id !== 'drag' ? new TrafficFleet(scene, spine, { vehicle }) : null;
     mode = 'drive';
     activeModeId = 'championship';
     applyMood(spine.def.mood);
@@ -490,6 +497,9 @@ async function boot(): Promise<void> {
     if (credits.isOpen) return; // Week 13: the credits overlay owns the keyboard
     if (e.code === 'Escape' || e.code === 'KeyP') { togglePause(); return; }
     if (e.code === 'Digit9') { setC64(!saveData.c64); return; } // §3.8 easter egg
+    // Phase 21: cycle the hero livery (rosso → gunmetal → bianco). Restyle is
+    // an on-demand material mutation — never per-frame, never a GLB reload.
+    if (e.code === 'KeyL') { car.cycleLivery(); return; }
     if (e.code === 'KeyM') {
       // Phase 18: cycle the chiptune song registry (theme ↔ MSS cover …).
       const next = SONG_IDS[(SONG_IDS.indexOf(saveData.settings.song) + 1) % SONG_IDS.length];
@@ -611,6 +621,9 @@ async function boot(): Promise<void> {
   applyAccessibility(); // Week 11: meta-save toggles live from the first frame
 
   const playerPos = new THREE.Vector3();
+  // Phase 21 — traffic contact snapshot (preallocated; the sim loop mutates
+  // it in place, so TrafficFleet never allocates per frame).
+  const trafficPlayer: TrafficPlayer = { pos: playerPos, arc: 0, lateral: 0, speed: 0 };
 
   const loop = new Loop(
     (dt) => {
@@ -635,9 +648,11 @@ async function boot(): Promise<void> {
         car.step(dt, input);
       }
       ring.setCarIndex(vehicle.sampleIndex);
+      // Phase 21: ONE chassis read feeds every consumer below (the mw/tt
+      // branches used to duplicate it; traffic contact needs it in all modes).
+      const t = vehicle.chassis.translation();
+      playerPos.set(t.x, t.y, t.z);
       if (mw) {
-        const t = vehicle.chassis.translation();
-        playerPos.set(t.x, t.y, t.z);
         const s = spine.surfaceAt(t.x, t.z, vehicle.sampleIndex);
         mw.update(dt, {
           idx: vehicle.sampleIndex,
@@ -649,12 +664,18 @@ async function boot(): Promise<void> {
       } else if (qr) {
         qr.update(dt, playerArc(), vehicle.forwardSpeed);
       } else if (tt && mode === 'drive') {
-        const t = vehicle.chassis.translation();
-        playerPos.set(t.x, t.y, t.z);
         tt.update(dt, playerArc(), playerPos, car.renderYaw, vehicle.forwardSpeed);
       }
       if (drag) drag.update(dt, playerArc());
-      traffic?.update(dt);
+      if (traffic) {
+        // Phase 21: signed lateral on the same basis police.signedLateral
+        // uses (surfaceAt only reports |offset|); arc from the sample table.
+        const sm = spine.samples[vehicle.sampleIndex];
+        trafficPlayer.arc = sm.s;
+        trafficPlayer.lateral = (playerPos.x - sm.x) * sm.sx + (playerPos.z - sm.z) * sm.sz;
+        trafficPlayer.speed = vehicle.forwardSpeed;
+        traffic.update(dt, trafficPlayer);
+      }
       // Week 7 — 20 Hz snapshot relay off the fixed sim clock (TDD §6): the
       // accumulator keeps the send rate steady through frame hitches.
       if (mp) {
@@ -684,6 +705,9 @@ async function boot(): Promise<void> {
       }
 
       sky.update(frameDt, car.renderPos, camera.position);
+      // Phase 21: hand the rig's live sun direction to the FX kit — the lens
+      // flare anchors on it instead of extracting every bright pixel.
+      kit.setSunWorld(sky.sunWorld);
       ridge.position.set(camera.position.x, ridge.position.y, camera.position.z);
       weather.update(frameDt, camera.position, car.renderPos); // particles follow the car; splash rides the road under it
       oceanT += frameDt;

@@ -1,15 +1,22 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackSpine } from '../world/track';
+import type { RapierVehicle } from '../physics/vehicle';
 
 // TDD §5.2 / Week 6 — civilian traffic + light phases; the ROAD & CIRCUIT
 // batch extends the fleet to OPPOSING FLOW on all six stage circuits. Civvies
-// are kinematic visual cars riding half the lanes each way: the player side
-// runs +s, the opposing side runs −s in the mirrored lanes (±W/8, ±3W/8 on a
-// 4-lane street — derived from roadWidth/lanes, nothing width-specific stays
-// hardcoded). Civvies are ATMOSPHERE ONLY: no rigid bodies and no player
-// collision (the chassis drives through them), which keeps the sim stable and
-// the cost trivial. A soft car-follow gap stops pile-ups.
+// are kinematic visual cars riding half the lanes each way, RIGHT-HAND
+// TRAFFIC (phase 21 operator fix: "traffic is on the wrong side"): the spine
+// side vector (tz, −tx) is the LEFT normal of travel (track.ts), so the
+// player-side flow (dir +1) rides NEGATIVE laterals and the opposing flow
+// (dir −1) positive ones — oncoming cars pass on the player's left, keeping
+// to their own right (±W/8, ±3W/8 on a 4-lane street, derived from
+// roadWidth/lanes, nothing width-specific stays hardcoded). Phase 21 also
+// ends the drive-through era: still no rigid bodies (sim stability stays),
+// but a world-space contact pass gives the player a cooldown-gated bump
+// impulse while the civvy startle-brakes and gets nudged out of the lane,
+// and a stopped player reads as an obstacle in car-follow. A soft car-follow
+// gap stops pile-ups.
 //
 // Deviation (2026-12-12): the original design had opposing traffic ignore the
 // light phases; the direction-aware mirrored scan below supersedes that —
@@ -48,12 +55,26 @@ const GREEN_T = 5.0, YELLOW_T = 1.2, RED_T = 4.0;
 const CYCLE = GREEN_T + YELLOW_T + RED_T;
 const COUNT_PER_M = 110;                  // ~1 civvy per 110 m of spine
 const COUNT_MIN = 12, COUNT_MAX = 24;
+// Phase 21 — player contact (world-space, cooldown-gated, no rigid bodies):
+// centre distance that reads as a bump, per-civvy cooldown, lateral impulse
+// scale (m/s × mass — gentler than the police PIT's 1.8), startle-brake
+// duration. CAR_MASS matches the police PIT constant (same chassis).
+const BUMP_DIST = 3.0;                    // m between car centres (4.4 × 1.8 shells)
+const BUMP_CD = 0.9;                      // s between bumps per civvy
+const BUMP_LAT = 0.5;                     // lateral kick, m/s-equivalent
+const STUN_T = 0.9;                       // s the bumped civvy brakes for
+const CAR_MASS = 1400;                    // kg — the dynamic chassis mass
 
 /** Lane centre for direction `dir` (+1 = player side, −1 = opposing), lane k.
  *  Derived from roadWidth/lanes: a 4-lane 18 m street → ±2.25 / ±6.75
- *  (±W/8, ±3W/8); the 2-lane drag strip would get ±W/4. */
+ *  (±W/8, ±3W/8); the 2-lane drag strip would get ±W/4.
+ *  Phase 21 SIGN FLIP (right-hand traffic): the spine side vector is the LEFT
+ *  normal of travel, so the player-side flow (dir +1) must sit at NEGATIVE
+ *  laterals (the driver's right) and the opposing flow at positive ones.
+ *  Before the flip, same-way civvies drove on the player's left while the
+ *  opposing stream ran up the player's own side (operator photo evidence). */
 function laneOffset(def: { roadWidth: number; lanes: number }, dir: 1 | -1, k: number): number {
-  return dir * (def.roadWidth / def.lanes) * (k + 0.5);
+  return -dir * (def.roadWidth / def.lanes) * (k + 0.5);
 }
 
 type LightState = 'green' | 'yellow' | 'red';
@@ -65,6 +86,17 @@ interface Civilian {
   speed: number;
   cruise: number;
   wheelSpin: number; // rad, baked into wheel instance matrices
+  stun: number;      // s of startle-brake left after a player bump (phase 21)
+}
+
+/** Per-frame player snapshot for the contact/obstacle logic. main.ts owns the
+ *  preallocated instance and mutates it in place — zero per-frame allocation
+ *  on this side (house rule). */
+export interface TrafficPlayer {
+  pos: THREE.Vector3;   // chassis world position
+  arc: number;          // spine arc length (m)
+  lateral: number;      // signed lateral offset (m, + = left of travel)
+  speed: number;        // m/s, signed forward
 }
 
 // Shared assets — one set, module-level, flagged so chunk/scene teardown never
@@ -244,6 +276,9 @@ const IDENTITY_Q = new THREE.Quaternion();
 export interface TrafficOpts {
   /** Override the derived fleet size (~1 civvy per 110 m, clamped 12–24). */
   civvyCount?: number;
+  /** Live player vehicle — enables the phase-21 bump contacts. Optional:
+   *  headless audits and the handling lab build fleets without one. */
+  vehicle?: RapierVehicle;
 }
 
 export class TrafficFleet {
@@ -252,6 +287,11 @@ export class TrafficFleet {
   private readonly civilians: Civilian[] = [];
   private readonly lightIdx: number[] = [];   // sample index of each intersection
   private phaseT = 0;
+  private readonly vehicle: RapierVehicle | undefined;
+  /** Phase 21 contact state, allocated once per fleet: civvy world positions
+   *  (place() writes them every frame) + per-civvy bump cooldowns. */
+  private civPos: Float32Array = new Float32Array(0);
+  private bumpCd: Float32Array = new Float32Array(0);
 
   private readonly paintMat: THREE.MeshPhysicalMaterial;
   /** One body + glass InstancedMesh per body variant (slot i → i % 3). */
@@ -270,6 +310,7 @@ export class TrafficFleet {
   constructor(scene: THREE.Scene, spine: TrackSpine, opts: TrafficOpts = {}) {
     this.scene = scene;
     this.spine = spine;
+    this.vehicle = opts.vehicle;
     const isCity = spine.def.id === 'city';
     const [cruiseMin, cruiseMax] = isCity ? CRUISE_CITY : CRUISE_RURAL;
     // ~1 civvy per 110 m of spine, clamped: short strips floor at 12, the
@@ -366,6 +407,8 @@ export class TrafficFleet {
     }
 
     // Civvies spread along the track, half each direction, wrapped on the fly.
+    this.civPos = new Float32Array(civvyCount * 3);
+    this.bumpCd = new Float32Array(civvyCount);
     for (let i = 0; i < civvyCount; i++) {
       const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
       this.civilians.push({
@@ -375,6 +418,7 @@ export class TrafficFleet {
         speed: 0,
         cruise: THREE.MathUtils.lerp(cruiseMin, cruiseMax, (i * 0.618) % 1),
         wheelSpin: 0,
+        stun: 0,
       });
       this.place(i);
     }
@@ -397,7 +441,7 @@ export class TrafficFleet {
     return d;
   }
 
-  update(dt: number): void {
+  update(dt: number, player?: TrafficPlayer): void {
     this.phaseT += dt;
     const st = this.state();
     redMat.emissiveIntensity = st === 'red' ? 4 : 0.12;
@@ -429,15 +473,61 @@ export class TrafficFleet {
           target = Math.min(target, o.speed * 0.9);
         }
       }
+      // Phase 21: the player reads as an obstacle in-lane — a stopped or slow
+      // car must not be run into (the old fleet drove through the chassis).
+      if (player) {
+        const d = c.dir > 0 ? this.gap(c.s, player.arc) : this.gap(player.arc, c.s);
+        if (d > 0 && d < 10 && Math.abs(player.lateral - c.lateral) < 1.6) {
+          target = Math.min(target, Math.max(0, player.speed) * 0.85);
+        }
+      }
+      // Phase 21: a bumped civvy brakes hard for the stun window (startle).
+      if (c.stun > 0) { c.stun -= dt; target = Math.min(target, 0); }
       c.speed += THREE.MathUtils.clamp(target - c.speed, -14 * dt, 7 * dt);
       c.s += c.dir * c.speed * dt;
       const L = this.spine.length;
       if (c.s >= L) c.s -= L;
       if (c.s < 0) c.s += L;
       c.wheelSpin -= (c.speed * dt) / 0.32;
+      if (this.bumpCd[i] > 0) this.bumpCd[i] -= dt;
       this.place(i);
     }
+    // Phase 21 — player contact pass (world-space distance, cooldown-gated).
+    if (player && this.vehicle) this.contactPass(player);
     this.flush();
+  }
+
+  /** One cooldown-gated bump per civvy: shove the player chassis laterally
+   *  away from the contact, kill some civvy speed, startle-brake it and nudge
+   *  it out of the player's lane. Impulse maths follows the police PIT
+   *  precedent (N·s = m/s × CAR_MASS); the impulse literal is event-gated by
+   *  BUMP_CD, not allocated per frame. */
+  private contactPass(player: TrafficPlayer): void {
+    const px = player.pos.x, pz = player.pos.z;
+    const chassis = this.vehicle!.chassis;
+    for (let i = 0; i < this.civilians.length; i++) {
+      if (this.bumpCd[i] > 0) continue;
+      const dx = px - this.civPos[i * 3];
+      const dz = pz - this.civPos[i * 3 + 2];
+      const d2 = dx * dx + dz * dz;
+      if (d2 > BUMP_DIST * BUMP_DIST || d2 < 1e-6) continue;
+      this.bumpCd[i] = BUMP_CD;
+      const c = this.civilians[i];
+      const d = Math.sqrt(d2);
+      const nx = dx / d, nz = dz / d;            // civvy → player, XZ
+      const lv = chassis.linvel();
+      chassis.applyImpulse({
+        x: lv.x * -0.05 + nx * BUMP_LAT * CAR_MASS,
+        y: 0,
+        z: lv.z * -0.05 + nz * BUMP_LAT * CAR_MASS,
+      }, true);
+      c.speed *= 0.45;
+      c.stun = STUN_T;
+      // Nudge the civvy away from the player's line, kept on the ribbon.
+      const half = this.spine.def.roadWidth / 2 - 1.2;
+      const away = Math.sign(c.lateral - player.lateral) || 1;
+      c.lateral = THREE.MathUtils.clamp(c.lateral + away * 0.45, -half, half);
+    }
   }
 
   /** Write civvy #i's instance matrices onto the ribbon at its arc + lane. */
@@ -450,6 +540,11 @@ export class TrafficFleet {
     const x = s.x + s.sx * c.lateral;
     const z = s.z + s.sz * c.lateral;
     const y = 0.02 + Math.sin(s.bank) * c.lateral;
+    // Phase 21: the contact pass reads world positions from here (no
+    // re-derivation); place() runs for every civvy every frame.
+    this.civPos[i * 3] = x;
+    this.civPos[i * 3 + 1] = y;
+    this.civPos[i * 3 + 2] = z;
     // Face the direction of travel: +s civvies read −tangent, opposing read +tangent.
     _q.setFromAxisAngle(_up, c.dir > 0 ? Math.atan2(-s.tx, -s.tz) : Math.atan2(s.tx, s.tz));
 

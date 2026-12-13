@@ -1072,6 +1072,138 @@ six-track soak **0/0** with 0 console errors; after-evidence in
 cleaner mid-phase — repaired with `npm rebuild` + a single `--no-save`
 optional-dep reinstall; `package.json`/`package-lock.json` untouched.
 
+## Phase 21 — operator bug triage + realism follow-through (2026-12-13)
+
+Operator message: "lens flares are multiplied somehow… There are so many
+bugs, problems and inconsistencies in the game that I'm not sure well ever
+get it well", plus the standing wish list: cooler metallic cars (red+black /
+gray metallic+carbon / white+blue), L-system trees, more ground-shadow
+detail, more screen effects, grass rendering, imposters for far details,
+right-side traffic, traffic collision, and cops that don't drive strange.
+This phase answers each with a named batch and a live-build assertion.
+
+**Lens flare rebuild (lensFlarePass.ts + renderer.ts + sky.ts):** the
+phase-18 pass extracted bright pixels SCREEN-WIDE at threshold 1.05 and
+spawned a 7-ghost train per source in superposition — in bright moods the
+sky itself passes the threshold, so every lit window, taillamp and the sun
+stacked its own ghosts + streak ridges: the "multiplication" and hard
+rectangular bands in the operator photos, and the blown-out title sun.
+Rebuilt as ONE anchored source: SkyRig exposes `sunWorld` (updated in
+place, zero-alloc), main hands it to `kit.setSunWorld`, and updateFx
+projects it to a screen uv with a facing + on-screen gate and ~5/s
+smoothing. The shader does exactly ONE bright tap at the sun's uv
+(occlusion is free — the tap reads whatever the terrain put there) and
+composites 5 analytic ghosts (3 soft discs + 2 aperture rings, no texture
+taps → no hard edges), a tight halo, and ONE anamorphic streak gated on
+luma ≥1.15. Energy stays under 1 linear (uIntensity 0.8, flare ×0.70,
+streak ×0.45) so ACES rolls it off instead of clipping. Taps: 2 worst case
+(was up to 22). New screen effects ride the existing grade pass: a
+uSpeed01-driven vignette deepening (+0.16 at 70 m/s) and a micro radial
+chromatic aberration (2 gated taps, ~1.5 px of split at top speed).
+
+**Right-side traffic (traffic.ts):** the spine side vector `(tz, −tx)` is
+the LEFT normal of travel (track.ts), so the old `laneOffset` put
+same-way civvies on the player's LEFT while the opposing stream ran up the
+player's own side — head-on reads (operator: "traffic is on the wrong
+side"). Sign flip: dir +1 → negative laterals (the driver's right), dir −1
+→ positive (they pass on the player's left, keeping to their own right).
+Live-build assertion on the 18 m 4-lane street: fleet laterals read
+dir +1 → −2.25/−3.15/−6.75, dir −1 → +2.25/+6.75.
+
+**Traffic collision (traffic.ts + main.ts):** civvies stay rigid-body-free
+(sim stability), but contact now exists: world-space distance gate (3.0 m
+centres) with a 0.9 s per-civvy cooldown; the player chassis takes a
+lateral impulse of 0.5 m/s × 1400 kg away from the contact (−5 %
+longitudinal), the civvy loses 55 % of its speed, startle-brakes for 0.9 s
+and is nudged 0.45 m away from the player's line (clamped to the ribbon).
+A stopped/slow player reads as an in-lane obstacle for car-follow (10 m
+window), so a bumped fleet doesn't grind into a halted car. main.ts hoists
+ONE per-frame chassis read into the preallocated `trafficPlayer` snapshot
+(zero per-frame allocation). Live-build assertion: a civvy placed 1.2 m
+right of the player's line ends its bump exactly −0.45 m further right,
+with bumpCd == stun decaying from the same event.
+
+**Police sanity (police.ts):** "the cops are driving and acting very
+strange" decomposed into five concrete defects, all fixed. (1) Spawns: the
+parity split materialised half the fleet 50 m AHEAD of the player and
+`start()`'s `> 60` threshold put the first cruiser 45 m ahead even on
+closed circuits — now behind-only (staggered −38/−52/−66), open-spine head
+fallback kept; live assertion on the closed city circuit: every chase unit
+reads behind the player (gapToPlayer +37…+66). (2) Overlap stacking: every
+unit tracked sLat·0.7 into the SAME line; a monotonic spawn counter now
+fans them across lane slots −1/0/+1 (±2.3 m) plus pairwise separation that
+pushes the target lateral when a neighbour is within 6 m / 1.9 m. (3)
+Reverse driving: a reversing player used to mirror the fleet; base speed
+clamps ≥0. (4) Kinematic shoving: the stand-off window was 2.5 samples
+(5 m) and fired only once the 4.6 m cruiser already overlapped the
+chassis; widened to 3.5 samples (7 m). (5) Seam bug: the roadblock hold
+compared raw indices (backwards on closed circuits near the seam); now
+idxGap-based. Roadblock units face the oncoming player (−tangent) and the
+R-respawn re-stages spread (staggered arc + slot) instead of stacking every
+cruiser on one sample. (6) Standstill grind: at a parked player the surround
+used to close to overlap and shove the chassis every step; the hold is now
+WORLD distance (4.4 m, not arc samples) with the lane fan narrowed to ±1.6 m
+and the pairwise push skipped, so the surround parks at 4.0–4.3 m — inside
+BUST_DIST 5, outside the ~4.5 m body shell — and a pinned player is still
+busted (live: two cruisers converge, hold, `result 'busted'`, chassis
+linvel [0,0]). (7) Mode re-entry: pause RESTART (and any title→mode start on
+a live page) carried the previous run's pose AND speed into the new mode —
+probe read 51 km/h coasting straight into Most Wanted, where the rubber-band
+fleet then read as "cops acting very strange"; `startMode` now resets the
+chassis to `spawnIndex` like a fresh world build (live: 48 km/h coast →
+0.00 m from spawn at 0 km/h).
+
+**Nature realism (vegetation.ts, treeModels.ts, treeTextures.ts,
+highlandProps.ts + new treeLSystem.ts):** cartoon cones and blobs replaced by
+seeded L-system branching — conifer LOD0 rebuilt as bent trunk + per-whorl
+crossed-quad branch strips + needle-spray tip cards (252/222 tris), dead
+spikes as five gravity-drooped bare whorls; broadleaf crowns as recursive
+scaffolds (6 primaries × 2 secondaries × tip cards) ringing a cut under-mass
+(204/208/284 tris, down from 324–328 blob masses — the rebuild DONATES tris).
+The far band's 4-tri jagged spikes became 2-tri spherical billboard imposters
+(view-space quad from the instance column, atlas-half UV, headlight normal)
+graded toward the LIVE fog colour (smoothstep 60→230 m ×0.6, never a
+hardcoded per-mood tint). Grass gained blade-slit textures + alphaTest and a
+corridor-biased density; contact decals extended to MID trees, rocks and the
+highland props (bales/hedges/posts/crates/barns) via a softer radial kit with
+per-instance alpha; the highland palette lifted out of near-black (hedge base
+#2f5228) and crates folded from up to 8 meshes into one InstancedMesh. Two
+pre-existing bugs fell out: broadleaf LOD1 carried a one-element material
+array on groupless geometry, which r187 `projectObject` renders as ZERO draws
+(338 mid broadleaves invisible in the worst mountain chunk), and bale/hedge
+materials lacked `userData.shared` (chunk eviction disposed + re-uploaded
+them every cycle). Worst-chunk tris mountains 859,698 / highland 831,742 ≤
+900k; veg draws/chunk 18→24, whole-chunk max 31; FAR_FLAT parity byte-
+identical (per-chunk counts AND instanceMatrix SHA-256 equal the phase-20
+baseline: 34,684×13 + 33,878 + 4,033); two-pass determinism hash IDENTICAL.
+
+**Cars (heroModel.ts, controller.ts):** the "pastel pee-mustard" was a
+routing bug — `classifyBody` picked the paint material by vertex count and
+the glossy-black grille trim (~6.2k tris) beat the body panels (~3.4k), so
+the panels landed in the dark-trim branch. Name-preference routing fixes it,
+and the paint is now a livery system: **rosso** (default, #c1121f metallic +
+satin-black spoiler/aero), **gunmetal** (#3a3e44 metallic + carbon-weave
+spoiler from a shared 128² canvas), **bianco** (albedo-capped white + racing
+blue), all on MeshPhysicalMaterial metalness 0.88–0.92 / roughness 0.22–0.26
+× shared grain / clearcoat 1.0 / envMapIntensity 1.4 so the per-mood PMREM
+actually reflects; `setLivery`/`cycleLivery` + the `L` keybind + HUD hint.
+Restyle is on-demand material mutation (zero per-frame alloc, no GLB reload);
++1 draw (the spoiler split mesh) inside budget; bianco stays under the bloom
+cap (lum ≤0.55 vs threshold 1.0).
+
+**Phase 21 verification (integration):** tsc strict clean at every
+checkpoint; live-build assertions — lane table (dir +1 → −2.25/−3.15/−6.75,
+dir −1 → +2.25/+6.75), contact nudge −0.45 exact with bumpCd == stun,
+pursuit behind-only with ±2.3 m slot fan, standstill surround holds at
+4.0–4.3 m and busts, restart spawns at the line; draw audit (one composer
+frame, `info.autoReset=false` + manual reset, same recipe as phase 18 §2):
+mountains 218 / city 663 / bay 171 / nordic 432 / desert 221 / highland 406
+≤ 2,000 (phase 20's 1,158 city peak used a different accumulation window);
+six-track soak 0/0 with 0 console errors across title/drive/pursuit/restart
+sessions; flare taps 22 → 2; offline chunk audit re-run on the integrated
+tree reproduces the nature numbers above. Screenshots in `evidence/phase21/`
+(before/after flare, per-livery title, six-track drive, speed FX).
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

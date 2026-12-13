@@ -286,6 +286,10 @@ export class SkyRig {
   private readonly pmrem: THREE.PMREMGenerator;
   private readonly envCache = new Map<MoodId, THREE.Texture>();
   private readonly tmpDir = new THREE.Vector3();
+  /** Phase 21 — live sun direction in world space, updated IN PLACE every
+   *  frame by update(). RenderKit stores this by reference (kit.setSunWorld)
+   *  to anchor the lens flare; never reallocated (zero-alloc house rule). */
+  readonly sunWorld = new THREE.Vector3();
   private mood: Mood = MOODS.night;
   private elapsed = 0;
 
@@ -394,6 +398,7 @@ export class SkyRig {
     this.dome.position.copy(cameraPos);
     this.addon.position.copy(cameraPos);
     sunDir(this.mood.sun.elevationDeg, this.mood.sun.azimuthDeg, this.tmpDir);
+    this.sunWorld.copy(this.tmpDir); // phase 21: flare anchor (see field doc)
     this.sun.position.copy(carPos).addScaledVector(this.tmpDir, 200);
     this.sun.target.position.copy(carPos);
     // Phase 8 fill: opposite azimuth, lifted — rims silhouettes off the sky.

@@ -38,6 +38,9 @@ interface Unit {
   contactCd: number;
   /** Post-pit peel-off timer (s): back away instead of riding the chassis. */
   peel: number;
+  /** Phase 21 lane-slot fan: −1 / 0 / +1 — chase units track offset lines
+   *  around the player instead of stacking on one point. */
+  slot: number;
 }
 
 interface Spike {
@@ -90,6 +93,8 @@ export class PoliceDirector {
   private prevNearest = 999;
   private spikeCd = 0;
   private running = false;
+  /** Phase 21: monotonic spawn counter fanning chase units across lane slots. */
+  private spawnSerial = 0;
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -161,16 +166,25 @@ export class PoliceDirector {
     this.evadeT = this.bustT = this.hotT = this.pursuitT = 0;
     this.prevNearest = 999;
     this.spikeCd = 0;
-    // Behind when there is road there; ahead near the track head (point-to-
-    // point spline has no geometry behind sample 0). Closed spines wrap the
-    // offset — there is always road behind.
-    this.spawnChase(this.wrapIdx(playerIdx > 60 ? playerIdx - 45 : playerIdx + 45));
+    // Phase 21: behind whenever road exists behind — closed spines ALWAYS
+    // (the ring wraps), open spines only past the head. The old `> 60`
+    // threshold spawned the first cruiser 45 m AHEAD on closed circuits too
+    // (operator: cops materialising in front of the view at pursuit start).
+    const openHead = !this.spine.def.closed && playerIdx <= 60;
+    this.spawnChase(this.wrapIdx(openHead ? playerIdx + 45 : playerIdx - 45));
   }
 
   /** Manual R respawn: re-stage units around the new position. */
   onPlayerReset(playerIdx: number): void {
+    // Phase 21: re-stage SPREAD (staggered arc + lane slot) — the old
+    // single-point restack dropped every cruiser onto the same sample.
+    let k = 0;
     for (const u of this.units) {
-      if (u.role === 'chase') u.idx = this.wrapIdx(playerIdx - 45);
+      if (u.role === 'chase') {
+        u.idx = this.wrapIdx(playerIdx - 38 - (k % 3) * 14);
+        u.lateral = u.slot * 2.3;
+        k++;
+      }
     }
     for (const sp of this.spikes) this.scene.remove(sp.group);
     this.spikes.length = 0;
@@ -214,7 +228,13 @@ export class PoliceDirector {
     let chase = 0;
     for (const u of this.units) if (u.role === 'chase') chase++;
     while (chase < want) {
-      this.spawnChase(this.wrapIdx(chase % 2 === 0 && p.idx > 60 ? p.idx - 45 : p.idx + 50));
+      // Phase 21: spawn BEHIND only, staggered per slot — the old parity
+      // split materialised half the fleet 50 m AHEAD of the player, which
+      // read as cops teleporting into view and brake-checking (operator:
+      // "the cops are driving and acting very strange"). Open spines at the
+      // head (no road behind) keep the +45 fallback.
+      const openHead = !this.spine.def.closed && p.idx <= 60;
+      this.spawnChase(this.wrapIdx(openHead ? p.idx + 45 : p.idx - 38 - (chase % 3) * 14));
       chase++;
     }
     while (chase > want) { // heat dropped: shed the newest unit
@@ -300,7 +320,9 @@ export class PoliceDirector {
     // Rubber-band: tail the player. gap = p.idx − u.idx (+ = player ahead), so
     // a POSITIVE gap means the unit has fallen BEHIND and must close; a
     // NEGATIVE gap means it overshot ahead and eases off to re-form the tail.
-    let target = p.speed;
+    // Phase 21: the base speed never goes negative — a reversing player used
+    // to make the whole fleet mirror-drive in reverse.
+    let target = Math.max(0, p.speed);
     if (gap > 25) target += 8;         // dropped behind: close the gap
     else if (gap < -20) target -= 6;   // overshot ahead: ease back
     // Bust range: a slow or stopped player gets SURROUNDED, not tailed —
@@ -309,19 +331,60 @@ export class PoliceDirector {
     u.speed = THREE.MathUtils.clamp(target, 0, 50);
     // Stand-off AT SPEED ONLY: a kinematic body overlapping the chassis stalls
     // it. At a standstill (bust range) closing in is exactly what we want.
-    if (p.speed >= 10 && Math.abs(gap) < 2.5) u.speed = Math.max(0, p.speed - 8);
+    // Phase 21: window widened 2.5 → 3.5 samples (5 → 7 m at the 2 m spine
+    // spacing) — the old edge fired only once the 4.6 m cruiser was already
+    // overlapping the chassis and shoving it every step.
+    if (p.speed >= 10 && Math.abs(gap) < 3.5) u.speed = Math.max(0, p.speed - 8);
+    // Phase 21: at a standstill the surround closes to CONTACT distance and
+    // HOLDS. A kinematic body overlapping the chassis shoves it every step,
+    // and bust needs close >= 2 — so with one unit (heat 1) the old code
+    // ground the parked player forever (operator: cops "very strange").
+    // The hold is WORLD distance, not arc: bust counts centre distance
+    // (BUST_DIST 5), so an arc-only hold plus a lane-slot offset parked the
+    // unit at ~5.1 m — outside bust range forever. 4.4 m sits inside the
+    // bust window and outside the ~4.5 m body-contact shell.
+    const standstill = p.speed < 10;
+    if (standstill && Math.hypot(gap * spacing, u.lateral - sLat) < 4.4) u.speed = 0;
     u.idx += (u.speed / spacing) * dt;
 
     // Roadblock moment belongs to the wall: chases phase through kinematic
     // walls and would otherwise park nose-to-tail in the player's approach.
+    // Phase 21: idxGap instead of raw indices — on closed circuits the raw
+    // comparison read seam-adjacent samples backwards (wall near idx ~0 vs
+    // player near ~2300 looked "behind", so the hold never fired).
     const wall = this.units.find((b) => b.role === 'block');
-    if (wall && wall.idx > p.idx - 10 && u.idx > p.idx - 8) u.idx = p.idx - 8;
+    if (wall) {
+      const wg = this.idxGap(p.idx, wall.idx);   // + = wall ahead of player
+      const ug = this.idxGap(u.idx, p.idx);      // + = player ahead of unit
+      if (wg > -6 && wg < 60 && ug > 0 && ug < 8) u.idx = this.wrapIdx(p.idx - 8);
+    }
 
     // Pit attempts (§5.2 heat 3): close enough → match the player's line.
     const pit = this.heat >= PIT_HEAT && Math.abs(gap) < 6;
-    const targetLat = pit
+    // Phase 21: lane slots + pairwise separation. Every unit used to track
+    // sLat·0.7 into the SAME line, so a 3-cruiser heat stacked nose-to-tail
+    // on the player's bumper (operator: cops "acting very strange"). Slots
+    // fan the field ±2.3 m around the tracked line; a close neighbour pushes
+    // the target further out before the bodies overlap.
+    // Phase 21: standstill surround narrows the fan to ±1.6 m (world hold
+    // 4.4 m + 1.6 m fan = 4.68 m, still inside BUST_DIST 5) and skips the
+    // pairwise push — every unit converging on one line would otherwise
+    // shove itself back out of bust range.
+    let targetLat = pit
       ? sLat
-      : THREE.MathUtils.clamp(sLat * 0.7, -half, half);
+      : standstill
+        ? THREE.MathUtils.clamp(sLat + u.slot * 1.6, -half, half)
+        : THREE.MathUtils.clamp(sLat * 0.7 + u.slot * 2.3, -half, half);
+    if (!pit && !standstill) {
+      for (const o of this.units) {
+        if (o === u || o.role !== 'chase') continue;
+        if (Math.abs(this.idxGap(u.idx, o.idx)) * spacing < 6 &&
+            Math.abs(o.lateral - targetLat) < 1.9) {
+          targetLat += targetLat >= o.lateral ? 1.4 : -1.4;
+        }
+      }
+      targetLat = THREE.MathUtils.clamp(targetLat, -half, half);
+    }
     u.lateral += THREE.MathUtils.clamp(targetLat - u.lateral, -3 * dt, 3 * dt);
 
     this.placeUnit(u);
@@ -374,7 +437,12 @@ export class PoliceDirector {
     const z = s.z + s.sz * u.lateral;
     u.body.setNextKinematicTranslation({ x, y: 0.55, z });
     u.group.position.set(x, 0, z);
-    u.group.rotation.y = Math.atan2(-s.tx, -s.tz);
+    // Phase 21: roadblock units face the ONCOMING player (−tangent, the same
+    // yaw convention opposing traffic uses) — a wall parked facing away reads
+    // as a traffic jam, not a barricade.
+    u.group.rotation.y = u.role === 'block'
+      ? Math.atan2(s.tx, s.tz)
+      : Math.atan2(-s.tx, -s.tz);
   }
 
   private unitPos(u: Unit, out: THREE.Vector3): THREE.Vector3 {
@@ -397,7 +465,9 @@ export class PoliceDirector {
     );
     const group = buildCruiserMesh(this.mats);
     this.scene.add(group);
-    this.units.push({ body, group, idx: clamped, lateral: 0, speed: 0, role: 'chase', contactCd: 0, peel: 0 });
+    // Phase 21: lane-slot fan (−1 / 0 / +1) from a monotonic spawn counter.
+    const slot = (this.spawnSerial++ % 3) - 1;
+    this.units.push({ body, group, idx: clamped, lateral: slot * 2.3, speed: 0, role: 'chase', contactCd: 0, peel: 0, slot });
   }
 
   private spawnRoadblock(playerIdx: number): void {
@@ -420,7 +490,7 @@ export class PoliceDirector {
       this.physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.95, 0.4, 2.1), body);
       const group = buildCruiserMesh(this.mats);
       this.scene.add(group);
-      this.units.push({ body, group, idx, lateral: lat, speed: 0, role: 'block', contactCd: 0, peel: 0 });
+      this.units.push({ body, group, idx, lateral: lat, speed: 0, role: 'block', contactCd: 0, peel: 0, slot: 0 });
     }
   }
 

@@ -3,13 +3,29 @@
 // TREES-REALISM batch: the two tree species get procedural multi-tier
 // geometry from treeModels.ts, a density multiplier, and static distance
 // LOD/culling — see the LOD block below the scatter-grid constants.
-// PHASE 20 TREES BATCH (this pass): shape variants per species (treeModels),
-// outlier size distribution + independent width/height anisotropy, photo-range
-// per-instance colour variance (setPhotoTint below; photo measurements cited
-// there and in treeModels/treeTextures), foliage needle-streak + leaf-cluster
-// alpha textures and canopy vertex AO (treeTextures.ts). Densities, FAR_FLAT,
-// the far tier, corridor clearance and the grass/bush/rock look are UNTOUCHED;
-// per-species instance counts are byte-parity with phase 19b (audit-verified).
+// PHASE 20 TREES BATCH: shape variants per species (treeModels), outlier size
+// distribution + independent width/height anisotropy, photo-range per-instance
+// colour variance (setPhotoTint below; photo measurements cited there and in
+// treeModels/treeTextures), foliage needle-streak + leaf-cluster alpha textures
+// and canopy vertex AO (treeTextures.ts).
+// PHASE 21 NATURE BATCH (this pass — operator: "Trees look like someting from
+// a cartoon... add some more ground shadow details... and some grass
+// rendering. use imposters for far away details make it realistic and
+// beautiful go go."):
+//  • L-system branch skeletons + needle-spray/leaf card kits ride the LOD0
+//    trees (treeModels + treeLSystem + treeTextures) — conifer LOD0 variants
+//    gain a second material group (+3 draws worst forest chunk);
+//  • the FAR tier swaps its 4-tri spike for 2-tri camera-facing canopy-atlas
+//    impostor cards (getFarBillboardGeometry + getFarMaterial injections);
+//    the 2-tri donation funds the LOD0 upgrade inside the 900k/chunk line;
+//  • grass: blade-clump alpha texture + per-instance hue/lightness jitter +
+//    corridor-biased density (grassCorridorBias — readable at 60 m/s);
+//  • contact decals extend to MID trees + rocks, with a softer radial
+//    texture, per-instance size/alpha variation and polygon offset (task 4);
+//    the soft material is exported for highlandProps roadside decals.
+// FAR_FLAT per-track instance COUNTS stay byte-identical (the far placement
+// stream is untouched, call-for-call); tree-stream counts were already
+// weight-driven and never move (grass count shifts stay inside ±10%).
 //
 // ── Integrator wiring (this module NEVER self-schedules) ─────────────────────
 // 1. BUILD — inside the ChunkBuilder (main.ts), for every non-drag track:
@@ -20,10 +36,11 @@
 //    InstancedMeshes: grass/bush/rock one each + ONE far-silhouette mesh +
 //    1 contact-decal mesh + tree variant meshes (PHASE 20: each species×band
 //    offers its silhouette variants as separate instanced meshes sharing ONE
-//    material per species per band — broadleaf LOD0 meshes carry TWO material
-//    groups (solid lobes + alpha-tested leaf cards), i.e. 2 draws each).
-//    Worst forest chunk ≈ 21 draws (see the phase-20 batch report); the
-//    2,000-draw cap is nowhere near. Every geometry/material/
+//    material per species per band — broadleaf LOD0 AND conifer LOD0 meshes
+//    carry TWO material groups (solid + alpha-tested cards), i.e. 2 draws
+//    each; the dead spike stays single-group). Worst forest chunk ≈ 24 draws
+//    (phase 20: 21; +3 conifer card groups); the 2,000-draw cap is nowhere
+//    near. Every geometry/material/
 //    texture is module-cached and flagged userData.shared, so ChunkRing
 //    teardown never disposes what the next chunk reuses.
 // 2. FRAME — call updateWind(elapsedSeconds) ONCE per render frame, next to
@@ -56,14 +73,17 @@ import type { TrackSpine } from './track';
 import { heightAt, slopeAt, mulberry32 } from './terrain';
 import { fbm, valueNoise2D, makeWeatheringMask, makeNormalFromHeight } from '../render/textures';
 import type { Noise2D } from '../render/textures';
-import { getContactGeometry, makeContactMaterial } from './lightPool';
+import { getContactGeometry } from './lightPool';
 import { zoneMixAt, zoneAt } from './zones';
 import type { VegMix, ZoneParams, ZoneResolver } from './zones';
 import {
-  getTreeGeometry, TREE_VARIANT_COUNTS, getFarSilhouetteGeometry,
+  getTreeGeometry, TREE_VARIANT_COUNTS, getFarBillboardGeometry,
 } from './treeModels';
 import type { TreeSpecies } from './treeModels';
-import { getNeedleStreakTexture, getLeafClusterTexture } from './treeTextures';
+import {
+  getNeedleStreakTexture, getLeafClusterTexture, getNeedleSprayTexture,
+  getGrassBladeTexture, getFarCanopyAtlas,
+} from './treeTextures';
 
 export type SpeciesKey = keyof VegMix;
 
@@ -89,14 +109,17 @@ const SLOPE_MAX = 0.5;             // reject steeper ground (brief: > 0.5)
 // time per candidate cell (no per-frame work, no camera dependency):
 //   NEAR  |lat| ≤ NEAR_LAT_MAX  → LOD0 full geometry (treeModels detailed)
 //   MID   ≤ MID_LAT_MAX         → LOD1 simple geometry (reduced tiers/blobs)
-//   FAR   beyond MID_LAT_MAX    → silhouette tier (follow-up #2): ONE shared
-//                                 4-tri jagged spike mesh (both species in a
-//                                 single draw, tinted apart) at the per-track
-//                                 FAR_FLAT density — the horizon reads as a
-//                                 solid forest wall out to the terrain edge.
-//                                 Opaque only (no alpha), no leaf cards, no
-//                                 decals, no sway.
-// Mid trees skip contact decals (subtle at 40 m+, saves ~18 tris each).
+//   FAR   beyond MID_LAT_MAX    → impostor tier (phase 21 task 2): ONE 2-tri
+//                                 camera-facing canopy-atlas card per instance
+//                                 (both species in a single draw, atlas half
+//                                 picked by the same rnd coin-flip as before)
+//                                 at the per-track FAR_FLAT density — the
+//                                 horizon reads as a solid forest wall out to
+//                                 the terrain edge, now haze-graded toward the
+//                                 mood's fog colour by distance. No decals,
+//                                 no sway (sub-pixel at 70–100 m).
+// Mid trees get contact decals too (phase 21 task 4: ground-shadow detail is
+// wanted out to the mid band; the decal stream stays ONE draw per chunk).
 const TREE_DENSITY_MULT = 3.75;
 const NEAR_LAT_MAX = 42;   // m — full-detail band edge
 const MID_LAT_MAX = 68;    // m — simple-band edge; beyond = far silhouette
@@ -252,9 +275,11 @@ function setPhotoTint(
 
 // ── species geometries (module-cached, userData.shared) ──────────────────────
 
-/** Grass tuft: 3 crossed tapered blade planes (DoubleSide, no alpha), base at
- *  y = 0, near-white luminance gradient so instanceColor (zone grass tint)
- *  dominates the hue. ~18 tris. */
+/** Grass tuft: 3 crossed tapered blade planes (DoubleSide), base at y = 0,
+ *  near-white luminance gradient so instanceColor (zone grass tint) dominates
+ *  the hue. PHASE 21: the planes now carry the blade-clump alpha texture
+ *  (treeTextures.getGrassBladeTexture) — each plane reads as a cluster of
+ *  individual blades instead of a solid tapered sheet. ~18 tris (unchanged). */
 let grassTuftGeo: THREE.BufferGeometry | null = null;
 function getGrassTuftGeometry(): THREE.BufferGeometry {
   if (grassTuftGeo) return grassTuftGeo;
@@ -382,6 +407,11 @@ function getGrassMaterial(): THREE.MeshStandardMaterial {
   if (!grassMatV) {
     grassMatV = new THREE.MeshStandardMaterial({
       vertexColors: true, roughness: 0.9, side: THREE.DoubleSide,
+      // PHASE 21 task 3: blade-clump alpha cutout (same single draw — alpha
+      // test, no transparency sort). The tuft's own tip taper narrows the UV
+      // span, compounding the per-blade read at 60 m/s.
+      map: getGrassBladeTexture(),
+      alphaTest: 0.5,
     });
     grassMatV.userData.shared = true;
     addWindSway(grassMatV, 0.15);
@@ -448,23 +478,113 @@ function getBroadleafCardMaterial(): THREE.MeshStandardMaterial {
   return broadleafCardMatV;
 }
 
-/** Material(s) for one tree variant mesh: [solid] for conifer (any tier) and
- *  broadleaf LOD1; [solid, cards] for broadleaf LOD0 (geometry groups). */
-function treeMaterials(key: TreeSpecies, tier: number): THREE.Material | THREE.Material[] {
-  if (key === 'conifer') return getConiferMaterial();
+let coniferCardMatV: THREE.MeshStandardMaterial | null = null;
+/** PHASE 21 needle-spray card material (conifer LOD0 group 1): alpha-tested
+ *  radial needle tufts (treeTextures.getNeedleSprayTexture) ride the
+ *  treeLSystem whorl-branch tips — the skirt-cone rims get an organic needle
+ *  fringe instead of the smooth-cone cartoon read. Same wind sway as the
+ *  solid half (cards and skirts move as one crown); DoubleSide so a card
+ *  never vanishes viewed from behind. */
+function getConiferCardMaterial(): THREE.MeshStandardMaterial {
+  if (!coniferCardMatV) {
+    coniferCardMatV = new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.9,
+      map: getNeedleSprayTexture(),
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+    });
+    coniferCardMatV.userData.shared = true;
+    addWindSway(coniferCardMatV, 0.011);
+  }
+  return coniferCardMatV;
+}
+
+/** Material(s) for one tree variant mesh: [solid] for conifer LOD1 and
+ *  broadleaf LOD1; [solid, cards] for the LOD0 bands (geometry groups —
+ *  phase 21: conifer LOD0 joins broadleaf LOD0 with needle cards). The dead
+ *  spike (conifer tier-0 variant 3) ships ONE merged geometry with NO groups,
+ *  and r187's projectObject pushes NOTHING for a material array on groupless
+ *  geometry (no material[0] fallback — three.module.js WebGLRenderer
+ *  projectObject) — hence the variant parameter: the dead spike must get the
+ *  bare solid material or it renders zero draws. */
+function treeMaterials(
+  key: TreeSpecies, tier: number, variant: number,
+): THREE.Material | THREE.Material[] {
+  if (key === 'conifer') {
+    return tier === 0 && variant !== 3
+      ? [getConiferMaterial(), getConiferCardMaterial()]
+      : getConiferMaterial();
+  }
+  // PHASE 21 BUG FIX (pre-existing, phase 20): LOD1 returned
+  // [getBroadleafMaterial()] — a ONE-element array on groupless geometry,
+  // which r187 renders as ZERO draws (the audit's group-aware draw
+  // accounting caught 98/127/113 invisible mid broadleaves in the worst
+  // mountain chunk). A bare material goes through the material.visible
+  // branch and draws.
   return tier === 0
     ? [getBroadleafMaterial(), getBroadleafCardMaterial()]
-    : [getBroadleafMaterial()];
+    : getBroadleafMaterial();
 }
 
 let farMatV: THREE.MeshStandardMaterial | null = null;
-/** FAR silhouette material: vertex colours only — no normal/roughness maps
- *  (thousands of horizon instances earn cheaper fragments), no wind sway
- *  (sub-pixel at 70–100 m; the spec marks sway optional). Opaque, fog-aware. */
+/** PHASE 21 FAR impostor material (task 2): the 512² canopy atlas
+ *  (treeTextures.getFarCanopyAtlas) + alpha cutout on 2-tri cards. Three
+ *  vertex-stage injections — all zero per-frame CPU (everything derives from
+ *  the baked instance matrices):
+ *   1. aHalf → atlas UV shift: vMapUv.x = vMapUv.x·0.5 + aHalf·0.5 picks the
+ *      conifer (left) or broadleaf (right) half per instance.
+ *   2. project_vertex → spherical billboard: the instance translation +
+ *      per-axis scale survive (column lengths — rotation-invariant), the
+ *      baked yaw/tilt drops out, and the quad is built in VIEW space so
+ *      every card faces the camera. Random-yaw quads would vanish edge-on
+ *      (~6% of instances as slivers); this never does, at zero CPU.
+ *   3. defaultnormal_vertex → headlight normal (0,0,1 view): impostor
+ *      convention — lighting must not depend on the discarded yaw.
+ * Fragment: after <fog_fragment>, a distance haze grade mixes toward the
+ * LIVE scene fogColor (sky.ts owns it per mood — never hardcoded here) with
+ * smoothstep(60, 230, vFogDepth)·0.6: the band's ~68 m inner edge stays
+ * clean (MID trees carry through) and by 200 m+ the card is ~54% fog
+ * colour — "nothing pure black in day moods" (the day fog colours are
+ * bright; night moods still darken because the Standard shading multiplies
+ * by sun/ambient before the haze mix). No wind sway (sub-pixel at 70–100 m;
+ * the spec marks sway optional). */
 function getFarMaterial(): THREE.MeshStandardMaterial {
   if (!farMatV) {
-    farMatV = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+    farMatV = new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.95,
+      map: getFarCanopyAtlas(),
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+    });
     farMatV.userData.shared = true;
+    farMatV.onBeforeCompile = (shader) => {
+      shader.vertexShader = 'attribute float aHalf;\n' + shader.vertexShader
+        .replace('#include <uv_vertex>', `#include <uv_vertex>
+        #ifdef USE_MAP
+          vMapUv.x = vMapUv.x * 0.5 + aHalf * 0.5;
+        #endif`)
+        .replace('#include <project_vertex>', `
+          // Spherical billboard: instance origin in view space, then the
+          // quad offset in view-space XY scaled by the instance's per-axis
+          // scale. mvPosition stays in scope for <fog_vertex> (vFogDepth).
+          vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          float farSx = length((modelViewMatrix * instanceMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
+          float farSy = length((modelViewMatrix * instanceMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+          mvPosition.xy += transformed.xy * vec2(farSx, farSy);
+          gl_Position = projectionMatrix * mvPosition;`)
+        .replace('#include <defaultnormal_vertex>', `
+          // Headlight normal (view space): the impostor faces the camera by
+          // construction; ignore objectNormal (yaw is discarded above).
+          vec3 transformedNormal = vec3(0.0, 0.0, 1.0);`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <fog_fragment>', `#include <fog_fragment>
+        #ifdef USE_FOG
+          // Mood-haze grade: distance → horizon-haze mix (fogColor is the
+          // live per-mood scene fog, refreshed by the renderer every frame).
+          float farHaze = smoothstep(60.0, 230.0, vFogDepth) * 0.6;
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, farHaze);
+        #endif`);
+    };
   }
   return farMatV;
 }
@@ -479,9 +599,92 @@ function getRockMaterial(): THREE.MeshStandardMaterial {
   return rockMatV;
 }
 
+// ── PHASE 21 soft contact-shadow kit (task 4) ─────────────────────────────────
+// The old kit (lightPool.makeContactMaterial(0.38) on the 0.85/0.32/0 radial)
+// read as a hard dark ellipse at close range. The new kit: a 256² softer
+// radial (wide penumbra, noise-broken rim) + per-instance ALPHA via
+// instanceColor (grey multiplier → diffuseColor.a, injected below) +
+// polygon offset so the pool never z-fights the heightfield on slopes.
+// EXPORTED for highlandProps (roadside props get the same grounding —
+// vegetation never imports highlandProps, so there is no import cycle).
+
+let softContactTex: THREE.CanvasTexture | null = null;
+/** Softer radial ground-shadow texture: 0.80 core → 0.46 at r = 0.55 → 0 at
+ *  the rim (lightPool's ramp drops to 0.32 by r = 0.45 — a hard stamp), with
+ *  an angular noise term breaking the circular symmetry and a blotchy
+ *  interior ("more ground shadow details" — a perfect ellipse reads stamped,
+ *  a broken one reads cast). Seeded, deterministic, userData.shared. */
+function getSoftContactTexture(): THREE.CanvasTexture {
+  if (softContactTex) return softContactTex;
+  const size = 256;
+  const noise = valueNoise2D(0x4e93, 32);
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const inv = 1 / size;
+  for (let y = 0; y < size; y++) {
+    const vy = (y + 0.5) * inv * 2 - 1; // −1 … 1 across the disc
+    for (let x = 0; x < size; x++) {
+      const vx = (x + 0.5) * inv * 2 - 1;
+      const r = Math.hypot(vx, vy);
+      let a = 0;
+      if (r < 1) {
+        // Gentler penumbra than lightPool's radial: wide soft core, long
+        // mid falloff, zero only at the very rim.
+        a = r < 0.55
+          ? THREE.MathUtils.lerp(0.80, 0.46, r / 0.55)
+          : 0.46 * (1 - (r - 0.55) / 0.45);
+        // Noise-broken rim (angular) + blotchy interior (cartesian).
+        const ang = Math.atan2(vy, vx);
+        a *= 0.72 + 0.28 * noise(Math.cos(ang) * 3.1 + 5.2, Math.sin(ang) * 3.1 + r * 4.4);
+        a *= 0.88 + 0.12 * noise(vx * 5.3 + 1.9, vy * 5.3 - 3.7);
+      }
+      const o = (y * size + x) * 4;
+      img.data[o] = 255; img.data[o + 1] = 255; img.data[o + 2] = 255;
+      img.data[o + 3] = Math.round(THREE.MathUtils.clamp(a, 0, 1) * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  softContactTex = new THREE.CanvasTexture(c);
+  softContactTex.userData.shared = true;
+  return softContactTex;
+}
+
 let vegContactMat: THREE.MeshBasicMaterial | null = null;
-function getVegContactMaterial(): THREE.MeshBasicMaterial {
-  if (!vegContactMat) vegContactMat = makeContactMaterial(0.38);
+/** Soft contact-shadow material (shared: vegetation decals + highlandProps
+ *  roadside decals). Colour is a dark sky-bounce green-grey, NOT pure black
+ *  (pure-black pools read stamped-on). instanceColor grey = per-instance
+ *  alpha multiplier read into diffuseColor.a by the injected fragment line
+ *  (USE_COLOR is defined in the fragment stage by instancingColor; every
+ *  consumer of this material sets instanceColor). polygonOffset pulls the
+ *  pool toward the camera so slope intersections never z-fight the
+ *  heightfield. depthWrite off + transparent: normal blending, no sort
+ *  artefacts (same contract as lightPool's kit). */
+export function getVegContactMaterial(): THREE.MeshBasicMaterial {
+  if (!vegContactMat) {
+    vegContactMat = new THREE.MeshBasicMaterial({
+      color: 0x0a0d08,
+      transparent: true,
+      opacity: 0.5,
+      map: getSoftContactTexture(),
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -4,
+    });
+    vegContactMat.userData.shared = true;
+    vegContactMat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        #ifdef USE_COLOR
+          // Per-instance alpha (task 4): instanceColor grey → opacity.
+          diffuseColor.a *= vColor.r;
+        #endif`,
+      );
+    };
+  }
   return vegContactMat;
 }
 
@@ -544,21 +747,40 @@ function buildCandidates(
   return out;
 }
 
+/** PHASE 21 task 3 grass corridor bias (operator: "some grass rendering ...
+ *  readable at 60 m/s"): tuft density peaks beside the racing line (×1.55
+ *  inside |lat| ≤ 28 m), eases to ×1.0 through the mid strip and thins to
+ *  ×0.62 under the far forest wall (|lat| ≥ 70) — there tufts are sub-pixel
+ *  anyway and canopy shade genuinely suppresses grass. Smoothstep blends keep
+ *  the density field continuous (no banding rings around the road). Grass
+ *  has its own isolated stream (salt 101) and weight-driven counts, so the
+ *  redistribution never touches the tree/far parity streams. */
+function grassCorridorBias(absLat: number): number {
+  const near = THREE.MathUtils.smoothstep(absLat, 28, 50); // 0 → 1
+  const far = THREE.MathUtils.smoothstep(absLat, 50, 70);  // 0 → 1
+  return THREE.MathUtils.lerp(
+    THREE.MathUtils.lerp(1.55, 1.0, near), 0.62, far,
+  );
+}
+
 /** Cumulative expected-count weights per candidate for one species. Tree
  *  species scatter at TREE_DENSITY_MULT× the zone density (TREES-REALISM;
  *  zones.ts VegMix itself is untouched). `farMult` scales the tree densities
  *  again for the FAR silhouette band (zone-proportional fallback path,
  *  ×FAR_RATE_FALLBACK the mid per-cell rate); non-tree species ignore it.
- *  Known tracks use cumWeightsFlat instead (flat per-cell FAR_FLAT rates). */
+ *  Known tracks use cumWeightsFlat instead (flat per-cell FAR_FLAT rates).
+ *  `bias` (phase 21) re-weights per candidate by |lateral| — grass only. */
 function cumWeights(
   cands: Candidate[], key: SpeciesKey, farMult = 1,
+  bias: ((absLat: number) => number) | null = null,
 ): { cum: Float64Array; total: number } {
   const cum = new Float64Array(cands.length);
   const cellPer100 = CELL_AREA / 100;
   const mult = farMult * (key === 'conifer' || key === 'broadleaf' ? TREE_DENSITY_MULT : 1);
   let acc = 0;
   for (let j = 0; j < cands.length; j++) {
-    acc += cands[j].params.vegMix[key] * cellPer100 * mult;
+    acc += cands[j].params.vegMix[key] * cellPer100 * mult
+         * (bias ? bias(Math.abs(cands[j].lat)) : 1);
     cum[j] = acc;
   }
   return { cum, total: acc };
@@ -626,11 +848,19 @@ function placeOne(
       _q.setFromEuler(_e);
       _s.set(s, s * (0.8 + rnd() * 0.35), s);
       inst.setMatrixAt(k, _m.compose(_p, _q, _s));
-      const gt = P.grassTint; // zone tint × slight per-instance jitter
+      // PHASE 21 task 3: real hue/lightness jitter. The old per-channel
+      // 0.88–1.12 wash only desaturated; now a warm↔cool axis draw rotates
+      // the tuft hue (yellow-green ↔ blue-green — the autumn photo's
+      // per-tuft spread at grass scale) and a separate draw carries
+      // luminance 0.85–1.18. Grass stream (salt 101) is isolated: the count
+      // is weight-driven and never moves.
+      const gt = P.grassTint;
+      const warm = rnd(); // 0 = cool blue-green … 1 = warm yellow-green
+      const lum = 0.85 + rnd() * 0.33;
       _col.setRGB(
-        gt[0] * (0.88 + rnd() * 0.24),
-        gt[1] * (0.88 + rnd() * 0.24),
-        gt[2] * (0.88 + rnd() * 0.24),
+        gt[0] * lum * (0.86 + warm * 0.36),
+        gt[1] * lum * (0.98 + 0.06 * (1 - Math.abs(warm - 0.5) * 2)),
+        gt[2] * lum * (0.84 + (1 - warm) * 0.36),
       );
       inst.setColorAt(k, _col);
       break; // grass skips contact decals
@@ -675,8 +905,9 @@ function placeOne(
       // PHASE 20 NON-UNIFORM scale: width and height jitter INDEPENDENTLY
       // (±12% per horizontal axis, ±10% vertical → width:height ratio spread
       // ±10–14%): a tree that is just uniformly scaled reads fake. Baked
-      // variant ratios (conifer 4.7–6.5, broadleaf 1.0–1.5, treeModels) sit
-      // inside the photo bands (4.5–7.5 / 0.9–1.6) before this jitter.
+      // variant ratios (conifer 5.8–7.6, broadleaf 0.98–1.53, treeModels
+      // phase-21 audit bbox measurements) sit inside the photo bands
+      // (4.5–8.0 / 0.9–1.6) before this jitter.
       const ax = s * (0.88 + rnd() * 0.24);
       const az = s * (0.88 + rnd() * 0.24);
       _s.set(ax, s * (0.90 + rnd() * 0.20), az);
@@ -700,7 +931,7 @@ function placeOne(
       }
       setPhotoTint(_col, hueDeg, satAmt, lum, P.foliageTint);
       inst.setColorAt(k, _col);
-      if (decals) { // MID-tier trees pass null — decals are a near-band detail
+      if (decals) { // PHASE 21 task 4: NEAR AND MID trees both feed the pools
         _p.set(x, h + 0.02, z);
         _s.set(1.8 * s, 1, 1.8 * s); // wider canopy pool for 10 m+ trees
         decals.push(_m.clone().compose(_p, _q.identity(), _s));
@@ -717,16 +948,25 @@ function placeOne(
       setTintAroundWhite(_col, P.groundTint, 0.5); // rocks pick up zone ground hue
       _col.multiplyScalar(0.85 + rnd() * 0.3);
       inst.setColorAt(k, _col);
-      break; // rock skips contact decals
+      if (decals) { // PHASE 21 task 4: buried outcrops get a small pool too
+        // (no rnd draws — the rock placement stream stays byte-identical).
+        _p.set(x, h + 0.02, z);
+        _s.set(1.05 * s, 1, 1.05 * s);
+        decals.push(_m.clone().compose(_p, _q.identity(), _s));
+      }
+      break;
     }
   }
 }
 
-/** One FAR silhouette instance (follow-up #2): shared 4-tri jagged spike,
- *  both species in one draw. Broadleaf reads lower + wider via shape
- *  factors; conifer runs darker than broadleaf (fog starts at 180 m — the
- *  far band gets none, so tint depth IS the depth cue). Module scratch set:
- *  zero allocs. */
+/** One FAR impostor instance (phase 21 task 2): 2-tri canopy-atlas card,
+ *  both species in one draw (the atlas half rides aHalf, filled by the
+ *  build loop from the SAME species coin-flip). Broadleaf reads lower +
+ *  wider via shape factors; conifer runs darker than broadleaf — tint depth
+ *  is the depth cue next to the shader haze grade. THE RND STREAM IS
+ *  BYTE-IDENTICAL to the committed far tier (12 draws per instance: 2 loop +
+ *  10 here, same order) → placements and FAR_FLAT ×60 totals never move.
+ *  Module scratch set: zero allocs. */
 function placeFar(
   c: Candidate, isBroad: boolean, rnd: () => number, def: TrackDef,
   inst: THREE.InstancedMesh, k: number,
@@ -746,20 +986,24 @@ function placeFar(
   _s.set(ax, s * (isBroad ? 0.72 : 1.0) * (0.92 + rnd() * 0.16), az);
   inst.setMatrixAt(k, _m.compose(_p, _q, _s));
   setTintAroundWhite(_col, P.foliageTint, 0.62);
-  _col.multiplyScalar(isBroad ? 0.86 + rnd() * 0.14 : 0.70 + rnd() * 0.10);
+  // PHASE 21: lifted multipliers — the old conifer 0.70–0.80 × the near-
+  // black bake read pure black against the day moods (the brief demands
+  // "nothing pure black in day moods"; the bake lifted in treeModels too).
+  // Same rnd call count as the committed stream: 1 draw per instance.
+  _col.multiplyScalar(isBroad ? 0.92 + rnd() * 0.12 : 0.88 + rnd() * 0.12);
   inst.setColorAt(k, _col);
 }
 
 /**
  * One chunk of zone-driven vegetation: grass/bush/rock one InstancedMesh each
  * + tree VARIANT meshes per species×band (empty variants skipped) + one
- * far-silhouette mesh + 1 contact-decal mesh. PHASE 20: worst forest chunk =
- * 21 draws (18 meshes; the three broadleaf LOD0 meshes carry two material
- * groups each) vs phase-19b's 9 — the variant split forces the extra draws;
- * the 2,000-draw cap is nowhere near (city live audit was 864 at phase 19b;
- * see the phase-20 batch report for the estimated delta). `zoneResolver`
- * defaults to zones.ts zoneMixAt bound to def.id. Build-time only; zero
- * per-frame cost (wind is a shared-uniform tick).
+ * far-impostor mesh + 1 contact-decal mesh. PHASE 21: worst forest chunk =
+ * 24 draws (18 meshes; broadleaf LOD0 AND conifer LOD0 variants 0–2 carry
+ * two material groups each — phase 20 was 21) vs phase-19b's 9 — the variant
+ * split forces the extra draws; the 2,000-draw cap is nowhere near (city
+ * live audit was 864 at phase 19b). `zoneResolver` defaults to zones.ts
+ * zoneMixAt bound to def.id. Build-time only; zero per-frame cost (wind is
+ * a shared-uniform tick; the far billboard transform is in-shader).
  */
 export function buildVegetationChunk(
   def: TrackDef, spine: TrackSpine, chunkIndex: number,
@@ -791,7 +1035,9 @@ export function buildVegetationChunk(
     else farCands.push(c);
   }
 
-  const contacts: THREE.Matrix4[] = []; // LOD0 trees + bushes (grass/rock/MID skip)
+  // PHASE 21 task 4: near AND mid trees + bushes + rocks all feed the ONE
+  // decal draw (grass skips — too numerous/delicate to ground).
+  const contacts: THREE.Matrix4[] = [];
   for (const sp of SPECIES) {
     if (sp.key === 'conifer' || sp.key === 'broadleaf') {
       // Two LOD tiers: NEAR = full variant geometry, MID = simplified variant
@@ -827,12 +1073,15 @@ export function buildVegetationChunk(
         const perVar = new Int32Array(nVar);
         for (let k = 0; k < count; k++) perVar[variantOf[k]]++;
         const rndB = mulberry32(def.seed + chunkIndex * 7919 + sp.salt + tier * 131 + 7);
-        const decals = tier === 0 ? contacts : null; // mid trees: no contact discs
+        // PHASE 21 task 4: MID trees feed the contact pools too (ground-
+        // shadow detail out to the mid band; placeOne's decal block draws no
+        // rnd, so neither placement stream shifts).
+        const decals = contacts;
         const slot = new Int32Array(nVar);
         for (let v = 0; v < nVar; v++) {
           if (perVar[v] === 0) continue; // empty variant → no instanced draw
           const inst = new THREE.InstancedMesh(
-            treeGeometry(sp.key, tier, v), treeMaterials(sp.key, tier), perVar[v],
+            treeGeometry(sp.key, tier, v), treeMaterials(sp.key, tier, v), perVar[v],
           );
           inst.castShadow = true;
           for (let k = 0; k < count; k++) {
@@ -847,7 +1096,11 @@ export function buildVegetationChunk(
       }
       continue;
     }
-    const { cum, total } = cumWeights(cands, sp.key);
+    // PHASE 21 task 3: grass density biases toward the road corridor;
+    // bush/rock keep the plain zone weights.
+    const { cum, total } = cumWeights(
+      cands, sp.key, 1, sp.key === 'grass' ? grassCorridorBias : null,
+    );
     const count = Math.round(total);
     if (count === 0) continue;
     // Deterministic per species: seed + chunk·7919 + speciesSalt.
@@ -863,8 +1116,9 @@ export function buildVegetationChunk(
     group.add(inst);
   }
 
-  // FAR-FOLLOW-UP #2: silhouette tier — ONE instanced draw for BOTH species
-  // (shared 4-tri jagged spike; species read via tint + shape jitter).
+  // FAR impostor tier (phase 21 task 2): ONE instanced draw for BOTH species
+  // — 2-tri camera-facing canopy-atlas cards (species read via the aHalf
+  // atlas half + tint + shape jitter).
   // Density: per-track FAR_FLAT trees/far-cell (calibrated to the ×60 intent;
   // zone-proportional ×FAR_RATE_FALLBACK for unknown tracks) → a solid
   // forest wall out to terrainHalfWidth. castShadow stays false: the whole
@@ -883,14 +1137,20 @@ export function buildVegetationChunk(
     if (count > 0) {
       // Deterministic dedicated far stream: seed + chunk·7919 + 606.
       const rnd = mulberry32(def.seed + chunkIndex * 7919 + 606);
-      const inst = new THREE.InstancedMesh(getFarSilhouetteGeometry(), getFarMaterial(), count);
+      const farGeo = getFarBillboardGeometry(); // phase 21: 2-tri card, per-chunk
+      const aHalf = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
+      const halfArr = aHalf.array as Float32Array;
+      farGeo.setAttribute('aHalf', aHalf);
+      const inst = new THREE.InstancedMesh(farGeo, getFarMaterial(), count);
       inst.castShadow = false;
       for (let k = 0; k < count; k++) {
         const isConifer = rnd() * total < cumC.total; // species weighted pick
         const cum = isConifer ? cumC.cum : cumB.cum;
         const tot = isConifer ? cumC.total : cumB.total;
         placeFar(farCands[pickWeighted(cum, rnd() * tot)], !isConifer, rnd, def, inst, k);
+        halfArr[k] = isConifer ? 0 : 1; // same coin-flip → same species read
       }
+      aHalf.needsUpdate = true;
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       group.add(inst);
@@ -899,8 +1159,26 @@ export function buildVegetationChunk(
 
   if (contacts.length > 0) {
     const cm = new THREE.InstancedMesh(getContactGeometry(), getVegContactMaterial(), contacts.length);
-    contacts.forEach((mm, i) => cm.setMatrixAt(i, mm));
+    // PHASE 21 task 4: per-instance SIZE + ALPHA variation on a dedicated
+    // decal stream (salt 607 — isolated from every placement stream, so
+    // tree/bush/rock placement never shifts). Size: decompose → scale X/Z by
+    // 0.85–1.15 (module scratch, build-time only, zero allocs); alpha:
+    // instanceColor grey, read into diffuseColor.a by the soft-contact
+    // material's injected fragment line (0.62–1.0 — some pools softer than
+    // others, the photo spread of shade under a broken canopy).
+    const decalRnd = mulberry32(def.seed + chunkIndex * 7919 + 607);
+    for (let i = 0; i < contacts.length; i++) {
+      contacts[i].decompose(_p, _q, _s);
+      const sizeJit = 0.85 + decalRnd() * 0.30;
+      _s.x *= sizeJit; _s.z *= sizeJit;
+      contacts[i].compose(_p, _q, _s);
+      cm.setMatrixAt(i, contacts[i]);
+      const a = 0.62 + decalRnd() * 0.38;
+      _col.setRGB(a, a, a);
+      cm.setColorAt(i, _col);
+    }
     cm.instanceMatrix.needsUpdate = true;
+    if (cm.instanceColor) cm.instanceColor.needsUpdate = true;
     group.add(cm);
   }
   return group;
@@ -947,7 +1225,9 @@ export function expectedInstanceCounts(
                   + Math.round(cumWeights(midCands, sp.key).total)
                   + Math.round(farTotal);
     } else {
-      out[sp.key] = Math.round(cumWeights(cands, sp.key).total);
+      out[sp.key] = Math.round(cumWeights(
+        cands, sp.key, 1, sp.key === 'grass' ? grassCorridorBias : null,
+      ).total);
     }
   }
   return out;

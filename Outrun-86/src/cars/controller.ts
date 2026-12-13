@@ -3,7 +3,10 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Input } from '../core/input';
 import type { RapierVehicle } from '../physics/vehicle';
 import { KNOBS } from '../physics/vehicle';
-import { loadHeroCar, paintRoughnessTexture, type HeroExtras } from './heroModel';
+import {
+  loadHeroCar, paintRoughnessTexture, capNearWhite, LIVERY_SPECS, HERO_LIVERY_ORDER,
+  type HeroExtras, type HeroLivery, type HeroLiveryId,
+} from './heroModel';
 
 // Car facade: input → controls → Rapier vehicle, plus the visual shell.
 // Week 1's kinematic arcade placeholder is gone; the physics now lives behind
@@ -20,6 +23,16 @@ import { loadHeroCar, paintRoughnessTexture, type HeroExtras } from './heroModel
 //     decays slower; one scalar + one uniform write per frame, zero allocs.
 //   • wiper/rain beads: skipped (no wipers on this car).
 // All per-frame code stays allocation-free (preallocated quats/vectors only).
+//
+// Livery system (Phase 21 CARS batch) — operator brief: "instead of pastel
+// pee-mustard, maybe metallic, reflective paints for example: all red paint
+// job with black spoiler and details - and a dark gray metallic reflective
+// and a carbon spoiler - white+blue." Three curated schemes live in
+// heroModel.ts (LIVERY_SPECS); this class owns the facade:
+//   • car.setLivery(id) / car.cycleLivery() / car.livery — INTEGRATOR wires
+//     the cycle key in main.ts (this batch does not touch main.ts).
+//   • Restyle is in-place material mutation, on demand only — zero per-frame
+//     allocation, no GLB reload per livery (see heroModel.ts).
 //
 // INTEGRATOR CONTRACT (main.ts):
 //   • car.setLightsOn(bool) — night/dusk moods (night, twilight; sunset opt.).
@@ -114,9 +127,28 @@ export class Car {
   private brakeHeat = 0;    // 0..1 brake-disc heat state (visual only)
   private lightsOn = false; // current setLightsOn gate (re-applied on GLB load)
   private heroExtras: HeroExtras | null = null;
+  // ── Phase 21 livery state: restyle happens on demand only (setLivery /
+  // cycleLivery / hero bind) — never in the render loop. ────────────────────
+  private liveryId: HeroLiveryId = 'rosso';
+  private heroLivery: HeroLivery | null = null;
+  /** §3.3 hero paint (procedural fallback shell): clearcoat over metallic
+   *  base with a subtle grain roughnessMap — the PMREM sky (cars/
+   *  environment.ts) bakes into the clearcoat layer, which is the whole
+   *  "look pass" money shot. OutRun red reads against every mood. */
+  private readonly fallbackPaintMat = new THREE.MeshPhysicalMaterial({
+    color: 0xc22733,
+    metalness: 0.7, roughness: 0.3, roughnessMap: paintRoughnessTexture(),
+    clearcoat: 1.0, clearcoatRoughness: 0.05,
+    envMapIntensity: 1.2,
+  });
+  /** Fallback aero kit + scoop: livery accent slot (spoiler language). */
+  private readonly fallbackAccentMat = new THREE.MeshStandardMaterial({
+    color: 0x2a2e38, metalness: 0.2, roughness: 0.8,
+  });
 
   constructor(scene: THREE.Scene, private readonly vehicle: RapierVehicle) {
     this.buildMesh();
+    this.setLivery(this.liveryId); // default scheme on the fallback shell too
     scene.add(this.group);
     this.vehicle.renderPose(1, this.renderPos, this.scratchQuat);
     this.syncGroup();
@@ -234,17 +266,10 @@ export class Car {
 
   private buildMesh(): void {
     void UP;
-    // §3.3 hero paint (realism pass): clearcoat over metallic base with a
-    // subtle grain roughnessMap — the PMREM sky (cars/environment.ts) bakes
-    // into the clearcoat layer, which is the whole "look pass" money shot.
-    // OutRun red: reads against every mood (sunset glare, moonlight).
-    const bodyMat = new THREE.MeshPhysicalMaterial({
-      color: 0xc22733,
-      metalness: 0.7, roughness: 0.3, roughnessMap: paintRoughnessTexture(),
-      clearcoat: 1.0, clearcoatRoughness: 0.05,
-      envMapIntensity: 1.2,
-    });
-    const darkMat = new THREE.MeshStandardMaterial({ color: 0x2a2e38, metalness: 0.2, roughness: 0.8 });
+    // Phase 21: the fallback shell's paint + accent live as fields so
+    // setLivery() can restyle them in place (same language as the hero GLB).
+    const bodyMat = this.fallbackPaintMat;
+    const darkMat = this.fallbackAccentMat;
     // §3.3 glass is fake: dark tint + opacity blend + env reflections. NO
     // transmission (it forces an extra scene render per frame).
     const glassMat = new THREE.MeshPhysicalMaterial({
@@ -374,6 +399,8 @@ export class Car {
     try {
       const hero = await loadHeroCar('models/audi-r8-lms.glb');
       for (const m of this.heroHide) m.visible = false;
+      this.heroLivery = hero.livery;
+      this.heroLivery.set(this.liveryId); // respect the current livery gate
       for (const m of hero.body) { m.castShadow = true; this.shell.add(m); }
       if (hero.extras) {
         this.heroExtras = hero.extras;
@@ -427,5 +454,50 @@ export class Car {
     const h = THREE.MathUtils.clamp(v, 0, 1);
     this.exhaustMat.emissiveIntensity = h * 0.9;
     this.heroExtras?.setExhaustHeat(h);
+  }
+
+  /** Phase 21 livery — current scheme id (rosso | gunmetal | bianco). */
+  get livery(): HeroLiveryId { return this.liveryId; }
+
+  /**
+   * Phase 21 livery (operator brief: metallic/reflective paints — red+black,
+   * gunmetal+carbon, white+blue). In-place restyle of the bound hero's
+   * paint/accent materials + the shared rim tint + the procedural fallback
+   * shell; on demand only, zero per-frame allocation, no GLB reload.
+   * INTEGRATOR: wire a cycle key in main.ts — this batch does not touch it.
+   */
+  setLivery(id: HeroLiveryId): void {
+    this.liveryId = id;
+    const spec = LIVERY_SPECS[id];
+    this.heroLivery?.set(id);
+    // Rim tint: one shared material across procedural rims + GLB rim split;
+    // the brake-heat emissive stays owned by applyRenderPose.
+    this.rimMat.color.set(spec.rim.color);
+    this.rimMat.metalness = spec.rim.metalness;
+    this.rimMat.roughness = spec.rim.roughness;
+    // Procedural fallback shell — hidden once the hero GLB binds, but kept
+    // in the same paint language in case the asset load ever fails.
+    const bp = this.fallbackPaintMat;
+    bp.color.set(spec.paint.color);
+    capNearWhite(bp.color); // bianco white stays under the pinned bloom cap
+    bp.metalness = spec.paint.metalness;
+    bp.roughness = spec.paint.roughness;
+    bp.clearcoat = 1.0;
+    bp.clearcoatRoughness = 0.04;
+    bp.envMapIntensity = 1.4;
+    const ac = this.fallbackAccentMat;
+    ac.color.set(spec.accent.color);
+    capNearWhite(ac.color);
+    ac.metalness = spec.accent.metalness;
+    ac.roughness = spec.accent.roughness;
+  }
+
+  /** Phase 21 livery cycle: rosso → gunmetal → bianco → rosso. */
+  cycleLivery(): HeroLiveryId {
+    const next = HERO_LIVERY_ORDER[
+      (HERO_LIVERY_ORDER.indexOf(this.liveryId) + 1) % HERO_LIVERY_ORDER.length
+    ];
+    this.setLivery(next);
+    return next;
   }
 }

@@ -3,6 +3,8 @@ import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
 import { weatherSurface } from './props';
+import { getContactGeometry } from './lightPool';
+import { getVegContactMaterial } from './vegetation'; // soft-contact kit (task 4); no import cycle — vegetation never imports highlandProps
 
 // Highland Rally roadside dressing for the "Highland Rally" track (TDD §4.2):
 // hay bales, hedgerow cards, wooden fences, barn-ish farm props and crates —
@@ -12,6 +14,16 @@ import { weatherSurface } from './props';
 // flagged userData.shared so chunk teardown never disposes them. Nothing is
 // emissive here (all ≤ 1, TDD §3.1); drift dust sheets are intentionally
 // skipped — the dust haze lives in the fog/mood pass, not geometry.
+// PHASE 21 NATURE BATCH (task 5, operator brief: "make it realistic and
+// beautiful"): the flat single-colour slab reads (hedgerow 0x24401f came out
+// near-black against the day moods) get per-instance palette jitter via
+// setColorAt on a DEDICATED tint stream (salt 31 — the placement stream is
+// untouched call-for-call, every prop stays byte-identical); crates fold from
+// up to 8 individual meshes into ONE instanced draw (fewer draws, same
+// geometry); and every roadside prop gains a grounding pool from the soft-
+// contact kit vegetation exports (task 4) — ONE extra instanced draw per
+// chunk. baleMat/hedgeMat also gain the userData.shared flag they were
+// missing (chunk eviction disposed + re-uploaded them every cycle).
 
 // ── shared hay-bale asset (cylinder lying on its side) ──────────────────────
 let baleGeo: THREE.BufferGeometry | null = null;
@@ -25,6 +37,8 @@ function getBaleGeometry(): THREE.BufferGeometry {
 }
 
 const baleMat = new THREE.MeshStandardMaterial({ color: 0xc9a24a, roughness: 1 });
+baleMat.userData.shared = true; // phase 21: was missing — chunk eviction disposed +
+                                // re-uploaded the shared material every cycle.
 
 // ── shared hedgerow asset (long thin card, base at y = 0) ───────────────────
 let hedgeGeo: THREE.BufferGeometry | null = null;
@@ -36,7 +50,12 @@ function getHedgeGeometry(): THREE.BufferGeometry {
   return hedgeGeo;
 }
 
-const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x24401f, roughness: 1 });
+// PHASE 21 task 5: base lifted 0x24401f → 0x2f5228 — the old dark slab read
+// near-black against the day moods (the brief: "nothing pure black"). Per-
+// instance warm/cool × luminance jitter (tintHedge below) rides on top via
+// instanceColor; the shared flag was missing (see baleMat).
+const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x2f5228, roughness: 1 });
+hedgeMat.userData.shared = true;
 
 // ── shared fence assets (post base at y = 0; rail centred) ──────────────────
 let postGeo: THREE.BufferGeometry | null = null;
@@ -116,6 +135,12 @@ export function buildHighlandPropsChunk(
   if (i1 <= i0) return { group };
 
   const rnd = mulberry32(def.seed + chunkIndex * 7919);
+  // PHASE 21 task 5: dedicated per-instance tint stream (salt 31). The
+  // placement stream `rnd` above is untouched call-for-call — colours change,
+  // every prop position/rotation/scale stays byte-identical to the committed
+  // scatter. Build-time only: the allocs below cost nothing per frame.
+  const colRnd = mulberry32(def.seed + chunkIndex * 7919 + 31);
+  const tintCol = new THREE.Color();
   const up = new THREE.Vector3(0, 1, 0);
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -125,12 +150,75 @@ export function buildHighlandPropsChunk(
 
   const instanced = (
     geo: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[],
+    tintFn?: () => THREE.Color,
   ): void => {
     if (mats.length === 0) return;
     const inst = new THREE.InstancedMesh(geo, mat, mats.length);
     mats.forEach((mm, i) => inst.setMatrixAt(i, mm));
+    if (tintFn) {
+      // instanceColor multiplies diffuseColor.rgb in-shader (r187 defines
+      // USE_COLOR in the FRAGMENT stage for instancingColor even without
+      // vertexColors — WebGLProgram prefixFragment) — one draw, per-instance
+      // palette variety.
+      for (let i = 0; i < mats.length; i++) inst.setColorAt(i, tintFn());
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    }
     inst.instanceMatrix.needsUpdate = true;
     group.add(inst);
+  };
+
+  // Palette jitter helpers: one warm↔cool draw + one luminance draw each,
+  // from colRnd in matrix order (deterministic per chunk). The flat single-
+  // hex reads came from ONE colour for every prop of a kind; real lanes mix
+  // species, sun-side and shade-side tones run by run/bale/post.
+  const tintHedge = (): THREE.Color => {
+    const t = colRnd(); // 0 = cool blue-green … 1 = warm yellow-green
+    const l = 0.85 + colRnd() * 0.60; // luminance 0.85–1.45
+    return tintCol.setRGB(
+      l * (0.84 + t * 0.34),
+      l * (0.96 + 0.08 * (1 - Math.abs(t - 0.5) * 2)),
+      l * (0.82 + (1 - t) * 0.30),
+    );
+  };
+  const tintBale = (): THREE.Color => {
+    const t = colRnd();
+    const l = 0.82 + colRnd() * 0.42; // straw 0.82–1.24
+    return tintCol.setRGB(
+      l * (0.90 + t * 0.20),
+      l * (0.92 + t * 0.10),
+      l * (0.80 + (1 - t) * 0.28), // cool hay pushes blue
+    );
+  };
+  const tintWood = (): THREE.Color => {
+    const t = colRnd();
+    const l = 0.85 + colRnd() * 0.40; // weathered fencing 0.85–1.25
+    return tintCol.setRGB(
+      l * (0.92 + t * 0.16),
+      l * (0.94 + t * 0.06),
+      l * (0.88 + (1 - t) * 0.20),
+    );
+  };
+  const tintCrate = (): THREE.Color => {
+    const t = colRnd();
+    const l = 0.84 + colRnd() * 0.40; // tan 0.84–1.24
+    return tintCol.setRGB(
+      l * (0.90 + t * 0.22),
+      l * (0.92 + t * 0.10),
+      l * (0.84 + (1 - t) * 0.26),
+    );
+  };
+
+  // PHASE 21 task 4 (props side): ONE instanced grounding-pool draw under
+  // bales/hedges/fence posts/crates/barns, from the soft-contact kit
+  // vegetation exports (unit disc scaled X/Z to the footprint + per-instance
+  // alpha via instanceColor grey + polygon offset against the heightfield).
+  const propDecals: THREE.Matrix4[] = [];
+  const dq = new THREE.Quaternion(); // scratch: decal yaw
+  const addDecal = (
+    x: number, gy: number, z: number, yaw: number, rx: number, rz: number,
+  ): void => {
+    dq.setFromAxisAngle(up, yaw);
+    propDecals.push(m.clone().compose(pos.set(x, gy + 0.02, z), dq, scl.set(rx, 1, rz)));
   };
 
   // ── hay bales: rolled cylinders scattered outside the corridor ────────────
@@ -145,16 +233,18 @@ export function buildHighlandPropsChunk(
       const sm = spine.samples[idx];
       const x = sm.x + sm.sx * lat;
       const z = sm.z + sm.sz * lat;
-      pos.set(x, heightAt(x, z, def, lat, sm.bank) + 0.75, z); // r 0.9, sunk a touch
+      const gy = heightAt(x, z, def, lat, sm.bank);
+      pos.set(x, gy + 0.75, z); // r 0.9, sunk a touch
       eul.set(0, Math.atan2(sm.tx, sm.tz) + (rnd() - 0.5) * 0.6, 0);
       q.setFromEuler(eul);
       const s = THREE.MathUtils.lerp(0.85, 1.15, rnd());
       scl.set(s, s, s);
       bales.push(m.clone().compose(pos, q, scl));
+      addDecal(x, gy, z, 0, 1.25 * s, 1.25 * s); // round pool: yaw irrelevant
       break;
     }
   }
-  instanced(getBaleGeometry(), baleMat, bales);
+  instanced(getBaleGeometry(), baleMat, bales, tintBale);
 
   // ── hedgerow cards: seeded runs parallel to the road at ~corridorHalf + 6 ─
   // GREEN & GROUND: runs start earlier and gap tighter (denser hedgerow
@@ -170,14 +260,19 @@ export function buildHighlandPropsChunk(
       const lat = side * (def.corridorHalf + 6);
       const x = sm.x + sm.sx * lat;
       const z = sm.z + sm.sz * lat;
-      pos.set(x, heightAt(x, z, def, lat, sm.bank) - 0.1, z);
-      q.setFromAxisAngle(up, Math.atan2(sm.tx, sm.tz));
-      scl.set(0.8, 1.6, (endIdx - i) * def.sampleSpacing);
+      const span = (endIdx - i) * def.sampleSpacing; // built run length (m)
+      const yaw = Math.atan2(sm.tx, sm.tz);
+      const gy = heightAt(x, z, def, lat, sm.bank);
+      pos.set(x, gy - 0.1, z);
+      q.setFromAxisAngle(up, yaw);
+      scl.set(0.8, 1.6, span);
       hedges.push(m.clone().compose(pos, q, scl));
+      // elongated pool along the run (60% of its length — the ends fade)
+      addDecal(x, gy, z, yaw, 0.6, span * 0.6);
       i = endIdx + 1 + Math.floor(rnd() * 4); // gap between runs
     }
   }
-  instanced(getHedgeGeometry(), hedgeMat, hedges);
+  instanced(getHedgeGeometry(), hedgeMat, hedges, tintHedge);
 
   // ── wooden fences: posts every ~3 m + one long rail per seeded run ────────
   const posts: THREE.Matrix4[] = [];
@@ -199,6 +294,7 @@ export function buildHighlandPropsChunk(
       pos.set(x, y - 0.05, z);
       scl.set(1, 1, 1);
       posts.push(m.clone().compose(pos, q, scl));
+      addDecal(x, y + 0.05, z, 0, 0.45, 0.45); // small pool under the post foot
       if (prev) {
         // rail spans the previous post → this post
         const mx = (prev.x + x) / 2, mz = (prev.z + z) / 2;
@@ -212,10 +308,13 @@ export function buildHighlandPropsChunk(
       prev = { x, z };
     }
   }
-  instanced(getPostGeometry(), woodMat, posts);
-  instanced(getRailGeometry(), woodMat, rails);
+  instanced(getPostGeometry(), woodMat, posts, tintWood);
+  instanced(getRailGeometry(), woodMat, rails, tintWood);
 
   // ── farm props: 1–2 barns well outside the corridor + crates by the doors ─
+  // PHASE 21: crates collect into ONE instanced draw below (were up to 8
+  // individual meshes) — same geometry/material/placement stream.
+  const crates: THREE.Matrix4[] = [];
   const barnCount = 1 + (rnd() < 0.5 ? 1 : 0);
   for (let k = 0; k < barnCount; k++) {
     const side = rnd() < 0.5 ? -1 : 1;
@@ -244,16 +343,41 @@ export function buildHighlandPropsChunk(
     roof.rotation.y = yaw;
     roof.scale.set(w * 0.75, THREE.MathUtils.lerp(2.5, 4, rnd()), d * 0.75);
     group.add(roof);
+    // yaw-matched ellipse under the walls (72% of the footprint — the pool
+    // reads as shade spilling around the base, walls occlude the rim)
+    addDecal(x, y + 0.2, z, yaw, w * 0.72, d * 0.72);
     // crates scattered near the barn door side
     const crateCount = 2 + Math.floor(rnd() * 3);
     for (let c = 0; c < crateCount; c++) {
       const cx = x + (rnd() - 0.5) * (w + 6);
       const cz = z + (rnd() - 0.5) * (d + 6);
-      const crate = new THREE.Mesh(getCrateGeometry(), crateMat);
-      crate.position.set(cx, heightAt(cx, cz, def, lat, sm.bank) - 0.05, cz);
-      crate.rotation.y = rnd() * Math.PI * 2;
-      group.add(crate);
+      const cy = heightAt(cx, cz, def, lat, sm.bank);
+      pos.set(cx, cy - 0.05, cz);
+      q.setFromAxisAngle(up, rnd() * Math.PI * 2);
+      scl.set(1, 1, 1);
+      crates.push(m.clone().compose(pos, q, scl));
+      addDecal(cx, cy, cz, 0, 0.62, 0.62);
     }
+  }
+  instanced(getCrateGeometry(), crateMat, crates, tintCrate);
+
+  // The ONE grounding-pool draw (task 4): per-instance alpha via instanceColor
+  // grey — the soft-contact material's injected fragment line reads vColor.r
+  // into diffuseColor.a (r187: USE_COLOR is defined in the fragment stage for
+  // instancingColor). Dedicated colRnd draws; placement streams untouched.
+  if (propDecals.length > 0) {
+    const dm = new THREE.InstancedMesh(
+      getContactGeometry(), getVegContactMaterial(), propDecals.length,
+    );
+    for (let i = 0; i < propDecals.length; i++) {
+      dm.setMatrixAt(i, propDecals[i]);
+      const a = 0.62 + colRnd() * 0.38; // some pools softer than others
+      tintCol.setRGB(a, a, a);
+      dm.setColorAt(i, tintCol);
+    }
+    dm.instanceMatrix.needsUpdate = true;
+    if (dm.instanceColor) dm.instanceColor.needsUpdate = true;
+    group.add(dm);
   }
 
   return { group };

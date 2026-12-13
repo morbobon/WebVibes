@@ -36,10 +36,25 @@ import { makeGrainTexture } from '../render/textures';
 //     is measured from the normalised shell bounds + one vertex pass over the
 //     body (nose deck, centreline hood, sills, rear).
 //
-// DRAW-CALL TABLE (hero, GLB path): body ≤4 + wheels 4→8 (tyre+rim split) +
-// 3 detail meshes = ≤15, i.e. +8 vs Phase 8 (budget was ~10). Un-splittable
-// wheels fall back to 4 calls → +4. The procedural fallback lives in
-// controller.ts (+3: aero kit, exhaust tips, hood scoop; wheels stay 4×2).
+// Livery system (Phase 21 CARS batch) — operator brief verbatim: "let's try
+// and make the cars cooler looking - instead of pastel pee-mustard, maybe
+// metallic, reflective paints for example: all red paint job with black
+// spoiler and details - and a dark gray metallic reflective and a carbon
+// spoiler - white+blue." Three curated schemes (rosso / gunmetal / bianco)
+// over ONE metallic clearcoat paint finish; the GLB's Spoiler node is split
+// off the body's glossy-black trim merge into its own mesh (+1 draw, inside
+// the +1 budget) so the livery accent slot (black / carbon weave / blue) can
+// dress spoiler + aero kit without touching the grille trim. Restyle is
+// in-place material mutation on demand — zero per-frame allocation, no GLB
+// reload per livery. Paint identification fix: the source asset tags its body
+// panels 'White' but the black grille trim out-votes them by vertex count,
+// so a name-preference picks the paint (the mis-pick is what made the panels
+// read as the "pastel pee-mustard" the operator complained about).
+//
+// DRAW-CALL TABLE (hero, GLB path): body ≤4 + spoiler 1 + wheels 4→8
+// (tyre+rim split) + 3 detail meshes = ≤16, i.e. +9 vs Phase 8. Un-
+// splittable wheels fall back to 4 calls → +5. The procedural fallback lives
+// in controller.ts (+3: aero kit, exhaust tips, hood scoop; wheels stay 4×2).
 // ENV: scene reflections come from cars/environment.ts — one 256² PMREM bake
 // per mood, cached, never per frame.
 
@@ -64,6 +79,8 @@ export interface HeroCar {
   forwardFlip: number;
   /** Realism-pass detail meshes (shell space) + light/heat setters. */
   extras: HeroExtras;
+  /** Phase 21 livery binding — restyles the loaded hero in place, on demand. */
+  livery: HeroLivery;
 }
 
 export interface HeroExtras {
@@ -109,7 +126,7 @@ const avg = (v: number[]): number => v.reduce((a, b) => a + b, 0) / Math.max(1, 
 const dn = (s?: string): string => (s ?? '').replace(/_/g, ' ').toLowerCase();
 
 /** Shared luminance → near-white clamp (bloom threshold is pinned at 1.0). */
-function capNearWhite(c: THREE.Color): void {
+export function capNearWhite(c: THREE.Color): void {
   const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
   if (lum > 0.55) c.multiplyScalar(0.55 / lum);
 }
@@ -134,6 +151,147 @@ export function paintRoughnessTexture(): THREE.DataTexture {
   grain.userData.shared = true;
   roughTex = grain;
   return grain;
+}
+
+// ── livery system (Phase 21 CARS batch) ────────────────────────────────────
+// Operator brief: "instead of pastel pee-mustard, maybe metallic, reflective
+// paints for example: all red paint job with black spoiler and details - and
+// a dark gray metallic reflective and a carbon spoiler - white+blue."
+export type HeroLiveryId = 'rosso' | 'gunmetal' | 'bianco';
+
+/** Cycle order; controller.cycleLivery() walks this list. */
+export const HERO_LIVERY_ORDER: readonly HeroLiveryId[] = ['rosso', 'gunmetal', 'bianco'];
+
+interface LiverySpec {
+  /** Body paint: metallic flake base under a clearcoat, grain-modulated. */
+  paint: { color: number; metalness: number; roughness: number };
+  /** Spoiler + aero kit accent: satin black / carbon weave / racing blue. */
+  accent: { color: number; metalness: number; roughness: number; clearcoat: number; carbon?: boolean };
+  /** Rim tint (controller's shared rim material; brake-heat emissive stays). */
+  rim: { color: number; metalness: number; roughness: number };
+}
+
+// Paint finish is one language across liveries (operator: "metallic,
+// reflective"): metalness 0.9 / roughness ~0.22-0.3 (the shared grain map
+// multiplies ±8 %) / clearcoat 1.0 @ 0.04 / env 1.4 so the per-mood PMREM
+// (environment.ts) actually reflects. Bianco's albedo goes through
+// capNearWhite (sunlit luminance ≤0.55, bloom threshold pinned at 1.0).
+export const LIVERY_SPECS: Record<HeroLiveryId, LiverySpec> = {
+  rosso: {
+    paint: { color: 0xc1121f, metalness: 0.9, roughness: 0.24 },
+    accent: { color: 0x0c0d10, metalness: 0.4, roughness: 0.45, clearcoat: 0.5 },
+    rim: { color: 0x26282d, metalness: 0.95, roughness: 0.3 },
+  },
+  gunmetal: {
+    paint: { color: 0x3a3e44, metalness: 0.92, roughness: 0.22 },
+    // Carbon fibre: the weave map carries the 2×2 twill luminance (it
+    // MULTIPLIES the color), so the accent color is a neutral multiplier
+    // that capNearWhite pins under the bloom cap; clearcoat 1.0 @ 0.08 gives
+    // the glossy coat over the fibre.
+    accent: { color: 0xf2f4f6, metalness: 0.5, roughness: 0.38, clearcoat: 1.0, carbon: true },
+    rim: { color: 0x1c1e22, metalness: 0.95, roughness: 0.26 },
+  },
+  bianco: {
+    paint: { color: 0xf1f4f8, metalness: 0.88, roughness: 0.26 }, // capped → satin white
+    accent: { color: 0x1e5ad0, metalness: 0.75, roughness: 0.3, clearcoat: 0.9 },
+    rim: { color: 0x27375c, metalness: 0.9, roughness: 0.3 },
+  },
+};
+
+// ── carbon weave map (module-shared; built on first gunmetal apply) ────────
+// Plain-weave fake: per cell, alternating warp/weft strands drawn as dark →
+// light → dark gradients, so the 2×2 checker reads as over-under fibre at
+// spoiler scale. Canvas 2D at load-time only; repeat keeps the weave fine.
+let carbonTex: THREE.CanvasTexture | null = null;
+export function carbonWeaveTexture(): THREE.CanvasTexture {
+  if (carbonTex) return carbonTex;
+  const S = 128;
+  const cell = 16; // 8×8 cells per tile
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = '#0a0b0d'; // gaps between strands
+  g.fillRect(0, 0, S, S);
+  for (let y = 0; y < S; y += cell) {
+    for (let x = 0; x < S; x += cell) {
+      const horiz = ((x + y) / cell) % 2 === 0;
+      // deterministic per-cell sheen jitter — a perfect weave reads plastic
+      const jitter = 0.85 + (((x * 7 + y * 13) % 5) / 5) * 0.3;
+      const grad = horiz
+        ? g.createLinearGradient(x, y, x, y + cell)
+        : g.createLinearGradient(x, y, x + cell, y);
+      // Strand luminance lives HERE (the map multiplies the material color,
+      // which the carbon livery sets to a capNearWhite'd neutral): the 2×2
+      // over-under checker only reads if strand-to-gap contrast survives.
+      const base = Math.round(120 * jitter);
+      grad.addColorStop(0, `rgb(${Math.round(base * 0.55)},${Math.round(base * 0.55)},${Math.round(base * 0.62)})`);
+      grad.addColorStop(0.5, `rgb(${base},${base},${Math.round(base * 1.1)})`);
+      grad.addColorStop(1, `rgb(${Math.round(base * 0.55)},${Math.round(base * 0.55)},${Math.round(base * 0.62)})`);
+      g.fillStyle = grad;
+      // 1 px inset each side leaves the gap lines visible between strands
+      g.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(10, 10);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.userData.shared = true;
+  carbonTex = tex;
+  return tex;
+}
+
+/**
+ * In-place livery restyle of the loaded hero (no GLB reload, no new meshes,
+ * zero per-frame cost — every call site is on demand). Paint scalars are
+ * plain property writes; only the carbon map swap touches the shader key
+ * (needsUpdate), and that happens at most once per livery change.
+ */
+export interface HeroLivery {
+  readonly id: HeroLiveryId;
+  set(id: HeroLiveryId): void;
+  cycle(): HeroLiveryId;
+}
+
+function makeHeroLivery(
+  paintMats: THREE.MeshPhysicalMaterial[],
+  accentMats: THREE.MeshPhysicalMaterial[],
+): HeroLivery {
+  let id: HeroLiveryId = 'rosso';
+  const apply = (next: HeroLiveryId): void => {
+    id = next;
+    const spec = LIVERY_SPECS[next];
+    for (const m of paintMats) {
+      m.color.set(spec.paint.color);
+      capNearWhite(m.color); // bianco white stays under the pinned bloom cap
+      m.metalness = spec.paint.metalness;
+      m.roughness = spec.paint.roughness;
+      m.clearcoat = 1.0;
+      m.clearcoatRoughness = 0.04;
+      m.envMapIntensity = 1.4;
+    }
+    for (const m of accentMats) {
+      m.color.set(spec.accent.color);
+      capNearWhite(m.color);
+      m.metalness = spec.accent.metalness;
+      m.roughness = spec.accent.roughness;
+      m.clearcoat = spec.accent.clearcoat;
+      m.clearcoatRoughness = spec.accent.carbon ? 0.08 : 0.15;
+      const map = spec.accent.carbon ? carbonWeaveTexture() : null;
+      if (m.map !== map) { m.map = map; m.needsUpdate = true; }
+    }
+  };
+  return {
+    get id() { return id; },
+    set(next: HeroLiveryId): void { apply(next); },
+    cycle(): HeroLiveryId {
+      const i = HERO_LIVERY_ORDER.indexOf(id);
+      const next = HERO_LIVERY_ORDER[(i + 1) % HERO_LIVERY_ORDER.length];
+      apply(next);
+      return next;
+    },
+  };
 }
 
 // ── material classification / restyle (realism pass) ───────────────────────
@@ -162,12 +320,21 @@ function classifyBody(body: THREE.Mesh[]): {
   // The dominant non-lamp, non-glass material is the paint. (The source
   // asset ships mirror-chrome PAINT — metalness ~1 — so paint is picked by
   // vertex count first, chrome by metalness only among the leftovers.)
+  // Phase 21 fix: vertex count alone picks the WRONG material here — the
+  // glossy-black grille trim ('Black', ~6.2k tris) out-votes the body
+  // panels ('White', ~3.4k), so the panels landed in the dark-trim branch
+  // and the clearcoat paint went to the grille: the "pastel pee-mustard"
+  // misread the operator brief calls out. The asset's own name tag wins
+  // when present; vertex count stays the fallback for nameless assets.
   let paintMat: THREE.Material | null = null;
   let best = 0;
+  let named: THREE.Material | null = null;
   for (const [mat, c] of cls) {
     if (c.lamp || c.glass) continue;
+    if (!named && /white|body|paint|audi/i.test(mat.name)) named = mat;
     if (c.count > best) { best = c.count; paintMat = mat; }
   }
+  if (named) paintMat = named;
   return { cls, paintMat, box };
 }
 
@@ -176,10 +343,14 @@ function restyleBody(
   cls: Map<THREE.Material, BodyClass>,
   paintMat: THREE.Material | null,
   box: THREE.Box3,
-): { headLamps: LampInfo[]; tailLamps: LampInfo[] } {
+): { headLamps: LampInfo[]; tailLamps: LampInfo[]; paintMats: THREE.MeshPhysicalMaterial[]; accentMats: THREE.MeshPhysicalMaterial[] } {
   const midZ = (box.min.z + box.max.z) / 2; // shell space: front is -Z
   const headLamps: LampInfo[] = [];
   const tailLamps: LampInfo[] = [];
+  // Livery slots (Phase 21): the body paint + the accent (spoiler) material,
+  // both mutated in place by makeHeroLivery — the GLB is never reloaded.
+  const paintMats: THREE.MeshPhysicalMaterial[] = [];
+  const accentMats: THREE.MeshPhysicalMaterial[] = [];
   // roughnessMap needs UVs on every paint mesh; skip the map if any lacks them.
   let roughMap: THREE.Texture | null = null;
   if (paintMat) {
@@ -210,6 +381,21 @@ function restyleBody(
       continue;
     }
     let out: THREE.Material;
+    if (m.name === 'heroSpoiler') {
+      // Accent slot (Phase 21 livery): the split-off Spoiler node gets its
+      // own physical material — rosso satin black / carbon weave / racing
+      // blue — dressed in place by makeHeroLivery. The body's glossy-black
+      // trim keeps its dark-trim treatment across every livery. src disposal
+      // stays with whichever branch owns the source material first.
+      const ac = new THREE.MeshPhysicalMaterial({
+        color: 0x0c0d10, metalness: 0.4, roughness: 0.45,
+        clearcoat: 0.5, clearcoatRoughness: 0.15, envMapIntensity: 1.0,
+        side: src.side,
+      });
+      accentMats.push(ac);
+      m.material = ac;
+      continue;
+    }
     if (src === paintMat) {
       const p = new THREE.MeshPhysicalMaterial({
         color: src.color ? src.color.clone() : new THREE.Color(0xbfc3c9),
@@ -219,6 +405,7 @@ function restyleBody(
         envMapIntensity: 1.2, side: src.side,
       });
       if (p.color) capNearWhite(p.color);
+      paintMats.push(p);
       out = p;
     } else if (c.glass) {
       // Cheap dark glass: opacity blend, NO transmission pass (transmission
@@ -250,13 +437,13 @@ function restyleBody(
     if (prev) m.material = prev;
     else { m.material = out; swap.set(src, out); src.dispose(); }
   }
-  return { headLamps, tailLamps };
+  return { headLamps, tailLamps, paintMats, accentMats };
 }
 
 // ── detail extras (splitter / skirts / diffuser / exhaust / lenses / vents) ─
 function buildHeroExtras(
   body: THREE.Mesh[], wheels: HeroWheel[], box: THREE.Box3, headLamps: LampInfo[],
-): HeroExtras {
+): HeroExtras & { readonly accentMat: THREE.MeshPhysicalMaterial } {
   const group = new THREE.Group();
   group.name = 'heroExtras';
   const lenZ = box.max.z - box.min.z;
@@ -306,8 +493,11 @@ function buildHeroExtras(
   if (!Number.isFinite(rearW)) rearW = wBox / 2;
 
   const mark = <T extends { userData: unknown }>(g: T): T => { (g.userData as Record<string, unknown>).shared = true; return g; };
-  const aeroMat = mark(new THREE.MeshStandardMaterial({
-    color: 0x14161c, metalness: 0.3, roughness: 0.55, envMapIntensity: 0.7,
+  // Aero kit material doubles as a livery accent slot (Phase 21): physical so
+  // the carbon weave's clearcoat reads; default = the satin black it ships as.
+  const aeroMat = mark(new THREE.MeshPhysicalMaterial({
+    color: 0x14161c, metalness: 0.3, roughness: 0.55, clearcoat: 0.5,
+    clearcoatRoughness: 0.15, envMapIntensity: 0.7,
   }));
   const exhaustMat = mark(new THREE.MeshStandardMaterial({
     color: 0x84898f, metalness: 1.0, roughness: 0.22, envMapIntensity: 1.1,
@@ -365,8 +555,9 @@ function buildHeroExtras(
     new THREE.BoxGeometry(0.4, 0.07, 0.06).translate(noseW * 0.6, lensY, noseZ + 0.02),
   ], false)!), lensMat));
 
-  const extras: HeroExtras = {
+  const extras: HeroExtras & { readonly accentMat: THREE.MeshPhysicalMaterial } = {
     group,
+    accentMat: aeroMat,
     setLightsOn(on: boolean): void {
       lensMat.emissiveIntensity = on ? 0.85 : 0;
       for (const l of headLamps) l.mat.emissiveIntensity = on ? l.base : l.base * 0.12;
@@ -401,18 +592,38 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   (bodyRoot ?? rig).traverse((o) => { if ((o as THREE.Mesh).isMesh) bodyMeshes.push(o); });
   const rigInv = new THREE.Matrix4().copy(rig.matrixWorld).invert();
   const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  // The Spoiler node shares the body's glossy 'Black' material. Folding it
+  // into the trim merge would tie the livery accent to the grille honeycomb,
+  // so spoiler prims get their own bucket → own merged mesh (+1 draw call,
+  // inside the +1 budget) → own accent material.
+  const bySpoiler = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const underSpoiler = (o: THREE.Object3D): boolean => {
+    for (let p: THREE.Object3D | null = o; p && p !== root; p = p.parent) {
+      if (/spoiler/i.test(p.name)) return true;
+    }
+    return false;
+  };
   for (const m of bodyMeshes) {
     const mesh = m as THREE.Mesh;
     const rel = new THREE.Matrix4().multiplyMatrices(rigInv, mesh.matrixWorld);
     const geo = mesh.geometry.clone().applyMatrix4(rel);
     const mat = mesh.material as THREE.Material;
-    if (!byMat.has(mat)) byMat.set(mat, []);
-    byMat.get(mat)!.push(geo);
+    const bucket = underSpoiler(mesh) ? bySpoiler : byMat;
+    if (!bucket.has(mat)) bucket.set(mat, []);
+    bucket.get(mat)!.push(geo);
   }
   const body: THREE.Mesh[] = [];
   for (const [mat, geos] of byMat) {
     const merged = mergeGeometries(geos, false);
     if (merged) body.push(new THREE.Mesh(merged, mat));
+  }
+  for (const [mat, geos] of bySpoiler) {
+    const merged = mergeGeometries(geos, false);
+    if (merged) {
+      const m = new THREE.Mesh(merged, mat);
+      m.name = 'heroSpoiler'; // restyleBody routes this mesh to the accent slot
+      body.push(m);
+    }
   }
 
   // ── wheels: the "Circle*" rig meshes, clustered into 4 corners ────────────
@@ -559,8 +770,11 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
 
   // ── realism pass: restyle materials in shell space, then hang the details ─
   const { cls, paintMat, box } = classifyBody(body);
-  const { headLamps } = restyleBody(body, cls, paintMat, box);
+  const { headLamps, paintMats, accentMats } = restyleBody(body, cls, paintMat, box);
   const extras = buildHeroExtras(body, wheels, box, headLamps);
-
-  return { body, wheels, forwardFlip, extras };
+  // Phase 21 livery: accent slots = the split-off spoiler mesh + the merged
+  // aero kit (splitter/skirts/diffuser/vents); paint slots = body panels.
+  const livery = makeHeroLivery(paintMats, [...accentMats, extras.accentMat]);
+  livery.set('rosso'); // default scheme; the controller re-applies its own id
+  return { body, wheels, forwardFlip, extras, livery };
 }

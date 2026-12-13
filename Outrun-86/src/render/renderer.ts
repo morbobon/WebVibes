@@ -18,8 +18,9 @@ import { SsrPass } from './ssr';
 //   RenderPass → [AO composite → SSR] → HdrClamp(1.35) → UnrealBloom
 //   (threshold 1.0 on the HalfFloat HDR buffer, so only emissives with
 //   intensity > 1 glow — "selective" without the two-pass layer trick)
-//   → LensFlare (realism pass, 2026-12-12: additive ghost train read off the
-//     post-bloom HDR; +1 fullscreen draw, auto-disabled at the res-ladder floor)
+//   → LensFlare (phase 21 rebuild: ONE anchored sun source — ghosts/streak/
+//     halo composited from a single uv the kit projects per frame; +1
+//     fullscreen draw, auto-disabled at the res-ladder floor)
 //   → OutputPass (applies renderer.toneMapping = ACES + sRGB conversion)
 //   → [CRT ShaderPass, disabled until C64/Synth mode toggles it on (§3.8 #1):
 //      appended AFTER OutputPass so it scans the final sRGB image, not linear HDR).
@@ -56,10 +57,19 @@ export class RenderKit {
 
   private readonly camera: THREE.PerspectiveCamera;
   private readonly crt = createCRTPass(); // §3.8 #1 — disabled until Synth mode
+  private readonly grade = createGradePass(); // phase 21: speed-FX uniforms live here
   // Realism pass — ATMOSPHERE & FX batch: lens flare (post-bloom, pre-Output)
   // + the three scene systems owned and ticked by updateFx().
   private readonly flare = createLensFlarePass();
   private flareUserOn = true;
+  // Phase 21 — anchored-flare wiring: the sky rig's live sun direction (main
+  // passes sky.sunWorld by reference), the projected sun uv, smoothed
+  // visibility and the aspect for circular ghosts. All pre-allocated.
+  private sunWorld: THREE.Vector3 | null = null;
+  private readonly _sunPos = new THREE.Vector3();
+  private readonly _fwd = new THREE.Vector3();
+  private readonly _sunUv = new THREE.Vector2(0.5, 0.5);
+  private sunVis = 0;
   private readonly haze = new HazeBands();
   private readonly skidmarks = new Skidmarks();
   private readonly smoke = new Smoke();
@@ -166,7 +176,7 @@ export class RenderKit {
     this.composer.addPass(this.flare);
     this.composer.addPass(new OutputPass());
     // Phase 8: grade + vignette in the sRGB domain, then CRT (Synth mode).
-    this.composer.addPass(createGradePass());
+    this.composer.addPass(this.grade);
     this.crt.enabled = false; // appended last; Synth mode (§3.8) enables it
     this.composer.addPass(this.crt);
 
@@ -243,11 +253,12 @@ export class RenderKit {
    *                 into fxSnap (zero allocation — no THREE object churn)
    *   • cameraPos — camera.position (haze bands are camera-following)
    *   • yaw       — car.renderYaw (the render-pose yaw; orients skid quads)
-   * Ticks in order: flare gate → haze → skidmarks → smoke.
+   * Ticks in order: flare anchor (phase 21) → gate → haze → skidmarks → smoke.
    */
   updateFx(dt: number, vehicle: RapierVehicle, cameraPos: THREE.Vector3, yaw: number): void {
-    // Flare gate: user switch AND the res-ladder shed state — a fullscreen
-    // tap-heavy pass is the first thing to go when the ladder floors.
+    // Flare gate: user switch AND the res-ladder shed state — the pass is the
+    // first thing to go when the ladder floors (phase 21 made it cheap anyway:
+    // 2 taps worst case, was up to 22).
     this.flare.enabled = this.flareUserOn && !this.aoShed;
     // Snapshot the vehicle FX telemetry into the preallocated state.
     const s = this.fxSnap;
@@ -265,6 +276,30 @@ export class RenderKit {
       s.wheelGround[i] = vehicle.getWheelContact(i, s.wheelPos[i]);
     }
     s.slip = maxSlip;
+    // Phase 21 — anchored flare: project the sun into screen space once per
+    // frame (zero allocation) and hand the pass a uv + smoothed visibility;
+    // the pass no longer extracts bright pixels screen-wide ("flares are
+    // multiplied somehow" — every bright pixel used to spawn a ghost train).
+    const fu = this.flare.uniforms;
+    if (this.sunWorld) {
+      this.camera.updateMatrixWorld();
+      this._sunPos.copy(this.camera.position).addScaledVector(this.sunWorld, 900);
+      this._sunPos.project(this.camera);
+      this._sunUv.set(this._sunPos.x * 0.5 + 0.5, this._sunPos.y * 0.5 + 0.5);
+      this.camera.getWorldDirection(this._fwd);
+      const onScreen = this._sunUv.x > -0.3 && this._sunUv.x < 1.3 &&
+        this._sunUv.y > -0.3 && this._sunUv.y < 1.3;
+      const want = this._fwd.dot(this.sunWorld) > 0.02 && onScreen ? 1 : 0;
+      this.sunVis += THREE.MathUtils.clamp(want - this.sunVis, -dt * 5, dt * 5);
+      (fu.uSunUv.value as THREE.Vector2).copy(this._sunUv);
+      fu.uSunVisible.value = this.sunVis;
+    }
+    const dsize = this.renderer.getDrawingBufferSize(this._size);
+    fu.uAspect.value = dsize.x / Math.max(1, dsize.y);
+    // Phase 21 — speed grade: vignette deepening + micro chromatic aberration
+    // ride uSpeed01 in the sRGB-domain grade pass.
+    this.grade.uniforms.uSpeed01.value =
+      THREE.MathUtils.clamp(Math.abs(s.speed) / 70, 0, 1);
     this.haze.update(dt, cameraPos);
     this.skidmarks.update(dt, s);
     this.smoke.update(dt, s);
@@ -278,6 +313,11 @@ export class RenderKit {
 
   /** Lens flare user switch (the shed gate still applies per frame). */
   setLensFlare(on: boolean): void { this.flareUserOn = on; }
+
+  /** Phase 21: anchor the lens flare on the rig's sun. main passes the live
+   *  sky.sunWorld vector; stored by reference (SkyRig mutates it in place,
+   *  never reallocates — zero-alloc house rule). */
+  setSunWorld(v: THREE.Vector3): void { this.sunWorld = v; }
 
   /** Wipe every skid mark (track swap / respawn hook). Allocation-free. */
   clearSkidmarks(): void { this.skidmarks.clear(); }

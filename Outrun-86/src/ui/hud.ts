@@ -36,7 +36,7 @@ export class Hud {
   constructor(root: HTMLElement, onRadio?: () => void) {
     root.innerHTML = `
       <div class="speed" id="speed"><b id="kmh">0</b><small>KM/H</small></div>
-      <div class="hint" id="hint">W/S throttle · brake&nbsp;&nbsp;A/D steer&nbsp;&nbsp;SPACE handbrake&nbsp;&nbsp;R reset</div>
+      <div class="hint" id="hint">W/S throttle · brake&nbsp;&nbsp;A/D steer&nbsp;&nbsp;SPACE handbrake&nbsp;&nbsp;R reset&nbsp;&nbsp;L livery</div>
       <div class="heat" id="heat"><span>HEAT</span><i></i><i></i><i></i><i></i><i></i></div>
       <div class="raceinfo" id="raceinfo"><b id="pos"></b><span id="race-sub"></span></div>
       <div class="countdown" id="countdown"></div>
