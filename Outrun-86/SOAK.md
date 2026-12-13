@@ -1204,6 +1204,58 @@ sessions; flare taps 22 → 2; offline chunk audit re-run on the integrated
 tree reproduces the nature numbers above. Screenshots in `evidence/phase21/`
 (before/after flare, per-livery title, six-track drive, speed FX).
 
+## Phase 21b — wheels & headlights defect pass (2026-12-13, operator: "the
+## wheels and headlights are all messed up" / "it was messed up from the
+## beginning")
+
+Post-phase-21 report, triaged as a PRE-EXISTING hero-rig placement defect,
+not a livery regression. Free-cam probes on the committed build (banked
+mountains spawn + city night) quantified three defects:
+
+1. **Wheels on bank.** The physics chassis rests ~9.6° rolled on the banked
+   spawn (rays still hit — susp ≈ 0.315 equalised), so the chassis-local
+   pivots split ±0.18 m in world Y: one side half-buried (bottom −0.157),
+   the other floating with its arch punching through the bodywork — and the
+   old shell hang rode the LOWEST pivot, dragging the body over one side.
+   Wheel contract (controller.ts): each pivot levels in world
+   (quaternion = inv(chassis) × yaw(renderYaw) × steer about world Y) and
+   stands on its own raycast contact point; the shell hangs from the MEAN
+   pivot height. Per-wheel tyre radii (HeroWheel.radius; probe: front 0.312
+   vs rear 0.335 — the source asset's axles differ) replace the single
+   heroRadius in the stand-on-contact block. Probe closes exactly: pivot =
+   contact + radius on all four (0.158/0.511/0.181/0.535).
+2. **Floating extras.** The lens quads hovered ~0.45 m proud of the nose,
+   laterally detached (the whole-nose-band scan was inflated by the mirror
+   caps), and the splitter was a ground-level plate protruding under the
+   nose. Lenses now seat on the PAINTED lamp shoulder (isPaint vertex scan,
+   z −1.85..−1.7 / y 0.4..0.55 → half-width ~0.72–0.78; the GLB lamp-pod
+   prim sits outside the nose taper and never reads as a housing); splitter
+   width = 1.7× the nose half-width at splitter height, tucked inside the
+   tip; skirts inset 0.1 from the sill line and shortened 0.4 between the
+   axles; hood vents scan paint-only under y 0.85.
+3. **Dead headlamps.** The GLB's 'Transparent' lamp covers fell through the
+   chrome branch (mirror chrome reads as "dead purple plastic" at night) and
+   the lens emissive was a cool cyan. Covers are now dark glossy glass
+   (0x0b0e13, metal 0.3 / rough 0.08); the seated lens carries warm white
+   0xffd9a0, gated by setLightsOn at the house white cap 0.85; the emissive
+   tail bar is untouched.
+
+Wheel definition: rim tints lifted off near-black to anthracite gunmetal /
+blue-steel per livery (0x4a4f57 / 0x383d44 / 0x4a5f85) and rimMat
+vertexColors multiplies the GLB's baked disc-vs-barrel contrast (procedural
+rims carry all-white vertex colours) — the wheel reads as hub + spokes +
+face at chase distance instead of one black blob.
+
+Verification: tsc strict clean; zero per-frame allocs (all scratch quats /
+vectors preallocated); mesh census unchanged (car 22 / scene 102, +0 new
+meshes); livery cycle rosso→gunmetal→bianco re-fingerprinted after the fix;
+night-city front shows the warm-white glow under the pinned 1.0 bloom
+threshold; title-park + 181 km/h corner shots show pure-yaw pivots (x/z
+quaternion components zero). Screenshots in `evidence/phase21b/` (before:
+floating lenses / buried-and-floating wheels / dead lamps; after: title
+park 3/4, per-side wheels, nose lights-on, night city drive, day wheel
+close-up).
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

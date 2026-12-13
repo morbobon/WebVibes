@@ -68,6 +68,11 @@ export interface HeroWheel {
   /** Rim/hub/disc prims (metallic side), same pivot space. Undefined →
    *  controller falls back to the single vertex-coloured wheel mesh. */
   rimGeometry?: THREE.BufferGeometry;
+  /** Tyre outer radius in shell space. The wheel contract (controller.ts)
+   *  stands each wheel on its contact ray + THIS radius — per wheel, because
+   *  front/rear tyres of the source asset are not the same size (probe: 0.312
+   *  vs the 0.335 max the old shell hang used). */
+  radius: number;
   front: boolean;
 }
 
@@ -458,6 +463,7 @@ function restyleBody(
 // ── detail extras (splitter / skirts / diffuser / exhaust / lenses / vents) ─
 function buildHeroExtras(
   body: THREE.Mesh[], wheels: HeroWheel[], box: THREE.Box3, headLamps: LampInfo[],
+  paintMats: THREE.MeshPhysicalMaterial[],
 ): HeroExtras & { readonly accentMat: THREE.MeshPhysicalMaterial } {
   const group = new THREE.Group();
   group.name = 'heroExtras';
@@ -486,49 +492,56 @@ function buildHeroExtras(
   // the old lens quads floated ~0.45 m proud of the housing, laterally
   // detached off the tapered nose, because noseW/noseY were measured over
   // the WHOLE nose band — the mirror caps (x out to 1.065) inflated noseW
-  // and the nose-deck height put the lenses above the lamp shelf. Measure
-  // the lamp band and the nose underside from the body vertices instead.
-  let noseW = -Infinity;
+  // and the nose-deck height put the lenses above the lamp shelf. The first
+  // fix attempt still floated them: a vertex-band scan cannot see the lamp
+  // housing (it picks up fender crowns and windshield glass instead), and
+  // the hood/sill scans caught the roof rake and the mirror line. Anchor
+  // every detail to the feature it belongs to instead:
+  //  - lenses seat on the PAINTED lamp shoulder (z ~-1.78, half-width from
+  //    the paint merge): the GLB's lamp-pod prim sits outside the nose taper
+  //    and never reads as a housing on screen (color-coded scene probes),
+  //    and a raw vertex-band scan picks up fender crowns instead;
+  //  - hood vents scan the PAINT merge only, under y 0.85 (glass lives above);
+  //  - splitter width = nose half-width AT splitter height (the nose tapers);
+  //  - skirts inset from the sill line and shortened between the axles.
+  let noseLowW = -Infinity;
+  let shoulderW = -Infinity;
   let hoodY = -Infinity;
   let sillW = -Infinity, rearW = -Infinity;
-  let lampZFront = -Infinity, lampXOut = -Infinity;
   let noseUnderY = Infinity;
   for (const m of body) {
     const pos = m.geometry.getAttribute('position') as THREE.BufferAttribute;
     const arr = pos.array as Float32Array;
+    const isPaint = paintMats.includes(m.material as THREE.MeshPhysicalMaterial);
     for (let i = 0; i < pos.count; i++) {
       const x = arr[i * 3], y = arr[i * 3 + 1], z = arr[i * 3 + 2];
       const ax = Math.abs(x);
-      // nose width below the mirror line only (y <= 0.55).
-      if (z < noseCut && y <= 0.55 && ax > noseW) noseW = ax;
-      if (z >= noseCut && z < hoodCut && ax < centreFilter && y > hoodY) hoodY = y;
-      if (z >= sillLo && z <= sillHi && y >= 0.08 && y <= 0.6 && ax > sillW) sillW = ax;
+      if (z < noseZ + 0.4 && y >= 0.05 && y <= 0.3 && ax > noseLowW) noseLowW = ax;
+      // lamp shoulder: painted fascia where the body is still wide enough to
+      // seat a lens (z ~-1.8, y 0.4-0.55 => half-width ~0.72-0.78). The GLB's
+      // lamp-pod prim (645e5e) sits OUTSIDE this taper and never reads as a
+      // housing on screen (color-coded probe), so the lens seats on paint.
+      if (isPaint && z >= -1.85 && z <= -1.7 && y >= 0.4 && y <= 0.55 && ax > shoulderW) shoulderW = ax;
+      if (isPaint && z >= noseCut && z < hoodCut && ax < centreFilter && y < 0.85 && y > hoodY) hoodY = y;
+      if (z >= sillLo && z <= sillHi && y >= 0.08 && y <= 0.3 && ax > sillW) sillW = ax;
       if (z > tailCut && ax > rearW) rearW = ax;
-      // Lamp band: the housing trim sits at y ~0.39-0.54 / z ~-1.98..-1.66
-      // (scene probe on 7233a08); the outer edge of that band is where the
-      // lens pair seats.
-      if (y >= 0.38 && y <= 0.56 && z < -1.5 && z > -2.1 && ax >= 0.35) {
-        if (z < lampZFront) lampZFront = z;
-        if (ax > lampXOut) lampXOut = ax;
-      }
       // Nose underside for the splitter hug (no ground-level floating plate).
       if (z < -1.9 && ax < 0.7 && y < noseUnderY) noseUnderY = y;
     }
   }
   if (!Number.isFinite(hoodY)) hoodY = box.max.y * 0.5;
-  if (!Number.isFinite(noseW)) noseW = wBox / 2;
   if (!Number.isFinite(sillW)) sillW = wBox / 2;
   if (!Number.isFinite(rearW)) rearW = wBox / 2;
-  if (!Number.isFinite(lampZFront)) lampZFront = noseZ + 0.1;
-  if (!Number.isFinite(lampXOut)) lampXOut = noseW * 0.8;
+  if (!Number.isFinite(noseLowW)) noseLowW = wBox / 2;
+  if (!Number.isFinite(shoulderW)) shoulderW = noseLowW;
   if (!Number.isFinite(noseUnderY)) noseUnderY = 0.12;
 
   const mark = <T extends { userData: unknown }>(g: T): T => { (g.userData as Record<string, unknown>).shared = true; return g; };
   // Aero kit material doubles as a livery accent slot (Phase 21): physical so
   // the carbon weave's clearcoat reads; default = the satin black it ships as.
   const aeroMat = mark(new THREE.MeshPhysicalMaterial({
-    color: 0x14161c, metalness: 0.3, roughness: 0.55, clearcoat: 0.5,
-    clearcoatRoughness: 0.15, envMapIntensity: 0.7,
+    color: 0x14161c, metalness: 0.3, roughness: 0.65, clearcoat: 0.25,
+    clearcoatRoughness: 0.15, envMapIntensity: 0.5,
   }));
   const exhaustMat = mark(new THREE.MeshStandardMaterial({
     color: 0x84898f, metalness: 1.0, roughness: 0.22, envMapIntensity: 1.1,
@@ -549,13 +562,18 @@ function buildHeroExtras(
     // Front splitter — hugs the measured nose UNDERFACE (the old ground-
     // level plate at y 0.05 stuck out ahead/below the nose silhouette as a
     // floating khaki slab; operator: "the wheels and headlights are all
-    // messed up"). Flush with the nose tip in Z, not proud of it.
-    new THREE.BoxGeometry(noseW * 1.76, 0.035, 0.42).translate(0, noseUnderY + 0.05, noseZ + 0.21),
+    // messed up"). Kept well INSIDE the nose tip in Z (span -1.96..-1.72,
+    // tip is -2.2) so the corners stay within the taper, and width = 1.7x the
+    // nose half-width AT splitter height: the nose tapers to ~0.35 m at the
+    // tip, so a full-width plate hangs its corners off the taper (silhouette
+    // probe: 0.12-0.16 m proud at the front corners; 1.7x keeps <=0.05).
+    new THREE.BoxGeometry(noseLowW * 1.7, 0.035, 0.24).translate(0, noseUnderY + 0.04, noseZ + 0.32),
   ];
-  // side skirts — pair between the axles.
-  const skirtLen = Math.abs(rearAxleZ - frontAxleZ) + 0.5;
+  // side skirts — pair between the axles, inset from the sill line so the
+  // taper at the axle ends cannot leave them hanging outside the silhouette.
+  const skirtLen = Math.abs(rearAxleZ - frontAxleZ) - 0.4;
   const skirtMidZ = (frontAxleZ + rearAxleZ) / 2;
-  const skirtX = sillW - 0.03;
+  const skirtX = sillW - 0.1;
   aeroParts.push(
     new THREE.BoxGeometry(0.07, 0.11, skirtLen).translate(-skirtX, 0.12, skirtMidZ),
     new THREE.BoxGeometry(0.07, 0.11, skirtLen).translate(skirtX, 0.12, skirtMidZ),
@@ -584,15 +602,15 @@ function buildHeroExtras(
     new THREE.CylinderGeometry(0.05, 0.055, 0.16, 10).rotateX(Math.PI / 2).translate(tipX, 0.24, tailZ - 0.02),
   ], false)!), exhaustMat));
 
-  // Headlight lenses — merged pair seated IN the measured lamp band (old
-  // placement floated at the nose tip, 0.45 m proud of the housing and
+  // Headlight lenses — merged pair seated on the painted lamp shoulder
+  // (old placement floated at the nose tip, 0.45 m proud of the housing and
   // laterally off the tapered nose — operator: "the wheels and headlights
-  // are all messed up"). Flush with the housing opening so the lit lens
+  // are all messed up"). Flush with the shoulder surface so the lit lens
   // reads as the lamp; setLightsOn owns emissiveIntensity.
+  const lensWid = 0.24;
+  const lensX = shoulderW - lensWid / 2 - 0.01;
   const lensY = 0.47;
-  const lensX = lampXOut * 0.78;
-  const lensWid = lampXOut * 0.36;
-  const lensZ = lampZFront + 0.03;
+  const lensZ = -1.78;
   group.add(new THREE.Mesh(mark(mergeGeometries([
     new THREE.BoxGeometry(lensWid, 0.07, 0.06).translate(-lensX, lensY, lensZ),
     new THREE.BoxGeometry(lensWid, 0.07, 0.06).translate(lensX, lensY, lensZ),
@@ -762,6 +780,7 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
       center,
       geometry,
       rimGeometry,
+      radius: 0, // filled after shell-space normalisation (scale/flip/lift)
       front: frontOf(meshes[0]),
     });
   }
@@ -810,11 +829,19 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   const lift = new THREE.Matrix4().makeTranslation(0, -lowest, 0);
   for (const m of body) m.geometry.applyMatrix4(lift);
   for (const w of wheels) w.center.applyMatrix4(lift);
+  // Per-wheel tyre radius in shell space: the wheel contract (controller.ts)
+  // stands each wheel on its contact ray + this radius. Front/rear tyres of
+  // the source asset differ (probe: 0.312 vs the 0.335 max the old shell
+  // hang used), so one global radius floated the front pair 2 cm.
+  for (const w of wheels) {
+    w.geometry.computeBoundingBox();
+    w.radius = w.geometry.boundingBox!.max.y;
+  }
 
   // ── realism pass: restyle materials in shell space, then hang the details ─
   const { cls, paintMat, box } = classifyBody(body);
   const { headLamps, paintMats, accentMats } = restyleBody(body, cls, paintMat, box);
-  const extras = buildHeroExtras(body, wheels, box, headLamps);
+  const extras = buildHeroExtras(body, wheels, box, headLamps, paintMats);
   // Phase 21 livery: accent slots = the split-off spoiler mesh + the merged
   // aero kit (splitter/skirts/diffuser/vents); paint slots = body panels.
   const livery = makeHeroLivery(paintMats, [...accentMats, extras.accentMat]);

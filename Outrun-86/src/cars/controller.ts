@@ -131,6 +131,7 @@ export class Car {
   private heroFlip = 1;                    // steer/spin sign when the asset was rotated
   private bob = 0;                         // idle breathing offset (title screen)
   private heroRadius = KNOBS.radius;       // tyre radius, for the shell hang
+  private readonly wheelRadius: number[] = [0, 0, 0, 0]; // per-wheel, GLB bind
   private readonly lastRenderPos = new THREE.Vector3();
   // ── realism pass state (all zero-alloc per-frame scalars/materials) ──────
   /** Rim material: shared by procedural rims + GLB rim split; brake heat.
@@ -270,10 +271,11 @@ export class Car {
       this.wheels[i].rotation.x = -(vc.wheelRotation(i) ?? -this.wheels[i].rotation.x) * this.heroFlip;
       // Stand on the contact ray: world-Y override expressed group-local.
       if (vc.wheelContactPoint(i, this.contactScratch)) {
+        const rad = this.wheelRadius[i] || this.heroRadius;
         this.pivotLocalScratch.set(conn.x, conn.y - susp, conn.z).applyQuaternion(this.scratchQuat);
         const physWorldY = this.pivotLocalScratch.y + this.group.position.y;
         this.pivotLocalScratch
-          .set(0, this.contactScratch.y + this.heroRadius - physWorldY, 0)
+          .set(0, this.contactScratch.y + rad - physWorldY, 0)
           .applyQuaternion(this.invQuatScratch);
         pivot.position.add(this.pivotLocalScratch);
       }
@@ -469,6 +471,7 @@ export class Car {
       for (let i = 0; i < 4; i++) {
         const pivot = this.pivots[i];
         const w = order[i];
+        this.wheelRadius[i] = w.radius; // wheel contract: stand on contact + r
         pivot.position.set(w.center.x, w.center.y, w.center.z);
         pivot.remove(this.wheels[i]);
         // Split wheels: uniform rubber tyre + metallic rim child (the rim
