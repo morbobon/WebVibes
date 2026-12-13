@@ -177,10 +177,15 @@ interface LiverySpec {
 // (environment.ts) actually reflects. Bianco's albedo goes through
 // capNearWhite (sunlit luminance ≤0.55, bloom threshold pinned at 1.0).
 export const LIVERY_SPECS: Record<HeroLiveryId, LiverySpec> = {
+  // Rim tints (wheel-definition follow-up to "the wheels ... are all messed
+  // up"): the old near-black rims vanished into the tyre at chase distance.
+  // Lifted to anthracite gunmetal / blue-steel so the metal face reads
+  // against the rubber; rimMat.vertexColors then multiplies the GLB's baked
+  // disc-vs-barrel prim contrast on top (see controller.ts).
   rosso: {
     paint: { color: 0xc1121f, metalness: 0.9, roughness: 0.24 },
     accent: { color: 0x0c0d10, metalness: 0.4, roughness: 0.45, clearcoat: 0.5 },
-    rim: { color: 0x26282d, metalness: 0.95, roughness: 0.3 },
+    rim: { color: 0x4a4f57, metalness: 0.95, roughness: 0.3 },
   },
   gunmetal: {
     paint: { color: 0x3a3e44, metalness: 0.92, roughness: 0.22 },
@@ -189,12 +194,12 @@ export const LIVERY_SPECS: Record<HeroLiveryId, LiverySpec> = {
     // that capNearWhite pins under the bloom cap; clearcoat 1.0 @ 0.08 gives
     // the glossy coat over the fibre.
     accent: { color: 0xf2f4f6, metalness: 0.5, roughness: 0.38, clearcoat: 1.0, carbon: true },
-    rim: { color: 0x1c1e22, metalness: 0.95, roughness: 0.26 },
+    rim: { color: 0x383d44, metalness: 0.95, roughness: 0.28 },
   },
   bianco: {
     paint: { color: 0xf1f4f8, metalness: 0.88, roughness: 0.26 }, // capped → satin white
     accent: { color: 0x1e5ad0, metalness: 0.75, roughness: 0.3, clearcoat: 0.9 },
-    rim: { color: 0x27375c, metalness: 0.9, roughness: 0.3 },
+    rim: { color: 0x4a5f85, metalness: 0.9, roughness: 0.3 },
   },
 };
 
@@ -414,6 +419,16 @@ function restyleBody(
         color: 0x121a28, metalness: 0, roughness: 0.08,
         transparent: true, opacity: 0.55, envMapIntensity: 1.2, side: src.side,
       });
+    } else if (/transparent/i.test(src.name) && !c.lamp) {
+      // Head/tail lens covers (source material 'Transparent'): the chrome
+      // branch below turned them into mirror chrome, which at night reads as
+      // dead purple plastic (operator: "the wheels and headlights are all
+      // messed up"). Dark glossy glass instead — the seated extras lens
+      // carries the glow at the night gate, so the covers stay unlit.
+      out = new THREE.MeshStandardMaterial({
+        color: 0x0b0e13, metalness: 0.3, roughness: 0.08,
+        envMapIntensity: 1.1, side: src.side,
+      });
     } else if (src.metalness >= 0.55) {
       // chrome / polished trim: mirrors, surrounds, exhaust hardware.
       const ch = new THREE.MeshStandardMaterial({
@@ -467,30 +482,46 @@ function buildHeroExtras(
   const sillHi = rearAxleZ + 0.3;
   const tailCut = tailZ - 0.7;
   const centreFilter = wBox * 0.18;
-  let noseY = -Infinity, noseW = -Infinity;
+  // Defect pass (operator: "the wheels and headlights are all messed up"):
+  // the old lens quads floated ~0.45 m proud of the housing, laterally
+  // detached off the tapered nose, because noseW/noseY were measured over
+  // the WHOLE nose band — the mirror caps (x out to 1.065) inflated noseW
+  // and the nose-deck height put the lenses above the lamp shelf. Measure
+  // the lamp band and the nose underside from the body vertices instead.
+  let noseW = -Infinity;
   let hoodY = -Infinity;
   let sillW = -Infinity, rearW = -Infinity;
+  let lampZFront = -Infinity, lampXOut = -Infinity;
+  let noseUnderY = Infinity;
   for (const m of body) {
     const pos = m.geometry.getAttribute('position') as THREE.BufferAttribute;
     const arr = pos.array as Float32Array;
     for (let i = 0; i < pos.count; i++) {
       const x = arr[i * 3], y = arr[i * 3 + 1], z = arr[i * 3 + 2];
       const ax = Math.abs(x);
-      if (z < noseCut) {
-        if (y > noseY) noseY = y;
-        if (ax > noseW) noseW = ax;
-      } else if (z < hoodCut) {
-        if (ax < centreFilter && y > hoodY) hoodY = y;
-      }
+      // nose width below the mirror line only (y <= 0.55).
+      if (z < noseCut && y <= 0.55 && ax > noseW) noseW = ax;
+      if (z >= noseCut && z < hoodCut && ax < centreFilter && y > hoodY) hoodY = y;
       if (z >= sillLo && z <= sillHi && y >= 0.08 && y <= 0.6 && ax > sillW) sillW = ax;
       if (z > tailCut && ax > rearW) rearW = ax;
+      // Lamp band: the housing trim sits at y ~0.39-0.54 / z ~-1.98..-1.66
+      // (scene probe on 7233a08); the outer edge of that band is where the
+      // lens pair seats.
+      if (y >= 0.38 && y <= 0.56 && z < -1.5 && z > -2.1 && ax >= 0.35) {
+        if (z < lampZFront) lampZFront = z;
+        if (ax > lampXOut) lampXOut = ax;
+      }
+      // Nose underside for the splitter hug (no ground-level floating plate).
+      if (z < -1.9 && ax < 0.7 && y < noseUnderY) noseUnderY = y;
     }
   }
-  if (!Number.isFinite(noseY)) noseY = box.max.y * 0.62;
   if (!Number.isFinite(hoodY)) hoodY = box.max.y * 0.5;
   if (!Number.isFinite(noseW)) noseW = wBox / 2;
   if (!Number.isFinite(sillW)) sillW = wBox / 2;
   if (!Number.isFinite(rearW)) rearW = wBox / 2;
+  if (!Number.isFinite(lampZFront)) lampZFront = noseZ + 0.1;
+  if (!Number.isFinite(lampXOut)) lampXOut = noseW * 0.8;
+  if (!Number.isFinite(noseUnderY)) noseUnderY = 0.12;
 
   const mark = <T extends { userData: unknown }>(g: T): T => { (g.userData as Record<string, unknown>).shared = true; return g; };
   // Aero kit material doubles as a livery accent slot (Phase 21): physical so
@@ -505,15 +536,21 @@ function buildHeroExtras(
   }));
   const lensMat = mark(new THREE.MeshStandardMaterial({
     color: 0x1a2028, metalness: 0.2, roughness: 0.12, envMapIntensity: 1.0,
-    emissive: 0xcfe6ff, emissiveIntensity: 0,
+    // Warm white, not the old cool cyan: the operator wants the lamps to
+    // read as headlamps at the night gate; intensity stays at the house
+    // white cap (0.85) in setLightsOn.
+    emissive: 0xffd9a0, emissiveIntensity: 0,
   }));
 
   // Aero kit — splitter, skirts, diffuser, hood vents: ONE merged mesh (one
   // draw call). All parts are static in shell space, so placement is baked
   // into the geometry instead of per-mesh transforms.
   const aeroParts: THREE.BufferGeometry[] = [
-    // front splitter — hugs the nose underside.
-    new THREE.BoxGeometry(noseW * 1.76, 0.035, 0.42).translate(0, 0.05, noseZ + 0.19),
+    // Front splitter — hugs the measured nose UNDERFACE (the old ground-
+    // level plate at y 0.05 stuck out ahead/below the nose silhouette as a
+    // floating khaki slab; operator: "the wheels and headlights are all
+    // messed up"). Flush with the nose tip in Z, not proud of it.
+    new THREE.BoxGeometry(noseW * 1.76, 0.035, 0.42).translate(0, noseUnderY + 0.05, noseZ + 0.21),
   ];
   // side skirts — pair between the axles.
   const skirtLen = Math.abs(rearAxleZ - frontAxleZ) + 0.5;
@@ -547,12 +584,18 @@ function buildHeroExtras(
     new THREE.CylinderGeometry(0.05, 0.055, 0.16, 10).rotateX(Math.PI / 2).translate(tipX, 0.24, tailZ - 0.02),
   ], false)!), exhaustMat));
 
-  // Headlight lenses — merged pair at the measured nose deck; the
-  // setLightsOn gate owns their emissiveIntensity.
-  const lensY = Math.max(0.3, noseY * 0.85);
+  // Headlight lenses — merged pair seated IN the measured lamp band (old
+  // placement floated at the nose tip, 0.45 m proud of the housing and
+  // laterally off the tapered nose — operator: "the wheels and headlights
+  // are all messed up"). Flush with the housing opening so the lit lens
+  // reads as the lamp; setLightsOn owns emissiveIntensity.
+  const lensY = 0.47;
+  const lensX = lampXOut * 0.78;
+  const lensWid = lampXOut * 0.36;
+  const lensZ = lampZFront + 0.03;
   group.add(new THREE.Mesh(mark(mergeGeometries([
-    new THREE.BoxGeometry(0.4, 0.07, 0.06).translate(-noseW * 0.6, lensY, noseZ + 0.02),
-    new THREE.BoxGeometry(0.4, 0.07, 0.06).translate(noseW * 0.6, lensY, noseZ + 0.02),
+    new THREE.BoxGeometry(lensWid, 0.07, 0.06).translate(-lensX, lensY, lensZ),
+    new THREE.BoxGeometry(lensWid, 0.07, 0.06).translate(lensX, lensY, lensZ),
   ], false)!), lensMat));
 
   const extras: HeroExtras & { readonly accentMat: THREE.MeshPhysicalMaterial } = {

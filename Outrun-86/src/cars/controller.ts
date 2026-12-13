@@ -67,6 +67,14 @@ const heroTyreMat = new THREE.MeshStandardMaterial({
 });
 heroTyreMat.userData.shared = true;
 
+// Wheel-definition pass (operator follow-up: "the wheels ... are all messed
+// up" — near-black rims vanished into the tyre at chase distance): the rim
+// material (Car.rimMat, per-instance for the brake-heat glow) multiplies the
+// GLB's baked per-prim vertex colours (bright disc face vs dark barrel/
+// spokes) by the livery rim tint, so the wheel reads as hub + spokes + face
+// at distance. Procedural rims carry an all-white vertex colour
+// (buildRimGeo) so the tint stays uniform there.
+
 // Realism pass: procedural rim — face disc + hub + 6 spoke ridges per face,
 // axle along X, proud of the tyre so the metal reads from both flanks.
 // Shared geometry; the per-instance rim material carries brake heat.
@@ -87,7 +95,13 @@ function buildRimGeo(): THREE.BufferGeometry {
       parts.push(ridge);
     }
   }
-  return mergeGeometries(parts, false)!;
+  const geo = mergeGeometries(parts, false)!;
+  // vertexColors rim material: procedural rims have no baked prim colours —
+  // all-white keeps the livery tint uniform (GLB rims bake the disc-vs-
+  // barrel contrast through the same material).
+  const cols = new Float32Array(geo.getAttribute('position').count * 3).fill(1);
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  return geo;
 }
 const rimGeo = buildRimGeo();
 rimGeo.userData.shared = true;
@@ -103,6 +117,13 @@ export class Car {
   private readonly shell = new THREE.Group(); // body+cabin+lamps; carries attitude
   private readonly scratchQuat = new THREE.Quaternion();
   private readonly pitchQuat = new THREE.Quaternion();
+  // Wheel-contract scratch (defect pass): zero-alloc per-frame transforms.
+  private readonly contactScratch = new THREE.Vector3();
+  private readonly pivotLocalScratch = new THREE.Vector3();
+  private readonly invQuatScratch = new THREE.Quaternion();
+  private readonly yawQuatScratch = new THREE.Quaternion();
+  private readonly steerQuatScratch = new THREE.Quaternion();
+  private readonly levelScratch = new THREE.Quaternion();
   private roll = 0;
   private pitch = 0;
   private prevSpeed = 0;
@@ -112,9 +133,12 @@ export class Car {
   private heroRadius = KNOBS.radius;       // tyre radius, for the shell hang
   private readonly lastRenderPos = new THREE.Vector3();
   // ── realism pass state (all zero-alloc per-frame scalars/materials) ──────
-  /** Rim material: shared by procedural rims + GLB rim split; brake heat. */
+  /** Rim material: shared by procedural rims + GLB rim split; brake heat.
+   *  vertexColors carries the baked prim contrast × the livery rim tint
+   *  (wheel-definition pass — see buildRimGeo comment). */
   private readonly rimMat = new THREE.MeshStandardMaterial({
-    color: 0x84898f, metalness: 0.95, roughness: 0.24, envMapIntensity: 1.1,
+    color: 0x84898f, metalness: 0.95, roughness: 0.24, envMapIntensity: 1.25,
+    vertexColors: true,
     emissive: 0xff2a00, emissiveIntensity: 0,
   });
   private readonly exhaustMat = new THREE.MeshStandardMaterial({
@@ -213,6 +237,15 @@ export class Car {
 
     // Wheel transforms straight off the controller (TDD §5.1).
     const vc = this.vehicle.controller;
+    // Wheel contract (operator: "the wheels and headlights are all messed
+    // up" — pre-existing rig defect, not a livery regression): the physics
+    // chassis rests ROLLED on banked ground (scene probe at the mountains
+    // spawn: ~9.6° roll; the wheel rays DO hit — susp ≈ 0.315 equalised —
+    // the bank is real), so chassis-local pivots split ±0.18 m in world Y and
+    // every wheel inherits the camber: one side buries, the other punches up
+    // through its arch. Level each wheel in world instead: stand it on its
+    // raycast contact point with a yaw-only orientation (steer about world
+    // Y), and let the shell carry the road-bank attitude.
     for (let i = 0; i < 4; i++) {
       const conn = vc.wheelChassisConnectionPointCs(i);
       if (!conn) continue;
@@ -222,11 +255,28 @@ export class Car {
       const susp = vc.wheelSuspensionLength(i) ?? KNOBS.rest;
       const pivot = this.pivots[i];
       pivot.position.set(conn.x, conn.y - susp, conn.z);
-      // Both conventions agree: positive = counter-clockwise from above (left).
-      if (i < 2) pivot.rotation.y = (vc.wheelSteering(i) ?? 0) * this.heroFlip;
-      // Forward motion grows Rapier's wheelRotation, but the mesh must spin the
-      // other way around +X for the tread to move toward the nose (local −Z).
+      // Cancel the group's roll/pitch, keep yaw + steer: pivot world
+      // orientation = yawQuat × steerQuat (vertical wheel, steered about
+      // world Y — the old chassis-local rotation.y leaned with the bank).
+      this.yawQuatScratch.setFromAxisAngle(UP, this.renderYaw);
+      this.invQuatScratch.copy(this.scratchQuat).invert();
+      this.steerQuatScratch.setFromAxisAngle(UP, (i < 2 ? (vc.wheelSteering(i) ?? 0) : 0) * this.heroFlip);
+      this.levelScratch.copy(this.invQuatScratch).multiply(this.yawQuatScratch);
+      pivot.quaternion.copy(this.levelScratch).multiply(this.steerQuatScratch);
+      // Forward motion grows Rapier's wheelRotation, but the mesh must spin
+      // the other way around +X for the tread to move toward the nose (local
+      // −Z); with the leveled pivot +X is horizontal again, so the spin
+      // rolls the wheel forward instead of skewering it.
       this.wheels[i].rotation.x = -(vc.wheelRotation(i) ?? -this.wheels[i].rotation.x) * this.heroFlip;
+      // Stand on the contact ray: world-Y override expressed group-local.
+      if (vc.wheelContactPoint(i, this.contactScratch)) {
+        this.pivotLocalScratch.set(conn.x, conn.y - susp, conn.z).applyQuaternion(this.scratchQuat);
+        const physWorldY = this.pivotLocalScratch.y + this.group.position.y;
+        this.pivotLocalScratch
+          .set(0, this.contactScratch.y + this.heroRadius - physWorldY, 0)
+          .applyQuaternion(this.invQuatScratch);
+        pivot.position.add(this.pivotLocalScratch);
+      }
     }
     // Brake glow: one uniform write per frame — the rim material is shared by
     // the procedural rims and the GLB tyre/rim split.
@@ -242,9 +292,15 @@ export class Car {
    * idle bob rides on top.
    */
   private applyShellHang(): void {
-    let lowest = Infinity;
-    for (let i = 0; i < 4; i++) lowest = Math.min(lowest, this.pivots[i].position.y);
-    this.shell.position.y = lowest - this.heroRadius + this.bob;
+    // MEAN pivot height, not the lowest (operator: "the wheels and
+    // headlights are all messed up"): hanging off the lowest wheel rides the
+    // shell over one side on any bank and the opposite wheel's arch swallows
+    // the bodywork (probe: lowest-vs-mean pivot split ±0.18 m at the banked
+    // spawn). The mean centres the body between the wheel sides; the shell
+    // still carries the road-bank attitude via the group quaternion.
+    let sum = 0;
+    for (let i = 0; i < 4; i++) sum += this.pivots[i].position.y;
+    this.shell.position.y = sum / 4 - this.heroRadius + this.bob;
   }
 
   private readonly tmpVec = new THREE.Vector3();
