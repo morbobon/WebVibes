@@ -144,7 +144,12 @@ async function boot(): Promise<void> {
   const fade = new Fade();
   const ridge = addRidgeImpostor(scene);
   /** Round 5: which moods open the car-light gate (hero + rival field). */
-  const moodLightsOn = (id: MoodId): boolean => id === 'night' || id === 'twilight';
+  // Sunset counts too (operator 2026-12-14: "my headlights are gone on some
+  // tracks" — the bay drive mood is sunset and the light pools went dark
+  // while the sky was already dim; the controller contract always listed
+  // "sunset opt." beside night/twilight).
+  const moodLightsOn = (id: MoodId): boolean =>
+    id === 'night' || id === 'twilight' || id === 'sunset';
 
   /** Mood application with ridge re-grade (phase 7: haze follows the sky). */
   const applyMood = (id: MoodId): void => {

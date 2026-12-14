@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { registerCarPaint } from './carFill';
+import { applyLensShade, bakeClusterShade } from '../render/lensShade';
 
 // Phase 23 — operator-provided Sketchfab car GLBs (public/models/cars/):
 //   generic-pack.glb   10 civvy bodies (Comrade1280, CC-BY-4.0)
@@ -248,6 +249,18 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
       - Math.min(m.emissive.r, m.emissive.g, m.emissive.b);
     const cap = spread < 0.12 ? 0.85 : 1.1;
     if (m.emissiveIntensity > cap) m.emissiveIntensity = cap;
+    // Operator 2026-12-14 ("fix the porche lights"): the bank's emissive
+    // lamps read as flat saturated slabs at night — the round-7 lens
+    // falloff kit (centre 100% → corners 75%) was only ever baked into the
+    // procedural/traffic optics. Merge is per ORIGINAL material, so every
+    // geometry riding an emissive material is a lamp mesh: bake the cluster
+    // shade here and inject the multiply. (The injector requires the
+    // attribute on every geo riding the mat — that holds by the merge
+    // contract above.)
+    if (m.emissive.r + m.emissive.g + m.emissive.b > 0.04) {
+      bakeClusterShade(e.geo);
+      applyLensShade(m);
+    }
   }
   return { meshes: entries, lightbar: lb };
 }

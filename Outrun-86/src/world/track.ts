@@ -952,18 +952,50 @@ export function buildRoadChunk(
         const e = i === i1 ? i : i - 1;
         const railBase = railPos.length / 3;
         const wallBase = wallPos.length / 3;
+        // Operator 2026-12-14 ("we need a better barrier", arrow at the old
+        // flat band): a 2-vert vertical stripe reads as painted paint, not a
+        // barrier, from any chase/high angle. Now a proper guardrail profile
+        // per sample: beam bottom → tilted face → top fold (three verts, two
+        // quads per segment so the face catches light on the tilt), plus a
+        // post quad behind the beam every 6th sample. All merged into the
+        // same per-chunk railGeo — draw count unchanged.
         for (let q = segStart; q <= e; q++) {
           const s = spine.samples[q];
           const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
           const x = s.x + s.sx * cb * half * side;
           const z = s.z + s.sz * cb * half * side;
           const lift = sb * half * side;
-          railPos.push(x, 0.35 + lift + s.elev, z, x, 0.75 + lift + s.elev, z);
+          const y = s.elev + lift;
+          const ox = s.sx * cb * side, oz = s.sz * cb * side; // outward unit
+          railPos.push(
+            x, y + 0.42, z,                       // beam bottom (at edge)
+            x - ox * 0.03, y + 0.62, z - oz * 0.03, // face top (tilt in)
+            x - ox * 0.10, y + 0.66, z - oz * 0.10, // top fold (inward lip)
+          );
           wallPos.push(x, -0.5 + lift + s.elev, z, x, 1.6 + lift + s.elev, z);
         }
         for (let q = segStart; q < e; q++) {
-          const r0 = railBase + (q - segStart) * 2;
-          railIdx.push(r0, r0 + 1, r0 + 2, r0 + 1, r0 + 3, r0 + 2);
+          const r0 = railBase + (q - segStart) * 3;
+          railIdx.push(
+            r0, r0 + 1, r0 + 3, r0 + 1, r0 + 4, r0 + 3,        // tilted face
+            r0 + 1, r0 + 2, r0 + 4, r0 + 2, r0 + 5, r0 + 4,    // top fold
+          );
+          // post behind the beam every 6th sample (quad in the tangent plane)
+          if ((q - segStart) % 6 === 0) {
+            const s = spine.samples[q];
+            const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
+            const px = s.x + s.sx * cb * (half - 0.10) * side;
+            const pz = s.z + s.sz * cb * (half - 0.10) * side;
+            const py = s.elev + sb * half * side;
+            const b0 = railPos.length / 3;
+            railPos.push(
+              px, py + 0.02, pz,
+              px + s.tx * 0.14, py + 0.02, pz + s.tz * 0.14,
+              px, py + 0.60, pz,
+              px + s.tx * 0.14, py + 0.60, pz + s.tz * 0.14,
+            );
+            railIdx.push(b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2);
+          }
           const w0 = wallBase + (q - segStart) * 2;
           wallIdx.push(w0, w0 + 1, w0 + 2, w0 + 1, w0 + 3, w0 + 2);
         }
