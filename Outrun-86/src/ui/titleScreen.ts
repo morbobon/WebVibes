@@ -78,6 +78,12 @@ export class TitleScreen {
   private readonly tmpPos = new THREE.Vector3();
   private camCut = true;
   private followT = 0;
+  // Operator 2026-12-14 ("add this perspective once every 5 camera changes for
+  // the screensaver mode"): every 5th cut flies the LOW ROAD CAM from the crop
+  // — camera ~0.4 m over the asphalt a few car-lengths behind the followed
+  // civvy, four metres to its left so the car rides in frame on the right.
+  private cutCount = 0;
+  private roadCam = false;
   /** Continuous orbit angle around the followed car (rad). */
   private orbitA = 0;
   /** Fires when the menu folds to / wakes from the screensaver (main.ts dips
@@ -386,7 +392,14 @@ export class TitleScreen {
   private resetFollow(): void {
     this.followT = 0;
     this.camCut = true;
+    this.noteCut();
     this.camPick?.();
+  }
+
+  /** One camera change happened: every 5th gets the low road-cam shot. */
+  private noteCut(): void {
+    this.cutCount++;
+    this.roadCam = this.cutCount % 5 === 0;
   }
 
   enter(carPos: THREE.Vector3, carYaw: number, trackId: string): void {
@@ -445,9 +458,32 @@ export class TitleScreen {
         this.followT = 0;
         this.camPick();
         this.camCut = true;
+        this.noteCut();
       }
       const yaw = this.camPose(this.tmpPos);
       if (!Number.isNaN(yaw)) {
+        if (this.roadCam) {
+          // Low road cam: placeAt's yaw convention is atan2(−tx, −tz), so the
+          // travel direction is (−sin yaw, −cos yaw) and the side vector is
+          // (tz, −tx) = (−cos yaw, sin yaw). The lens sits ON the pavement —
+          // round 1 put it 4 m left (off the road on any banked shoulder) and
+          // car.y − 0.3 (BELOW the asphalt once the course elevation lifts the
+          // ribbon), so the frame filled with unlit void (operator: "too low").
+          // Now: 1.4 m left of the followed car (keeps it in frame right, still
+          // inside the edge line) and ~1.2 m over the road surface.
+          const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+          const rx = -Math.cos(yaw), rz = Math.sin(yaw);
+          this.desiredPos.set(
+            this.tmpPos.x - rx * 1.4 - fx * 7,
+            this.tmpPos.y + 0.55,
+            this.tmpPos.z - rz * 1.4 - fz * 7,
+          );
+          this.desiredLook.set(
+            this.tmpPos.x + fx * 26,
+            this.tmpPos.y + 1.5,
+            this.tmpPos.z + fz * 26,
+          );
+        } else {
         // Slow orbit around the car in focus (operator 2026-12-14 round 3):
         // the angle drifts continuously and the pose chases it with the
         // existing smoothing; a follow re-pick cuts to the new car at the
@@ -460,6 +496,7 @@ export class TitleScreen {
           this.tmpPos.z + Math.cos(this.orbitA) * FOLLOW_ORBIT_R,
         );
         this.desiredLook.set(this.tmpPos.x, this.tmpPos.y + 1.1, this.tmpPos.z);
+        }
         if (this.camCut) {
           this.camCut = false;
           this.camPos.copy(this.desiredPos);

@@ -105,8 +105,13 @@ export const MOODS: Record<MoodId, Mood> = {
     sun: { color: 0xffd9a0, intensity: 1.3, elevationDeg: 30, azimuthDeg: 230 },
     // Dust-haze mood: the strongest haze bands of the five.
     haze: { color: 0x8f7f5e, strength: 0.60 },
-    // Low cover = the overcast deck the mood name promises.
-    clouds: { cover: 0.22, top: 0xd2d6dc, under: 0x9096a0, opacity: 0.95 },
+    // The overcast deck the mood name promises — but operator crops
+    // 2026-12-14 (four arrows at the highland sky) showed round 1 reading as
+    // a glaring WHITE SLAB against the dust-olive dome: cool pure-white tops
+    // at 0.95 opacity with cover 0.22 = one solid deck. Now warm-tinted into
+    // the dust palette, broken up (higher cover = shelves with sky gaps) and
+    // semi-transparent so the dome gradient shows through the gaps.
+    clouds: { cover: 0.38, top: 0xcfc0a4, under: 0x8a7f6a, opacity: 0.62 },
     dome: {
       zenith: 0x4a4a52, horizon: 0x8f7f5e, ground: 0x3a332a,
       auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,

@@ -115,7 +115,14 @@ export class TrackSpine {
           const u = Math.min(1, Math.max(0, Math.min(sm.t, 1 - sm.t) / 0.04));
           e *= u * u * (3 - 2 * u);
         }
-        sm.elev = e * elevAmp;
+        // Re-centred on a positive baseline: the skirt disc that fills the
+        // ground beyond the terrain grid sits at y = −1, so a NEGATIVE dip
+        // sank the corridor plane and the ribbon UNDER it and the disc
+        // occluded the road (operator crops 2026-12-14: black wedge left of
+        // the desert road, "car floating in a void" on highland). The offset
+        // keeps crests AND valleys (e still swings the full ±1 around 0.55)
+        // but never lets elev drop below 0.10·amp.
+        sm.elev = (0.55 + 0.45 * e) * elevAmp;
       }
     }
     this.chunkCount = Math.max(1, Math.ceil(n / Math.round(def.chunkLength / def.sampleSpacing)));
