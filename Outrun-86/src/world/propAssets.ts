@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { loadVegBank } from './vegBank';
 
 // World asset pass (2026-12-12): real GLB props replace the cone/dodecahedron
 // placeholders. Each kind maps to one file under public/models/props/; the
@@ -20,14 +21,17 @@ const TARGET_HEIGHT: Record<PropKind, number> = {
 };
 
 // Partial on purpose: a kind with no file stays procedural AND never 404s
-// (house rule: console clean). 'grass' is intentionally absent — the dune
-// cones are already one cheap instanced draw.
-// Phase 19: palm.glb — CC0 date palm (ermixox, blendswap 32410), trunk curve
-// + frond mesh decimated to ~1000 tris, materials renamed PalmTrunk/PalmGreen
-// so tintFor() below colours the parts (the pack ships flat white).
+// (house rule: console clean).
+// Phase 25: pine/snow-pine/shrub/palm/grass are trims of the operator's model
+// library (tools/prepare-veg-models.mjs) — flat-colour geometry whose material
+// NAMES carry the tintFor keywords below (Brown_/Green_/Snow_/Bush/PalmTrunk),
+// so loadOne's vertex-colour bake keeps colouring the parts; the textured
+// scatter variants live in veg-bank.glb (vegBank.ts), never here. rock.glb /
+// cactus.glb are unchanged from their earlier phases.
 const FILES: Partial<Record<PropKind, string>> = {
   pine: 'pine.glb', snowpine: 'snow-pine.glb', rock: 'rock.glb',
   shrub: 'shrub.glb', cactus: 'cactus.glb', palm: 'palm.glb',
+  grass: 'grass.glb',
 };
 
 const cache = new Map<PropKind, { geo: THREE.BufferGeometry; mat: THREE.Material }>();
@@ -47,25 +51,31 @@ export function getProp(kind: PropKind): { geo: THREE.BufferGeometry; mat: THREE
 export function loadWorldProps(): Promise<void> {
   loading ??= (async () => {
     const entries = Object.entries(FILES) as [PropKind, string][];
-    await Promise.allSettled(entries.map(async ([kind, file]) => {
-      try {
-        const res = await loadOne(file);
-        if (!res) return; // missing/broken file: procedural fallback stays
-        const mat = new THREE.MeshStandardMaterial({
-          vertexColors: true, roughness: 0.9, metalness: 0,
-        });
-        if (res.emissive) {
-          // House rule: bloom threshold 1.0 is pinned — clamp the source
-          // emissive (the retrowave cactus ships at 5.83) under it.
-          mat.emissive = res.emissive;
-          mat.emissiveIntensity = 0.9;
+    // Phase 25: the textured scatter bank (veg-bank.glb → vegetation.ts)
+    // rides the SAME boot pass — main.ts resolves loadWorldProps before the
+    // first chunk build, so every chunk sees one consistent geometry family.
+    await Promise.allSettled([
+      ...entries.map(async ([kind, file]) => {
+        try {
+          const res = await loadOne(file);
+          if (!res) return; // missing/broken file: procedural fallback stays
+          const mat = new THREE.MeshStandardMaterial({
+            vertexColors: true, roughness: 0.9, metalness: 0,
+          });
+          if (res.emissive) {
+            // House rule: bloom threshold 1.0 is pinned — clamp the source
+            // emissive (the retrowave cactus ships at 5.83) under it.
+            mat.emissive = res.emissive;
+            mat.emissiveIntensity = 0.9;
+          }
+          mat.userData.shared = true;
+          cache.set(kind, { geo: res.geo, mat });
+        } catch {
+          // missing/broken file: procedural fallback stays
         }
-        mat.userData.shared = true;
-        cache.set(kind, { geo: res.geo, mat });
-      } catch {
-        // missing/broken file: procedural fallback stays
-      }
-    }));
+      }),
+      loadVegBank(), // never rejects internally; allSettled is belt-and-braces
+    ]);
   })();
   return loading;
 }

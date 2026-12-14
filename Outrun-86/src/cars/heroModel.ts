@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeGrainTexture } from '../render/textures';
+import { foldGlass, type CarUnitMesh } from './glbCars';
 
 // Phase 8 / direction (b): the hero car is a real asset (BlendSwap Audi R8 LMS,
 // CC0 — provenance in public/manifest.json). This module turns the source GLB
@@ -63,11 +64,17 @@ export interface HeroWheel {
   center: THREE.Vector3;
   /** Tyre prims (dark side of the luminance split): axle along X, centred
    *  on the origin. When the split failed (all prims one tone) this is the
-   *  full wheel geometry and rimGeometry is undefined. */
-  geometry: THREE.BufferGeometry;
+   *  full wheel geometry and rimGeometry is undefined. Undefined when
+   *  `mats` carries factory-material meshes instead (generic hero path). */
+  geometry?: THREE.BufferGeometry;
   /** Rim/hub/disc prims (metallic side), same pivot space. Undefined →
    *  controller falls back to the single vertex-coloured wheel mesh. */
   rimGeometry?: THREE.BufferGeometry;
+  /** CAR row batch: factory-material wheel meshes (merged per material under
+   *  the wheel root, pivot-local). When present the controller parents them
+   *  onto a spin node instead of the tyre/rim split — the Porsche keeps its
+   *  authored wheel artwork. */
+  mats?: CarUnitMesh[];
   /** Tyre outer radius in shell space. The wheel contract (controller.ts)
    *  stands each wheel on its contact ray + THIS radius — per wheel, because
    *  front/rear tyres of the source asset are not the same size (probe: 0.312
@@ -845,7 +852,7 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   // needs the same scale as the body (flip * pre), else wheels render ~40 %
   // oversized and punch through the bodywork.
   const geomFix = flip.clone().multiply(pre);
-  for (const w of wheels) { w.center.applyMatrix4(toShell); w.geometry.applyMatrix4(geomFix); if (w.rimGeometry) w.rimGeometry.applyMatrix4(geomFix); }
+  for (const w of wheels) { w.center.applyMatrix4(toShell); w.geometry!.applyMatrix4(geomFix); if (w.rimGeometry) w.rimGeometry.applyMatrix4(geomFix); }
 
   // front must face -Z (car forward): steer/rear z ordering decides the flip
   const frontZ = avg(wheels.filter((w) => w.front).map((w) => w.center.z));
@@ -861,7 +868,7 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   // ground contact: lowest wheel bottom sits on y=0
   let lowest = Infinity;
   for (const w of wheels) {
-    const b = new THREE.Box3().setFromBufferAttribute(w.geometry.getAttribute('position') as THREE.BufferAttribute);
+    const b = new THREE.Box3().setFromBufferAttribute(w.geometry!.getAttribute('position') as THREE.BufferAttribute);
     lowest = Math.min(lowest, w.center.y + b.min.y);
   }
   const lift = new THREE.Matrix4().makeTranslation(0, -lowest, 0);
@@ -872,8 +879,8 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   // the source asset differ (probe: 0.312 vs the 0.335 max the old shell
   // hang used), so one global radius floated the front pair 2 cm.
   for (const w of wheels) {
-    w.geometry.computeBoundingBox();
-    w.radius = w.geometry.boundingBox!.max.y;
+    w.geometry!.computeBoundingBox();
+    w.radius = w.geometry!.boundingBox!.max.y;
   }
 
   // ── realism pass: restyle materials in shell space, then hang the details ─
@@ -885,4 +892,188 @@ export async function loadHeroCar(url: string): Promise<HeroCar> {
   const livery = makeHeroLivery(paintMats, [...accentMats, extras.accentMat]);
   livery.set('rosso'); // default scheme; the controller re-applies its own id
   return { body, wheels, forwardFlip, extras, livery };
+}
+
+// ── CAR row batch: the generic hero path ─────────────────────────────────────
+// The Audi loader above is rig-specific (Car rig / Body / Circle* nodes of the
+// BlendSwap LMS asset). The operator's default car — the Porsche GT3RS — ships
+// in the bank already (models/cars/porsche-gt3rs.glb, the rival template's own
+// GLB, provenance in public/manifest.json), authored by a different pipeline:
+// no rig, wheels named "3DWheel Front L"-style. This loader reads that
+// convention instead: wheel roots picked by name (front/rear), every other
+// mesh is body, the front axis resolves from the wheel names, and one shared
+// normalize-to-shell pipeline runs over both groups (scale 4.4 m on the front
+// axis, yaw onto −Z, ground minY → 0, XZ recentre — same contract as the bank
+// builder in glbCars.ts). Factory materials stay as authored: the Porsche
+// keeps its livery (the PAINT strip is Audi-only by operator order), so the
+// livery binding is a no-op and the wheels carry their factory meshes
+// (HeroWheel.mats) on a spin node instead of the tyre/rim luminance split.
+// Caliper/badge nodes never match the wheel regex (no "wheel" in the name),
+// so calipers stay with the body — real ones don't spin either.
+
+export type HeroCarId = 'porsche' | 'audi';
+/** CAR row order: the operator's default player car first. */
+export const HERO_CAR_IDS: readonly HeroCarId[] = ['porsche', 'audi'];
+export const HERO_CAR_NAMES: Record<HeroCarId, string> = {
+  porsche: 'PORSCHE GT3RS',
+  audi: 'AUDI R8',
+};
+export const HERO_CAR_URLS: Record<HeroCarId, string> = {
+  porsche: 'models/cars/porsche-gt3rs.glb',
+  audi: 'models/audi-r8-lms.glb',
+};
+
+/** Merge baked world-space meshes per material (attribute-key guarded, like
+ *  the bank builder: a stray uv-less part must not kill the whole group). */
+function mergeByMaterial(meshes: THREE.Mesh[]): CarUnitMesh[] {
+  const groups = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  for (const m of meshes) {
+    const mat = foldGlass(m.material as THREE.Material);
+    const g = m.geometry.clone().applyMatrix4(m.matrixWorld);
+    const ng = g.index ? g.toNonIndexed() : g;
+    if (ng !== g) g.dispose();
+    let list = groups.get(mat);
+    if (!list) { list = []; groups.set(mat, list); }
+    list.push(ng);
+  }
+  const out: CarUnitMesh[] = [];
+  for (const [mat, geos] of groups) {
+    const keys = Object.keys(geos[0].attributes).sort().join(',');
+    const same = geos.filter((g) => Object.keys(g.attributes).sort().join(',') === keys);
+    for (const g of geos) if (!same.includes(g)) g.dispose();
+    const merged = same.length === 1 ? same[0] : mergeGeometries(same, false);
+    if (!merged) { for (const g of same) g.dispose(); continue; }
+    out.push({ geo: merged, mat });
+  }
+  return out;
+}
+
+export async function loadHeroCarGeneric(url: string): Promise<HeroCar> {
+  const loader = new GLTFLoader();
+  const gltf = await loader.loadAsync(url);
+  const root = gltf.scene;
+  root.updateMatrixWorld(true);
+
+  // ── wheel roots: non-mesh nodes whose sanitised name carries wheel AND
+  // front/rear (dn() restores the underscores GLTFLoader writes). "Wheel1A"
+  // assembly parents and caliper/badge nodes fail one side of the test. ──
+  const wheelRoots: { node: THREE.Object3D; front: boolean }[] = [];
+  root.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) return;
+    const n = dn(o.name);
+    if (!n.includes('wheel') || !/front|rear/.test(n)) return;
+    let hasMesh = false;
+    o.traverse((c) => { if ((c as THREE.Mesh).isMesh) hasMesh = true; });
+    if (!hasMesh) return;
+    wheelRoots.push({ node: o, front: /front/.test(n) });
+  });
+  if (wheelRoots.length !== 4) {
+    throw new Error(`hero generic: ${wheelRoots.length} wheel roots (want 4)`);
+  }
+  const wheelMeshes = new Set<THREE.Object3D>();
+  for (const w of wheelRoots) w.node.traverse((o) => wheelMeshes.add(o));
+  const bodyMeshes: THREE.Mesh[] = [];
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh && !wheelMeshes.has(m)) bodyMeshes.push(m);
+  });
+
+  // ── bake + merge per group, in world space ──
+  const body = mergeByMaterial(bodyMeshes).map((e) => new THREE.Mesh(e.geo, e.mat));
+  interface WheelEntry {
+    front: boolean;
+    mats: CarUnitMesh[];
+    box: THREE.Box3;
+    center?: THREE.Vector3;
+    radius?: number;
+  }
+  const wheelEntries: WheelEntry[] = [];
+  for (const w of wheelRoots) {
+    const meshes: THREE.Mesh[] = [];
+    w.node.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh); });
+    const mats = mergeByMaterial(meshes);
+    const box = new THREE.Box3();
+    for (const e of mats) { e.geo.computeBoundingBox(); box.union(e.geo.boundingBox!); }
+    if (box.isEmpty()) throw new Error('hero generic: empty wheel cluster');
+    wheelEntries.push({ front: w.front, mats, box });
+  }
+
+  // ── normalize into car-shell space: 4.4 m on the front axis, yaw −Z,
+  // ground minY 0, XZ recentre (the bank builder's contract, hero-sized). ──
+  const frontCentres: THREE.Vector3[] = [];
+  const rearCentres: THREE.Vector3[] = [];
+  for (const w of wheelEntries) {
+    (w.front ? frontCentres : rearCentres).push(w.box.getCenter(new THREE.Vector3()));
+  }
+  const mid = (vs: THREE.Vector3[]): THREE.Vector3 => {
+    const c = new THREE.Vector3();
+    for (const v of vs) c.add(v);
+    return c.multiplyScalar(1 / vs.length);
+  };
+  const dir = mid(frontCentres).sub(mid(rearCentres)).setY(0);
+  if (dir.lengthSq() < 1e-8) throw new Error('hero generic: degenerate front axis');
+  dir.normalize();
+  const all = new THREE.Box3();
+  for (const e of body) { e.geometry.computeBoundingBox(); all.union(e.geometry.boundingBox!); }
+  for (const w of wheelEntries) all.union(w.box);
+  const sz = all.getSize(new THREE.Vector3());
+  const extent = sz.x * Math.abs(dir.x) + sz.z * Math.abs(dir.z);
+  const s = 4.4 / Math.max(extent, 0.001);
+  const theta = Math.atan2(dir.x, -dir.z);
+  // scale first, then yaw onto −Z (rotation × scale, applied left-to-right).
+  const step = new THREE.Matrix4().makeRotationY(theta)
+    .multiply(new THREE.Matrix4().makeScale(s, s, s));
+  for (const m of body) m.geometry.applyMatrix4(step);
+  for (const w of wheelEntries) {
+    const nb = new THREE.Box3();
+    for (const e of w.mats) { e.geo.applyMatrix4(step); e.geo.computeBoundingBox(); nb.union(e.geo.boundingBox!); }
+    w.box.copy(nb);
+  }
+
+  // XZ recentre on the combined box, ground on the lowest wheel bottom.
+  const combined = new THREE.Box3();
+  for (const e of body) { e.geometry.computeBoundingBox(); combined.union(e.geometry.boundingBox!); }
+  for (const w of wheelEntries) combined.union(w.box);
+  const c = combined.getCenter(new THREE.Vector3());
+  let lowest = Infinity;
+  for (const w of wheelEntries) lowest = Math.min(lowest, w.box.min.y);
+  const shift = new THREE.Matrix4().makeTranslation(-c.x, -lowest, -c.z);
+  for (const m of body) m.geometry.applyMatrix4(shift);
+  for (const w of wheelEntries) {
+    const wc = w.box.getCenter(new THREE.Vector3()).applyMatrix4(shift);
+    // Radius: axle centre → tyre contact span, NOT the cluster box top (which
+    // may be a fender flare) — the bank builder's convention.
+    let bottom = Infinity;
+    for (const e of w.mats) {
+      e.geo.applyMatrix4(shift);
+      e.geo.translate(-wc.x, -wc.y, -wc.z); // pivot-local: spin about the axle
+      e.geo.computeBoundingBox();
+      bottom = Math.min(bottom, e.geo.boundingBox!.min.y);
+      e.geo.userData.shared = true;
+    }
+    w.center = wc;
+    w.radius = -bottom;
+  }
+
+  // Factory livery: a no-op binding (id/cycle track, set/setPaint inert) so
+  // the controller's livery contract holds without restyling the asset.
+  const livery: HeroLivery = {
+    id: 'rosso',
+    set(): void { /* factory livery — the Porsche keeps its own paint */ },
+    cycle(): HeroLiveryId { return this.id; },
+    setPaint(): void { /* Audi-only by operator order; UI gates the strip */ },
+  };
+  const extras: HeroExtras = {
+    group: new THREE.Group(),
+    setLightsOn(): void { /* the GLB carries its own lamp materials */ },
+    setExhaustHeat(): void { /* no added tips on the factory asset */ },
+  };
+  const wheels: HeroWheel[] = wheelEntries.map((w) => ({
+    center: w.center!,
+    mats: w.mats,
+    radius: w.radius!,
+    front: w.front,
+  }));
+  for (const m of body) m.userData.shared = true;
+  return { body, wheels, forwardFlip: 1, extras, livery };
 }

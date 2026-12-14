@@ -4,7 +4,8 @@ import type { Input } from '../core/input';
 import type { RapierVehicle } from '../physics/vehicle';
 import { KNOBS } from '../physics/vehicle';
 import {
-  loadHeroCar, paintRoughnessTexture, capNearWhite, LIVERY_SPECS, HERO_LIVERY_ORDER,
+  loadHeroCar, loadHeroCarGeneric, paintRoughnessTexture, capNearWhite,
+  LIVERY_SPECS, HERO_LIVERY_ORDER, HERO_CAR_URLS, type HeroCarId, type HeroCar,
   type HeroExtras, type HeroLivery, type HeroLiveryId,
 } from './heroModel';
 
@@ -112,7 +113,7 @@ export class Car {
   renderYaw = 0;
 
   private readonly steerInput = { value: 0 };
-  private readonly wheels: THREE.Mesh[] = [];
+  private readonly wheels: THREE.Object3D[] = [];
   private readonly pivots: THREE.Object3D[] = [];
   private readonly shell = new THREE.Group(); // body+cabin+lamps; carries attitude
   private readonly scratchQuat = new THREE.Quaternion();
@@ -129,6 +130,17 @@ export class Car {
   private prevSpeed = 0;
   private heroHide: THREE.Object3D[] = []; // procedural shell, hidden on hero load
   private heroFlip = 1;                    // steer/spin sign when the asset was rotated
+  // ── CAR row batch: swappable hero cars ──
+  /** The mounted car (operator default: the Porsche GT3RS). */
+  private heroCarId: HeroCarId = 'porsche';
+  /** Loaded hero assets, cached per id: a swap detaches meshes, never reloads. */
+  private readonly heroCache = new Map<HeroCarId, HeroCar>();
+  /** Mounted refs for the detach step of a swap. */
+  private heroBody: THREE.Mesh[] = [];
+  private heroExtrasGroup: THREE.Group | null = null;
+  private readonly heroWheels: (THREE.Object3D | null)[] = [null, null, null, null];
+  /** Serialized mount queue: setCar calls chain, never interleave. */
+  private mountChain: Promise<void> = Promise.resolve();
   private bob = 0;                         // idle breathing offset (title screen)
   private heroRadius = KNOBS.radius;       // tyre radius, for the shell hang
   private readonly wheelRadius: number[] = [0, 0, 0, 0]; // per-wheel, GLB bind
@@ -456,13 +468,51 @@ export class Car {
     // Phase 8 (direction b): the procedural shell is the fallback; the real
     // asset (BlendSwap Audi R8 LMS, CC0) replaces body + wheels when loaded.
     this.heroHide = [body, cabin, hl, hr, tail, bumperF, bumperR, aero, exhaust, scoop];
-    void this.mountHero();
+    // CAR row batch: the initial mount is the integrator's call (main.ts
+    // passes the persisted pick right after the meta-save loads) — until
+    // then the procedural shell shows, exactly like a failed GLB load.
   }
 
-  /** Bind the hero GLB: merged body into the shell, wheels onto the pivots. */
-  private async mountHero(): Promise<void> {
+  /** CAR row batch: the mounted hero id (operator default: the Porsche). */
+  get carId(): HeroCarId { return this.heroCarId; }
+
+  /** CAR row batch: swap hero cars. The mount queue serializes: a pick made
+   *  mid-load chains behind the in-flight mount instead of racing it. */
+  setCar(id: HeroCarId): void {
+    this.mountChain = this.mountChain.then(() => this.mountHero(id));
+  }
+
+  /** Detach the mounted hero (meshes leave the shell / pivots; the cached
+   *  asset stays for a swap back — no reload, no leak). */
+  private unmountHero(): void {
+    for (const m of this.heroBody) this.shell.remove(m);
+    this.heroBody = [];
+    if (this.heroExtrasGroup) {
+      this.shell.remove(this.heroExtrasGroup);
+      this.heroExtrasGroup = null;
+    }
+    this.heroExtras = null;
+    for (let i = 0; i < 4; i++) {
+      const mounted = this.heroWheels[i];
+      if (mounted) this.pivots[i].remove(mounted);
+      this.heroWheels[i] = null;
+    }
+  }
+
+  /** Bind the hero GLB: merged body into the shell, wheels onto the pivots.
+   *  Audi takes the rig-specific loader; the Porsche (and any future generic
+   *  asset) the name-driven one — both land in the same shell-space contract. */
+  private async mountHero(id: HeroCarId): Promise<void> {
+    if (id === this.heroCarId && this.heroBody.length > 0) return;
     try {
-      const hero = await loadHeroCar('models/audi-r8-lms.glb');
+      let hero = this.heroCache.get(id);
+      if (!hero) {
+        hero = id === 'audi'
+          ? await loadHeroCar(HERO_CAR_URLS.audi)
+          : await loadHeroCarGeneric(HERO_CAR_URLS.porsche);
+        this.heroCache.set(id, hero);
+      }
+      this.unmountHero();
       for (const m of this.heroHide) m.visible = false;
       this.heroLivery = hero.livery;
       this.heroLivery.set(this.liveryId); // respect the current livery gate
@@ -473,8 +523,10 @@ export class Car {
         this.heroLivery.setPaint(this.paintHexValue);
       }
       for (const m of hero.body) { m.castShadow = true; this.shell.add(m); }
+      this.heroBody = hero.body;
       if (hero.extras) {
         this.heroExtras = hero.extras;
+        this.heroExtrasGroup = hero.extras.group;
         this.shell.add(hero.extras.group);
         this.heroExtras.setLightsOn(this.lightsOn); // respect the current gate
       }
@@ -487,20 +539,29 @@ export class Car {
         this.wheelRadius[i] = w.radius; // wheel contract: stand on contact + r
         pivot.position.set(w.center.x, w.center.y, w.center.z);
         pivot.remove(this.wheels[i]);
-        // Split wheels: uniform rubber tyre + metallic rim child (the rim
-        // material carries the brake-heat glow). Un-splittable assets keep
-        // the vertex-coloured wheel material.
-        const mesh = new THREE.Mesh(w.geometry, w.rimGeometry ? heroTyreMat : heroWheelMat);
-        if (w.rimGeometry) mesh.add(new THREE.Mesh(w.rimGeometry, this.rimMat));
-        mesh.castShadow = true;
-        pivot.add(mesh);
-        this.wheels[i] = mesh;
+        let mounted: THREE.Object3D;
+        if (w.mats) {
+          // CAR row batch: factory-material wheels on one spin node — the
+          // authored wheel artwork rides verbatim (no tyre/rim split).
+          const spin = new THREE.Object3D();
+          for (const m of w.mats) spin.add(new THREE.Mesh(m.geo, m.mat));
+          mounted = spin;
+        } else {
+          // Split wheels: uniform rubber tyre + metallic rim child (the rim
+          // material carries the brake-heat glow). Un-splittable assets keep
+          // the vertex-coloured wheel material.
+          const mesh = new THREE.Mesh(w.geometry!, w.rimGeometry ? heroTyreMat : heroWheelMat);
+          if (w.rimGeometry) mesh.add(new THREE.Mesh(w.rimGeometry, this.rimMat));
+          mesh.castShadow = true;
+          mounted = mesh;
+        }
+        pivot.add(mounted);
+        this.wheels[i] = mounted;
+        this.heroWheels[i] = mounted;
       }
       this.heroFlip = hero.forwardFlip;
-      this.heroRadius = Math.max(...hero.wheels.map((w) => {
-        w.geometry.computeBoundingBox();
-        return w.geometry.boundingBox!.max.y;
-      }));
+      this.heroRadius = Math.max(...hero.wheels.map((w) => w.radius));
+      this.heroCarId = id;
     } catch (err) {
       console.warn('hero model unavailable — procedural car stays', err);
     }

@@ -4,6 +4,8 @@
 // localStorage touch try/catch-wrapped (private mode / quota safety) and the
 // key prefix carries the schema version so a shape change can never read
 // garbage back.
+import type { HeroCarId } from '../cars/heroModel';
+
 const SAVE_KEY = 'outrun86:save:v1';
 
 export type TierPref = 'auto' | 'low' | 'medium' | 'high';
@@ -34,6 +36,10 @@ export interface SettingsSave {
    *  'theme86' = the O//86 theme, 'mss' = the Magical Sound Shower cover.
    *  Cycled by the M hotkey or the pause-menu MUSIC SOURCE row. */
   song: 'theme86' | 'mss';
+  /** CAR row batch: the mounted hero car (operator default: the Porsche
+   *  GT3RS; the Audi R8 is the alternative). Paint swatches repaint the
+   *  Audi only — the Porsche keeps its factory livery. */
+  car: HeroCarId;
 }
 
 export interface SaveData {
@@ -53,7 +59,7 @@ const num = (v: unknown, d: number): number =>
 
 export const DEFAULT_SETTINGS: SettingsSave = {
   master: 1, music: 0.7, sfx: 0.9, reducedMotion: false, colorblind: false,
-  song: 'theme86',
+  song: 'theme86', car: 'porsche',
 };
 
 const DEFAULTS: SaveData = {
@@ -80,6 +86,7 @@ export function loadSave(): SaveData {
         reducedMotion: s?.reducedMotion === true,
         colorblind: s?.colorblind === true,
         song: s?.song === 'mss' ? 'mss' : 'theme86',
+        car: s?.car === 'audi' ? 'audi' : 'porsche',
       },
     };
   } catch {

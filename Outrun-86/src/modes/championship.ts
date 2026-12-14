@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TrackSpine } from '../world/track';
+import type { PhysicsWorld } from '../physics/world';
 import type { RaceFleet } from './quickRace';
 import { RivalFleet, type RivalPersonality } from '../ai/rivals';
 import {
@@ -56,9 +57,11 @@ export class Championship {
     return spineIsClosed(spine) ? LAP_CONFIG(2) : SPRINT_CONFIG;
   }
 
-  /** The three-personality rival field, scaled to this round. */
-  makeFleet(scene: THREE.Scene, spine: TrackSpine): RaceFleet {
-    return new RivalFleet(scene, spine, PERSONALITIES.length, PERSONALITIES, this.difficulty);
+  /** The three-personality rival field, scaled to this round. PHYSICS-AI:
+   *  the fleet builds dynamic RapierVehicle chassis per rival — it needs the
+   *  shared physics world. */
+  makeFleet(scene: THREE.Scene, physics: PhysicsWorld, spine: TrackSpine): RaceFleet {
+    return new RivalFleet(scene, physics, spine, PERSONALITIES.length, PERSONALITIES, this.difficulty);
   }
 
   /**

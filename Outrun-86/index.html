@@ -231,13 +231,17 @@
   .title-overlay {
     position: fixed; inset: 0; z-index: 5; pointer-events: none;
     display: flex; flex-direction: column; gap: 14px;
-    align-items: center; justify-content: center;
+    /* Operator batch 2026-12-14 ("make the title smaller and show it in the
+       top left"): the menu column rides the corner; the centred stack used to
+       own the whole attract view. */
+    align-items: flex-start; justify-content: flex-start;
+    padding: 30px 0 0 42px;
     font-family: "Consolas", "SF Mono", "Cascadia Code", monospace;
     opacity: 0; transition: opacity 0.6s ease;
   }
   .title-overlay.show { opacity: 1; }
   .title-logo {
-    font-size: 84px; font-weight: 700; letter-spacing: 0.04em;
+    font-size: 44px; font-weight: 700; letter-spacing: 0.04em;
     background: linear-gradient(92deg, #f7b733, #fc4a1a);
     -webkit-background-clip: text; background-clip: text; color: transparent;
     filter: drop-shadow(0 0 26px rgba(252, 74, 26, 0.4));
@@ -255,11 +259,53 @@
     -webkit-background-clip: text; background-clip: text; color: transparent;
   }
   .title-hint { color: #9aa4b5; font-size: 12px; letter-spacing: 0.22em; margin-top: -4px; }
+  /* Top-left column sits over lit world geometry (buildings at dusk), so the
+     gray menu chrome carries a shadow for contrast against bright facets. */
+  .title-sel, .title-hint, .title-prompt, .title-credits {
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  }
   .title-prompt {
     color: #9aa4b5; letter-spacing: 0.3em; font-size: 13px; margin-top: 26px;
     animation: titleBlink 1.6s ease-in-out infinite;
   }
   @keyframes titleBlink { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+
+  /* Phase 24 — START button + attract fold: clicking anywhere no longer
+     launches (START owns it); after 10 s without input the menu folds to the
+     bare logo (bigger) while the world cycles tracks behind it. */
+  .title-start {
+    pointer-events: auto; margin-top: 2px; padding: 10px 42px;
+    background: rgba(10, 13, 20, 0.85); color: #59ffc2;
+    border: 1px solid #3a4152; border-radius: 3px; cursor: pointer;
+    font: inherit; font-size: 17px; letter-spacing: 0.34em; text-indent: 0.34em;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease;
+  }
+  .title-start:hover {
+    border-color: #59ffc2; color: #e8ecf3;
+    box-shadow: 0 0 14px rgba(89, 255, 194, 0.25);
+  }
+  .title-overlay.attract .title-sel,
+  .title-overlay.attract .title-start,
+  .title-overlay.attract .title-hint,
+  .title-overlay.attract .title-prompt,
+  .title-overlay.attract .title-credits { display: none; }
+
+  /* Bottom track subtitle (operator: "cool subtitle in the bottom of the
+     screen with the name of the track"): name in the logo gradient, flourish
+     in steel. Stays visible through the attract fold — it labels the cycling
+     stage. Absolute so the top-left flex column never pushes it down. */
+  .title-track-sub {
+    position: absolute; left: 0; right: 0; bottom: 30px;
+    text-align: center; font-size: 16px; font-weight: 700;
+    letter-spacing: 0.42em; text-indent: 0.42em;
+  }
+  .title-track-sub .sub-name {
+    background: linear-gradient(92deg, #f7b733, #fc4a1a);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 12px rgba(252, 74, 26, 0.35));
+  }
+  .title-track-sub .sub-tag { color: #9aa4b5; font-weight: 400; }
+  .title-track-sub .sub-tag::before { content: "· "; }
 
   /* Loading shell (removed after the first rendered frame) */
   #loading {
@@ -276,7 +322,7 @@
 <body>
   <div id="app"></div>
   <div id="hud"></div>
-  <div id="loading">OUTRUN&nbsp;//&nbsp;86<small>WEEK 4 · LOOK PASS</small></div>
+  <div id="loading">OUTRUN&nbsp;//&nbsp;86<small>NOW LOADING</small></div>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

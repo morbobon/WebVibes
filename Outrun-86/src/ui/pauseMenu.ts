@@ -33,6 +33,8 @@ export class PauseMenu {
   private readonly checks: Record<CheckKey, HTMLInputElement>;
   private readonly tierSel: HTMLSelectElement;
   private readonly songSel: HTMLSelectElement;
+  /** CAR row batch: hero car selector (PORSCHE GT3RS / AUDI R8). */
+  private readonly carSel: HTMLSelectElement;
   /** Paint swatch strip (operator: "let's add color selection to the car"):
    *  one chip per PAINT_SWATCHES entry; the .sel ring follows car.paintHex. */
   private readonly paintChips: { el: HTMLButtonElement; hex: number }[] = [];
@@ -57,7 +59,8 @@ export class PauseMenu {
           <div class="set-row"><label>REDUCED MOTION</label><input type="checkbox" data-s="reducedMotion"></div>
           <div class="set-row"><label>COLORBLIND STROBES</label><input type="checkbox" data-s="colorblind"></div>
           <div class="set-row"><label>QUALITY</label><select data-s="tier"><option value="auto">AUTO</option><option value="low">LOW</option><option value="medium">MEDIUM</option><option value="high">HIGH</option></select></div>
-          <div class="paint-row"><label>PAINT</label><span class="paint-row-chips" data-paint></span></div>
+          <div class="set-row"><label>CAR</label><select data-s="car"><option value="porsche">PORSCHE GT3RS</option><option value="audi">AUDI R8</option></select></div>
+          <div class="paint-row" data-paint-row><label>PAINT</label><span class="paint-row-chips" data-paint></span></div>
         </div>
       </div>`;
     // Swatch chip styles ride in a scoped <style> block next to the DOM that
@@ -79,7 +82,10 @@ export class PauseMenu {
       .pause-panel .paint-chip:hover { border-color: #59ffc2; }
       .pause-panel .paint-chip.sel {
         border-color: #59ffc2; box-shadow: 0 0 8px rgba(89, 255, 194, 0.45);
-      }`;
+      }
+      /* CAR row batch: PAINT repaints the Audi only — dim + inert the strip
+         while the Porsche (factory livery) is mounted. */
+      .pause-panel .paint-row.muted .paint-chip { opacity: 0.3; pointer-events: none; }`;
     document.head.appendChild(css);
     document.body.appendChild(this.root);
 
@@ -94,6 +100,7 @@ export class PauseMenu {
     };
     this.tierSel = this.root.querySelector('[data-s="tier"]') as HTMLSelectElement;
     this.songSel = this.root.querySelector('[data-s="song"]') as HTMLSelectElement;
+    this.carSel = this.root.querySelector('[data-s="car"]') as HTMLSelectElement;
     // Populate MUSIC SOURCE from the song registry (title + id stay in sync
     // with songs.ts; adding a song there surfaces it here with no UI edit).
     for (const id of SONG_IDS) {
@@ -120,6 +127,11 @@ export class PauseMenu {
       const id = this.songSel.value as SongId;
       if (SONG_IDS.includes(id)) this.hooks.setSettings({ song: id });
     });
+    // CAR row batch: hero swap (main.ts mounts the pick + persists it).
+    this.carSel.addEventListener('change', () => {
+      const id = this.carSel.value;
+      if (id === 'porsche' || id === 'audi') this.hooks.setSettings({ car: id });
+    });
     const bind = (act: string, fn: () => void): void => {
       this.root.querySelector(`[data-p="${act}"]`)!.addEventListener('pointerdown', (e) => { e.stopPropagation(); fn(); });
     };
@@ -139,6 +151,7 @@ export class PauseMenu {
       chip.title = sw.name.toUpperCase();
       chip.setAttribute('aria-label', `paint ${sw.name}`);
       chip.addEventListener('click', () => {
+        if (this.hooks.getSettings().car === 'porsche') return; // factory livery
         this.hooks.setPaint(sw.hex);
         this.refreshPaint();
       });
@@ -171,6 +184,7 @@ export class PauseMenu {
     this.checks.colorblind.checked = s.colorblind;
     this.tierSel.value = this.hooks.getTier();
     this.songSel.value = s.song;
+    this.carSel.value = s.car;
     this.refreshPaint();
   }
 
@@ -179,6 +193,10 @@ export class PauseMenu {
   refreshPaint(): void {
     const hex = this.hooks.getPaintHex();
     for (const { el, hex: h } of this.paintChips) el.classList.toggle('sel', h === hex);
+    // The Porsche keeps its factory livery: dim + inert the strip (the chip
+    // click gate below is the belt behind the CSS).
+    this.root.querySelector('[data-paint-row]')!
+      .classList.toggle('muted', this.hooks.getSettings().car === 'porsche');
   }
 
   show(): void {

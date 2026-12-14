@@ -1,23 +1,42 @@
 import * as THREE from 'three';
-import { applyStrobePalette, buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
-import { PAINT_SWATCHES } from '../cars/heroModel';
+import { PAINT_SWATCHES, HERO_CAR_IDS, HERO_CAR_NAMES, type HeroCarId } from '../cars/heroModel';
 import { MODES, type ModeId } from '../modes/registry';
 import { TRACKS } from '../world/trackDef';
 
 // TDD §3.7 — the menu *is* the game: a bounded live scene, same 8 ms budget.
-// Hero car idles on the spawn ribbon (suspension breathing lives in
-// Car.idleBob), two parked cruisers strobe behind it on a shared phase
-// (fog + bloom radius fake the out-of-focus blur — no DoF pass), and the
-// camera rides a slow closed Catmull-Rom orbit (~40 s loop) looking at the
-// car. Two selectors: A/D picks the mode, W/S picks the track (which live
-// rebuilds the world behind the menu); Enter launches.
-const ORBIT_SECONDS = 40;
+// Phase 24 attract pass (operator: "make the start screen a view of the city
+// at sunset clear sky. Lots of traffic, camera follows a random car. Then
+// after 10sec of no input, show just the title of the game while starting to
+// cycle each track. On user input show the menu again"): the title rides a
+// live camera behind the menu — the dense civvy flow on the current track,
+// the camera chasing a random car (hard cut every FOLLOW_S s, exponential
+// smoothing between). After ATTRACT_AFTER s without input the menu folds to
+// the bare logo while the world cycles through TRACK_ORDER; ANY input brings
+// the menu back (and that first input never launches). Launching belongs to
+// the START button (or Enter/Space on the keyboard) — clicking anywhere used
+// to start a race and no longer does. The parked cruisers that used to strobe
+// behind the hero are gone (operator 2026-12-14: no cops on the title), and
+// the hero-idle orbit stays as the fallback camera when no follow source is
+// wired. Two selectors: A/D picks the mode,
+// W/S picks the track (which live rebuilds the world behind the menu).
+const ORBIT_SECONDS = 40;    // fallback orbit when the follow source is idle
+const ATTRACT_AFTER = 10;    // s without input → menu folds to logo + cycling
+const TRACK_CYCLE_S = 6;     // s each attract track is displayed
+const FOLLOW_S = 7;          // s before the camera cuts to the next random car
 // insertion order, minus the drag strip (a mode-only world, not a menu track)
 const TRACK_ORDER = Object.keys(TRACKS).filter((id) => id !== 'drag');
-
-interface Cruiser {
-  group: THREE.Group;
-}
+// Operator batch 2026-12-14 ("cool subtitle at the bottom with the name of
+// the track"): a per-stage flourish pairs with the track name in the bottom
+// strip; the attract cycler refreshes it on every stage switch.
+const TRACK_TAGLINES: Record<string, string> = {
+  mountains: 'ALPINE SWITCHBACKS',
+  city: 'NEON GRID AFTER DARK',
+  bay: 'COASTLINE RUN',
+  highland: 'MOORLAND CANYONS',
+  nordic: 'FROZEN PASS',
+  desert: 'SANDSEA ROUTE',
+  drag: 'QUARTER MILE',
+};
 
 export class TitleScreen {
   /** Elapsed title time in seconds (drives the idle bob + strobes). */
@@ -29,6 +48,31 @@ export class TitleScreen {
   private enteredAt = 0;
   private modeIndex = 0;
   private trackIndex = 0;
+  /** CAR row batch: hero car selector index into HERO_CAR_IDS (0 = Porsche,
+   *  the operator default). The mount itself lives in Car.setCar. */
+  private carIndex = 0;
+  /** Fires on every CAR pick (arrows, keys, sync): main swaps the mount and
+   *  persists the choice. */
+  onCarChange: ((id: HeroCarId) => void) | null = null;
+  // Phase 24 attract state machine: idle accrues while the menu is up; at
+  // ATTRACT_AFTER it folds to the bare logo and cycles the tracks; any input
+  // wakes the menu (syncing the selector to the world the cycler landed on).
+  private idle = 0;
+  private attract = false;
+  private attractIdx = 0;
+  private attractT = 0;
+  // Follow camera: main.ts wires pick/pose writers backed by the title
+  // traffic fleet. camPos/camLook smooth toward a pose behind the followed
+  // car; camCut snaps on target switches (cinematic cut).
+  private readonly camPos = new THREE.Vector3();
+  private readonly camLook = new THREE.Vector3();
+  private readonly desiredPos = new THREE.Vector3();
+  private readonly desiredLook = new THREE.Vector3();
+  private readonly tmpPos = new THREE.Vector3();
+  private camCut = true;
+  private followT = 0;
+  private camPick: (() => void) | null = null;
+  private camPose: ((outPos: THREE.Vector3) => number) | null = null;
   /** Host-dependent mode filter — e.g. an unreachable MP relay hides its entry. */
   private modeOk: (id: ModeId) => boolean = () => true;
   /** Paint swatch strip (operator: "let's add color selection to the car"):
@@ -37,20 +81,16 @@ export class TitleScreen {
   private getPaintHex: (() => number) | null = null;
   private setPaintHex: ((hex: number) => void) | null = null;
   private readonly overlay: HTMLElement;
-  private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly cruisers: Cruiser[] = [];
-  private readonly mats: CruiserMats = createCruiserMats();
   private orbit = new THREE.CatmullRomCurve3();
   private readonly lookAt = new THREE.Vector3();
 
   constructor(
-    scene: THREE.Scene, camera: THREE.PerspectiveCamera,
+    _scene: THREE.Scene, camera: THREE.PerspectiveCamera,
     private readonly onStart: (mode: ModeId) => void,
     private readonly onTrackChange: (trackId: string) => void,
     private readonly onCredits?: () => void,
   ) {
-    this.scene = scene;
     this.camera = camera;
     this.overlay = document.createElement('div');
     this.overlay.className = 'title-overlay';
@@ -59,11 +99,14 @@ export class TitleScreen {
       <div class="title-sel">
         <div class="sel-row"><span class="sel-label">MODE</span><span class="arrow" data-act="m-1">&#9666;</span><span class="sel-val" id="mode-name"></span><span class="arrow" data-act="m1">&#9656;</span></div>
         <div class="sel-row"><span class="sel-label">TRACK</span><span class="arrow" data-act="t-1">&#9666;</span><span class="sel-val" id="track-name"></span><span class="arrow" data-act="t1">&#9656;</span></div>
-        <div class="sel-row"><span class="sel-label">PAINT</span><span class="title-paint-row" data-paint></span></div>
+        <div class="sel-row"><span class="sel-label">CAR</span><span class="arrow" data-act="c-1">&#9666;</span><span class="sel-val" id="car-name"></span><span class="arrow" data-act="c1">&#9656;</span></div>
+        <div class="sel-row" data-paint-row><span class="sel-label">PAINT</span><span class="title-paint-row" data-paint></span></div>
       </div>
+      <button type="button" class="title-start" data-act="start">START</button>
       <div class="title-hint" id="mode-hint"></div>
-      <div class="title-prompt">A/D mode &nbsp;·&nbsp; W/S track &nbsp;·&nbsp; ENTER</div>
-      <div class="title-credits" data-act="credits">CREDITS &nbsp;·&nbsp; C</div>`;
+      <div class="title-prompt">A/D mode &nbsp;·&nbsp; W/S track &nbsp;·&nbsp; Q/E car &nbsp;·&nbsp; ENTER</div>
+      <div class="title-credits" data-act="credits">CREDITS &nbsp;·&nbsp; C</div>
+      <div class="title-track-sub"><span class="sub-name" id="sub-name"></span><span class="sub-tag" id="sub-tag"></span></div>`;
     // Swatch chip styles ride in a scoped <style> block next to the DOM that
     // builds them: index.html owns the menu chrome and stays untouched, so
     // the paint strip carries its own CSS in the house language (#3a4152 chip
@@ -82,6 +125,12 @@ export class TitleScreen {
       .title-overlay .paint-chip:hover { border-color: #59ffc2; }
       .title-overlay .paint-chip.sel {
         border-color: #59ffc2; box-shadow: 0 0 8px rgba(89, 255, 194, 0.45);
+      }
+      /* CAR row batch: the PAINT strip repaints the Audi only — while the
+         Porsche (factory livery) is mounted the row dims and stops eating
+         clicks instead of silently doing nothing. */
+      .title-overlay [data-paint-row].muted .paint-chip {
+        opacity: 0.3; pointer-events: none;
       }`;
     document.head.appendChild(css);
     document.body.appendChild(this.overlay);
@@ -95,13 +144,19 @@ export class TitleScreen {
     bind('m1', () => this.cycleMode(1));
     bind('t-1', () => this.cycleTrack(-1));
     bind('t1', () => this.cycleTrack(1));
+    bind('c-1', () => this.cycleCar(-1));
+    bind('c1', () => this.cycleCar(1));
     bind('credits', () => this.onCredits?.());
+    // Phase 24: START owns the launch. 'click' (not just pointerdown) so the
+    // native Enter/Space activation on the focused button also starts — the
+    // window-level key handler defers to it (see onKey's button guard).
+    this.overlay.querySelector('[data-act="start"]')!
+      .addEventListener('click', (e) => { e.stopPropagation(); this.begin(); });
 
     // PAINT strip (operator: "let's add color selection to the car"): one
-    // chip per PAINT_SWATCHES entry. pointerdown only swallows the tap (the
-    // overlay's window-level pointerdown starts a race); selection rides
-    // 'click' so Enter/Space on a focused chip behaves like every other
-    // button in the UI.
+    // chip per PAINT_SWATCHES entry. pointerdown only swallows the tap (it
+    // must not reach window-level handlers); selection rides 'click' so
+    // Enter/Space on a focused chip behaves like every other button in the UI.
     const row = this.overlay.querySelector('[data-paint]')!;
     for (const sw of PAINT_SWATCHES) {
       const chip = document.createElement('button');
@@ -116,9 +171,6 @@ export class TitleScreen {
       this.paintChips.push({ el: chip, hex: sw.hex });
     }
   }
-
-  /** Week 11 accessibility: CVD-safe strobe hues on the title cruisers too. */
-  setStrobePalette(colorblind: boolean): void { applyStrobePalette(this.mats, colorblind); }
 
   /**
    * Paint swatch wiring (operator: "let's add color selection to the car"):
@@ -140,29 +192,62 @@ export class TitleScreen {
   }
 
   private pick(hex: number): void {
+    this.idle = 0; // a chip click is input too (its pointerdown stops there)
+    // The Porsche keeps its factory livery: the strip is dimmed/inert then,
+    // this gate is the belt behind the CSS.
+    if (this.carId === 'porsche') return;
     this.setPaintHex?.(hex);
     this.refreshPaint();
   }
 
   private readonly onKey = (e: KeyboardEvent): void => {
     if (!this.active || this.blocked || this.reactivated()) return;
-    // The PAINT chips are real buttons: Space/Enter on a focused chip picks
-    // the color — the window-level launch keys must not double-fire on it.
+    // The PAINT chips and the START button are real buttons: Space/Enter on
+    // a focused control activates it natively — the window-level launch keys
+    // must not double-fire on it.
     if ((e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter')
-      && e.target instanceof HTMLButtonElement && e.target.classList.contains('paint-chip')) return;
+      && e.target instanceof HTMLButtonElement
+      && (e.target.classList.contains('paint-chip') || e.target.classList.contains('title-start'))) return;
+    // Phase 24: the FIRST input while the menu is folded only restores it —
+    // it must never launch a race the user did not explicitly ask for.
+    if (this.attract) { this.wake(); return; }
+    this.idle = 0;
     switch (e.code) {
       case 'Enter': case 'NumpadEnter': case 'Space': this.begin(); break;
       case 'KeyA': case 'ArrowLeft': this.cycleMode(-1); e.preventDefault(); break;
       case 'KeyD': case 'ArrowRight': this.cycleMode(1); e.preventDefault(); break;
       case 'KeyW': case 'ArrowUp': this.cycleTrack(-1); e.preventDefault(); break;
       case 'KeyS': case 'ArrowDown': this.cycleTrack(1); e.preventDefault(); break;
+      case 'KeyQ': this.cycleCar(-1); e.preventDefault(); break;
+      case 'KeyE': this.cycleCar(1); e.preventDefault(); break;
       case 'KeyC': this.onCredits?.(); break;
     }
   };
 
+  /** Phase 24: a tap/click no longer launches the race — it only (re-)shows
+   *  the menu. Launching belongs to the START button (or Enter/Space). */
   private readonly onPointer = (): void => {
-    if (this.active && !this.blocked && !this.reactivated()) this.begin();
+    if (!this.active || this.blocked || this.reactivated()) return;
+    this.wake();
   };
+
+  /** Reset the idle clock; if the menu was folded (attract), bring it back
+   *  and sync the track selector to the world the cycler landed on. */
+  private wake(): void {
+    this.idle = 0;
+    if (!this.attract) return;
+    this.attract = false;
+    this.overlay.classList.remove('attract');
+    this.trackIndex = this.attractIdx;
+    this.refresh();
+  }
+
+  private enterAttract(): void {
+    this.attract = true;
+    this.attractIdx = this.trackIndex;
+    this.attractT = 0;
+    this.overlay.classList.add('attract');
+  }
 
   /**
    * True for a brief window after enter(): the result-screen Enter that calls
@@ -191,6 +276,7 @@ export class TitleScreen {
   }
 
   private cycleMode(delta: number): void {
+    this.wake(); // an arrow click is input too (its pointerdown stops there)
     // Skip host-disabled modes — the selector must never land on one.
     for (let step = 0; step < MODES.length; step++) {
       this.modeIndex = (this.modeIndex + delta + MODES.length) % MODES.length;
@@ -200,6 +286,7 @@ export class TitleScreen {
   }
 
   private cycleTrack(delta: number): void {
+    this.wake();
     this.trackIndex = (this.trackIndex + delta + TRACK_ORDER.length) % TRACK_ORDER.length;
     this.refresh();
     this.onTrackChange(TRACK_ORDER[this.trackIndex]);
@@ -209,13 +296,41 @@ export class TitleScreen {
     const m = MODES[this.modeIndex];
     this.overlay.querySelector('#mode-name')!.textContent = m.name;
     this.overlay.querySelector('#mode-hint')!.textContent = m.hint;
-    this.overlay.querySelector('#track-name')!.textContent = TRACKS[TRACK_ORDER[this.trackIndex]].name;
+    const tdef = TRACKS[TRACK_ORDER[this.trackIndex]];
+    this.overlay.querySelector('#track-name')!.textContent = tdef.name;
+    // Bottom subtitle: track name + per-stage flourish (also rides the attract
+    // cycler — update() refreshes on every cycle step).
+    this.overlay.querySelector('#sub-name')!.textContent = tdef.name;
+    this.overlay.querySelector('#sub-tag')!.textContent = TRACK_TAGLINES[tdef.id] ?? '';
+    this.overlay.querySelector('#car-name')!.textContent = HERO_CAR_NAMES[HERO_CAR_IDS[this.carIndex]];
+    // PAINT repaints the Audi only: dim + inert the strip while the Porsche
+    // (factory livery) is mounted.
+    this.overlay.querySelector('[data-paint-row]')!
+      .classList.toggle('muted', HERO_CAR_IDS[this.carIndex] === 'porsche');
   }
 
-  /** Rebuild the orbit + parked cruisers around the (possibly moved) car. */
-  private buildScene(carPos: THREE.Vector3, carYaw: number): void {
-    for (const c of this.cruisers) this.scene.remove(c.group);
-    this.cruisers.length = 0;
+  /** CAR row batch: cycle the hero selector and fire the swap. */
+  private cycleCar(delta: number): void {
+    this.wake();
+    this.carIndex = (this.carIndex + delta + HERO_CAR_IDS.length) % HERO_CAR_IDS.length;
+    this.refresh();
+    this.onCarChange?.(HERO_CAR_IDS[this.carIndex]);
+  }
+
+  /** Boot/save sync: point the selector at the persisted car without firing. */
+  setCarIndex(id: HeroCarId): void {
+    const i = HERO_CAR_IDS.indexOf(id);
+    if (i >= 0) this.carIndex = i;
+    this.refresh();
+  }
+
+  get carId(): HeroCarId { return HERO_CAR_IDS[this.carIndex]; }
+
+  /** Rebuild the camera orbit around the (possibly moved) car. The parked
+   *  cruisers that used to strobe here are gone (operator 2026-12-14: "don't
+   *  show the cops and the player's car during [the title]") — the attract
+   *  world is traffic-only now, so no deco fleet is staged. */
+  private buildScene(carPos: THREE.Vector3, _carYaw: number): void {
     const pts: THREE.Vector3[] = [];
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
@@ -228,56 +343,124 @@ export class TitleScreen {
     }
     this.orbit = new THREE.CatmullRomCurve3(pts, true, 'catmullrom', 0.6);
     this.lookAt.set(carPos.x, carPos.y + 1.0, carPos.z);
-    const fx = -Math.sin(carYaw), fz = -Math.cos(carYaw);
-    const rx = Math.cos(carYaw), rz = -Math.sin(carYaw);
-    const spots: [number, number][] = [[30, 9], [35, -8]];
-    for (const [back, side] of spots) {
-      const c: Cruiser = { group: buildCruiserMesh(this.mats) };
-      const px = carPos.x - fx * back + rx * side;
-      const pz = carPos.z - fz * back + rz * side;
-      c.group.position.set(px, 0, pz);
-      c.group.rotation.y = Math.atan2(-(carPos.x - px), -(carPos.z - pz));
-      this.cruisers.push(c);
-      this.scene.add(c.group);
-    }
   }
 
   /** Re-seat the live scene after a track rebuild (no guard reset). */
   rebuildScene(carPos: THREE.Vector3, carYaw: number): void {
     this.buildScene(carPos, carYaw);
+    this.resetFollow(); // the world moved — re-pick a car and cut to it
   }
 
-  enter(carPos: THREE.Vector3, carYaw: number, _trackName: string): void {
+  /** Phase 24 camera source: main.ts wires the title traffic fleet — pick()
+   *  chooses a random civvy, pose(out) writes its world position and returns
+   *  its travel yaw (NaN = unavailable → the hero-orbit fallback rides). */
+  setFollowSource(pick: () => void, pose: (outPos: THREE.Vector3) => number): void {
+    this.camPick = pick;
+    this.camPose = pose;
+    this.resetFollow();
+  }
+
+  /** Public re-pick for track rebuilds outside enter() (main.ts loadTrack). */
+  refollow(): void { this.resetFollow(); }
+
+  /** Re-pick the followed car and snap the camera to it (cut, not a lerp
+   *  across the map). Called on enter, on track rebuilds, and by the source. */
+  private resetFollow(): void {
+    this.followT = 0;
+    this.camCut = true;
+    this.camPick?.();
+  }
+
+  enter(carPos: THREE.Vector3, carYaw: number, trackId: string): void {
     this.active = true;
     this.enteredAt = performance.now();
     this.elapsed = 0;
+    this.idle = 0;
+    this.attract = false;
+    this.attractT = 0;
+    this.overlay.classList.remove('attract');
     this.overlay.classList.add('show');
+    // Sync the selector to the world behind the menu (boot = city; after a
+    // race the selector already matches; post-attract the cycler's track).
+    const ti = TRACK_ORDER.indexOf(trackId);
+    if (ti >= 0) this.trackIndex = ti;
     this.refresh();
     this.refreshPaint(); // ring the car's current color the moment the menu is up
     this.buildScene(carPos, carYaw);
+    this.resetFollow();
   }
 
   exit(): void {
     this.active = false;
-    this.overlay.classList.remove('show');
-    // Mesh/materials are module-shared (cruiserMesh.ts) — never dispose here.
-    for (const c of this.cruisers) this.scene.remove(c.group);
-    this.cruisers.length = 0;
+    this.attract = false;
+    this.overlay.classList.remove('show', 'attract');
   }
 
   update(dt: number): void {
     if (!this.active) return;
     this.elapsed += dt;
+    // Phase 24 attract machine — frozen while the pause/credits overlay covers
+    // the menu (blocked): no idle accrual, no track cycling behind a modal.
+    if (!this.blocked) {
+      this.idle += dt;
+      if (!this.attract && this.idle >= ATTRACT_AFTER) this.enterAttract();
+      if (this.attract) {
+        this.attractT += dt;
+        if (this.attractT >= TRACK_CYCLE_S) {
+          this.attractT = 0;
+          this.attractIdx = (this.attractIdx + 1) % TRACK_ORDER.length;
+          this.refresh(); // the bottom subtitle follows the cycled stage
+          this.onTrackChange(TRACK_ORDER[this.attractIdx]);
+        }
+      }
+    }
+    this.followTick(dt);
+  }
+
+  /** Chase the random civvy: hard cut every FOLLOW_S s, exponential smoothing
+   *  between. Falls back to the slow hero orbit when no follow source is wired
+   *  or the fleet has no cars (headless audits, pre-boot frames). */
+  private followTick(dt: number): void {
+    if (this.camPick && this.camPose) {
+      this.followT += dt;
+      if (this.followT >= FOLLOW_S) {
+        this.followT = 0;
+        this.camPick();
+        this.camCut = true;
+      }
+      const yaw = this.camPose(this.tmpPos);
+      if (!Number.isNaN(yaw)) {
+        // behind = −forward × 7.5 m, up 2.8 m; forward(yaw) = (−sin, 0, −cos)
+        this.desiredPos.set(
+          this.tmpPos.x + Math.sin(yaw) * 7.5,
+          this.tmpPos.y + 2.8,
+          this.tmpPos.z + Math.cos(yaw) * 7.5,
+        );
+        this.desiredLook.set(this.tmpPos.x, this.tmpPos.y + 1.1, this.tmpPos.z);
+        if (this.camCut) {
+          this.camCut = false;
+          this.camPos.copy(this.desiredPos);
+          this.camLook.copy(this.desiredLook);
+        } else {
+          const k = 1 - Math.exp(-3 * dt);
+          this.camPos.lerp(this.desiredPos, k);
+          this.camLook.lerp(this.desiredLook, k);
+        }
+        this.camera.position.copy(this.camPos);
+        this.camera.lookAt(this.camLook);
+        return;
+      }
+    }
     const t = (this.elapsed % ORBIT_SECONDS) / ORBIT_SECONDS;
     this.camera.position.copy(this.orbit.getPointAt(t));
     this.camera.lookAt(this.lookAt);
-    const phase = this.elapsed * 6.5;
-    this.mats.red.emissiveIntensity = 1.2 + 5.5 * Math.max(0, Math.sin(phase));
-    this.mats.blue.emissiveIntensity = 1.2 + 5.5 * Math.max(0, Math.sin(phase + Math.PI));
   }
 
   private begin(): void {
     if (!this.active || !this.modeOk(MODES[this.modeIndex].id)) return;
+    // Belt-and-braces: the folded menu never shows START, and onKey wakes on
+    // the first attract input — a launch always takes a deliberate second act.
+    if (this.attract) { this.wake(); return; }
     this.exit();
     this.onStart(MODES[this.modeIndex].id);
   }

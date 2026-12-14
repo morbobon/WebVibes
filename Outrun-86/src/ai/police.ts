@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from '../physics/world';
-import type { RibbonFrame, TrackSpine } from '../world/track';
-import type { RapierVehicle } from '../physics/vehicle';
+import type { TrackSpine } from '../world/track';
+import { RapierVehicle } from '../physics/vehicle';
+import { newAiScratch, newProjection, driveAi, project, type AiScratch } from './aiDrive';
 import { applyStrobePalette, buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
 import { getCarBank } from '../cars/glbCars';
 
@@ -13,26 +14,23 @@ import { getCarBank } from '../cars/glbCars';
 const strobeGeo = new THREE.BoxGeometry(0.55, 0.16, 0.24);
 strobeGeo.userData.shared = true;
 
-// TDD §5.2 — police pursuit. Cruisers are KINEMATIC bodies (§5.1: velocity +
-// spin knockback, never full rigid bodies): scripted along the spline, they
-// shove the dynamic player chassis on contact. The HeatDirector runs 1–5:
-// chase → tighter pursuit → pit attempts → roadblocks → spike strips, with
-// escape (evade 10 s at heat 1) and busted (pinned at standstill) as ends.
-//
-// MOTION batch (operator: "police are often bumping into the player from
-// behind making the car jump"): chase units keep their kinematic body (the
-// unitPos translation reads) but LOSE the collider — a kinematic-position
-// body teleported onto the dynamic chassis ejects it violently, which is the
-// rear-end "car jump". The scripted PIT impulse (lateral + yaw, y: 0) is the
-// only chase-unit contact left. Roadblocks become FIXED statics so frontal
-// contact is a stable hit instead of another teleport pop. Placement reads
-// the continuous ribbon frame (sampleAt), not a rounded sample index — the
-// "stop motion and jumping/jagged/glitching choppy movements" fix.
+// TDD §5.2 — police pursuit. PHYSICS-AI batch (operator: "at least all the
+// opponents and the cops should drive in a simulated car like the user"):
+// chase units are dynamic RapierVehicle chassis now — the same suspension +
+// tyre model the player drives — steered by the shared pure-pursuit driver
+// (aiDrive.ts) at the rubber-banded pace, with colliders: contact with the
+// player is the solver's job (the MOTION-era no-collider workaround for the
+// kinematic-teleport "car jump" and the scripted PIT impulse are both
+// retired — a dynamic chassis cannot teleport-eject). The HeatDirector runs
+// 1–5: chase → tighter pursuit → pit attempts → roadblocks → spike strips,
+// with escape (evade 10 s at heat 1) and busted (pinned at standstill) as
+// ends. Roadblocks stay FIXED statics (stable frontal contact); spikes are
+// unchanged visual slabs that debuff the player chassis.
 //
 // ROAD & CIRCUIT batch: on closed circuits every index path wraps modulo the
-// unique sample count — spawn offsets, the 400 m cull, the rubber-band gap,
-// unit placement, the roadblock/spike searches and lifetimes — the ring has
-// no ends. Roadblock slot laterals derive from roadWidth/2, never hardcoded
+// unique sample count — spawn offsets, the cull, the rubber-band gap, unit
+// placement, the roadblock/spike searches and lifetimes — the ring has no
+// ends. Roadblock slot laterals derive from roadWidth/2, never hardcoded
 // metres.
 export type PursuitResult = 'escaped' | 'busted' | null;
 
@@ -47,7 +45,12 @@ export interface PlayerState {
 type Role = 'chase' | 'block';
 
 interface Unit {
+  /** Roadblock: the FIXED static body. Chase: the dynamic chassis handle
+   *  (u.veh.chassis — same object, kept for unitPos/removeUnit symmetry). */
   body: RAPIER.RigidBody;
+  /** PHYSICS-AI: the simulated chassis + driver scratch — chase units only. */
+  veh: RapierVehicle | null;
+  st: AiScratch | null;
   group: THREE.Group;
   idx: number;
   lateral: number;
@@ -69,7 +72,6 @@ interface Spike {
 
 /** Units per heat level (§5.2 table): 1 cruiser … max units. */
 const UNITS_PER_HEAT = [1, 2, 2, 3, 4];
-const CAR_MASS = 1400;          // kg — KNOBS.density chassis, for impulse maths
 const EVADE_DIST = 110;         // "no patrol in LOS" stand-in
 const EVADE_SECONDS = 10;
 const BUST_DIST = 5;
@@ -196,11 +198,19 @@ export class PoliceDirector {
   onPlayerReset(playerIdx: number): void {
     // Phase 21: re-stage SPREAD (staggered arc + lane slot) — the old
     // single-point restack dropped every cruiser onto the same sample.
+    // PHYSICS-AI: the re-stage is a real chassis teleport (placeAt) +
+    // re-projection, so the director's gap maths stay exact this frame.
+    const spacing = this.spine.arcStep;
     let k = 0;
     for (const u of this.units) {
-      if (u.role === 'chase') {
-        u.idx = this.wrapIdx(playerIdx - 38 - (k % 3) * 14);
+      if (u.role === 'chase' && u.veh) {
+        const arc = this.wrapIdx(playerIdx - 38 - (k % 3) * 14) * spacing;
         u.lateral = u.slot * 2.3;
+        u.veh.placeAt(arc, u.lateral);
+        const t = u.veh.chassis.translation();
+        project(this.spine, t.x, t.z, Math.round(playerIdx), _proj);
+        u.idx = _proj.arc / spacing;
+        u.lateral = _proj.lateral;
         k++;
       }
     }
@@ -211,7 +221,14 @@ export class PoliceDirector {
   get active(): boolean { return this.running; }
 
   update(dt: number, p: PlayerState): void {
-    if (!this.running || this.result) return;
+    if (!this.running) return;
+    if (this.result) {
+      // Pursuit over (escaped/busted banner): hold the field on its wheels —
+      // the shared world keeps stepping for the player, so frozen units
+      // would sink through the road without their suspension pass.
+      this.holdUnits(dt);
+      return;
+    }
     // F1 fix: idx is a TRUE sample index — advance/distance maths use the true
     // arc step (arcStep), not the nominal spacing, so idx ↔ arc conversions
     // land exactly on samples instead of drifting up to ~0.6 m per lap.
@@ -269,13 +286,20 @@ export class PoliceDirector {
     }
     for (let i = this.units.length - 1; i >= 0; i--) {
       const u = this.units[i];
-      // Closed spines measure the SHORT way round the loop for the cull.
-      if (u.role === 'chase' && Math.abs(this.idxGap(u.idx, p.idx)) * spacing > 400) this.removeUnit(i);
+      if (u.role !== 'chase') continue;
+      // PHYSICS-AI cull: the chunk ring streams −256..+1024 m around the
+      // player; a dynamic chassis outside it falls through unbuilt road (the
+      // old kinematic riders didn't need road). Behind tightens to 240 m
+      // (window edge − 16 m margin); ahead keeps the old 400 m. Closed
+      // spines measure the SHORT way round the loop (idxGap wraps).
+      const g = this.idxGap(u.idx, p.idx) * spacing; // + = unit behind player
+      if (g > 240 || g < -400) this.removeUnit(i);
     }
 
     // ── per-unit AI ───────────────────────────────────────────────────
     for (const u of this.units) {
-      if (u.role === 'block') { this.stepBlock(u, p); continue; }
+      // Roadblocks are fixed statics placed once at spawn — no per-unit pass.
+      if (u.role === 'block') continue;
       this.stepChase(u, dt, p);
     }
 
@@ -320,116 +344,123 @@ export class PoliceDirector {
     if (this.heat < 5) this.heat++;
   }
 
-  /** Chase unit: intercept lateral, rubber-banded speed, pit at heat ≥ 3. */
+  /** Chase unit: pure pursuit at rubber-banded pace, lane-slot fan, pit at heat ≥ 3. */
   private stepChase(u: Unit, dt: number, p: PlayerState): void {
+    const veh = u.veh!;
+    const st = u.st!;
     // F1 fix: idx is a TRUE sample index — advance/distance maths use the true
     // arc step (arcStep), not the nominal spacing, so idx ↔ arc conversions
     // land exactly on samples instead of drifting up to ~0.6 m per lap.
     const spacing = this.spine.arcStep;
+    // PHYSICS-AI: project the fresh chassis pose — u.idx / u.lateral become
+    // MEASURED (the director's gap maths reads them).
+    const t = veh.chassis.translation();
+    project(this.spine, t.x, t.z, Math.round(u.idx), _proj);
+    u.idx = _proj.arc / spacing;
+    u.lateral = _proj.lateral;
     const gap = this.idxGap(u.idx, p.idx); // + = player ahead (wrapped on loops)
     const half = this.spine.def.roadWidth / 2 - 1;
     const sLat = this.signedLateral(p); // surfaceAt is |·|; pit needs the sign
 
-    // Post-pit peel-off: a kinematic body parked on top of the chassis keeps
-    // shoving every step and stalls the player. Back away for a moment.
-    if (u.peel > 0) {
-      u.peel -= dt;
-      u.speed = Math.max(0, p.speed - 10);
-      u.idx += (u.speed / spacing) * dt;
-      u.lateral += THREE.MathUtils.clamp(-sLat - u.lateral, -3 * dt, 3 * dt);
-      this.placeUnit(u);
-      return;
-    }
-
-    // Rubber-band: tail the player. gap = p.idx − u.idx (+ = player ahead), so
-    // a POSITIVE gap means the unit has fallen BEHIND and must close; a
-    // NEGATIVE gap means it overshot ahead and eases off to re-form the tail.
-    // Phase 21: the base speed never goes negative — a reversing player used
-    // to make the whole fleet mirror-drive in reverse.
-    let target = Math.max(0, p.speed);
-    if (gap > 25) target += 8;         // dropped behind: close the gap
-    else if (gap < -20) target -= 6;   // overshot ahead: ease back
-    // Bust range: a slow or stopped player gets SURROUNDED, not tailed —
-    // trailing units drive in instead of holding the rubber-band distance.
-    if (p.speed < 10 && gap > 2) target = Math.max(target, 14);
-    u.speed = THREE.MathUtils.clamp(target, 0, 50);
-    // Stand-off AT SPEED ONLY: a kinematic body overlapping the chassis stalls
-    // it. At a standstill (bust range) closing in is exactly what we want.
-    // Phase 21: window widened 2.5 → 3.5 samples (5 → 7 m at the 2 m spine
-    // spacing) — the old edge fired only once the 4.6 m cruiser was already
-    // overlapping the chassis and shoving it every step.
-    if (p.speed >= 10 && Math.abs(gap) < 3.5) u.speed = Math.max(0, p.speed - 8);
-    // Phase 21: at a standstill the surround closes to CONTACT distance and
-    // HOLDS. A kinematic body overlapping the chassis shoves it every step,
-    // and bust needs close >= 2 — so with one unit (heat 1) the old code
-    // ground the parked player forever (operator: cops "very strange").
-    // The hold is WORLD distance, not arc: bust counts centre distance
-    // (BUST_DIST 5), so an arc-only hold plus a lane-slot offset parked the
-    // unit at ~5.1 m — outside bust range forever. 4.4 m sits inside the
-    // bust window and outside the ~4.5 m body-contact shell.
-    const standstill = p.speed < 10;
-    if (standstill && Math.hypot(gap * spacing, u.lateral - sLat) < 4.4) u.speed = 0;
-    u.idx += (u.speed / spacing) * dt;
-
-    // Roadblock moment belongs to the wall: chases phase through kinematic
-    // walls and would otherwise park nose-to-tail in the player's approach.
-    // Phase 21: idxGap instead of raw indices — on closed circuits the raw
-    // comparison read seam-adjacent samples backwards (wall near idx ~0 vs
-    // player near ~2300 looked "behind", so the hold never fired).
-    const wall = this.units.find((b) => b.role === 'block');
-    if (wall) {
-      const wg = this.idxGap(p.idx, wall.idx);   // + = wall ahead of player
-      const ug = this.idxGap(u.idx, p.idx);      // + = player ahead of unit
-      if (wg > -6 && wg < 60 && ug > 0 && ug < 8) u.idx = this.wrapIdx(p.idx - 8);
-    }
-
     // Pit attempts (§5.2 heat 3): close enough → match the player's line.
     const pit = this.heat >= PIT_HEAT && Math.abs(gap) < 6;
-    // Phase 21: lane slots + pairwise separation. Every unit used to track
-    // sLat·0.7 into the SAME line, so a 3-cruiser heat stacked nose-to-tail
-    // on the player's bumper (operator: cops "acting very strange"). Slots
-    // fan the field ±2.3 m around the tracked line; a close neighbour pushes
-    // the target further out before the bodies overlap.
-    // Phase 21: standstill surround narrows the fan to ±1.6 m (world hold
-    // 4.4 m + 1.6 m fan = 4.68 m, still inside BUST_DIST 5) and skips the
-    // pairwise push — every unit converging on one line would otherwise
-    // shove itself back out of bust range.
-    let targetLat = pit
-      ? sLat
-      : standstill
-        ? THREE.MathUtils.clamp(sLat + u.slot * 1.6, -half, half)
-        : THREE.MathUtils.clamp(sLat * 0.7 + u.slot * 2.3, -half, half);
-    if (!pit && !standstill) {
-      for (const o of this.units) {
-        if (o === u || o.role !== 'chase') continue;
-        if (Math.abs(this.idxGap(u.idx, o.idx)) * spacing < 6 &&
-            Math.abs(o.lateral - targetLat) < 1.9) {
-          targetLat += targetLat >= o.lateral ? 1.4 : -1.4;
+    const standstill = p.speed < 10;
+    let target: number;
+    let targetLat: number;
+
+    if (u.peel > 0) {
+      // Post-pit peel-off: back away for a moment instead of riding the
+      // chassis (the knock itself is physical now — this just makes the unit
+      // withdraw before it can wedge).
+      u.peel -= dt;
+      target = Math.max(0, p.speed - 10);
+      targetLat = THREE.MathUtils.clamp(-sLat, -half, half);
+    } else {
+      // Rubber-band: tail the player. gap = p.idx − u.idx (+ = player ahead), so
+      // a POSITIVE gap means the unit has fallen BEHIND and must close; a
+      // NEGATIVE gap means it overshot ahead and eases off to re-form the tail.
+      // Phase 21: the base speed never goes negative — a reversing player used
+      // to make the whole fleet mirror-drive in reverse.
+      target = Math.max(0, p.speed);
+      if (gap > 25) target += 8;         // dropped behind: close the gap
+      else if (gap < -20) target -= 6;   // overshot ahead: ease back
+      // Bust range: a slow or stopped player gets SURROUNDED, not tailed —
+      // trailing units drive in instead of holding the rubber-band distance.
+      if (p.speed < 10 && gap > 2) target = Math.max(target, 14);
+      target = THREE.MathUtils.clamp(target, 0, 50);
+      // Stand-off AT SPEED ONLY: at a standstill (bust range) closing in is
+      // exactly what we want — the surround closes to CONTACT distance and
+      // HOLDS. Phase 21: the window is 3.5 samples (7 m at the 2 m spine
+      // spacing) and the hold is WORLD distance, not arc: bust counts centre
+      // distance (BUST_DIST 5), so an arc-only hold plus a lane-slot offset
+      // parked the unit at ~5.1 m — outside bust range forever. 4.4 m sits
+      // inside the bust window and outside the ~4.5 m body-contact shell.
+      if (p.speed >= 10 && Math.abs(gap) < 3.5) target = Math.max(0, p.speed - 8);
+      if (standstill && Math.hypot(gap * spacing, u.lateral - sLat) < 4.4) target = 0;
+
+      // Roadblock moment belongs to the wall: chases re-stage behind the
+      // player instead of parking nose-to-tail in the wall's approach.
+      // Phase 21: idxGap instead of raw indices — on closed circuits the raw
+      // comparison read seam-adjacent samples backwards. PHYSICS-AI: the
+      // re-stage is a real chassis teleport (placeAt), re-projected at once.
+      let wall: Unit | null = null;
+      for (const b of this.units) if (b.role === 'block') { wall = b; break; }
+      if (wall) {
+        const wg = this.idxGap(p.idx, wall.idx);   // + = wall ahead of player
+        const ug = this.idxGap(u.idx, p.idx);      // + = player ahead of unit
+        if (wg > -6 && wg < 60 && ug > 0 && ug < 8) {
+          const restage = this.wrapIdx(p.idx - 8);
+          veh.placeAt(restage * spacing, u.lateral);
+          const tc = veh.chassis.translation();
+          project(this.spine, tc.x, tc.z, Math.round(restage), _proj);
+          u.idx = _proj.arc / spacing;
+          u.lateral = _proj.lateral;
         }
       }
-      targetLat = THREE.MathUtils.clamp(targetLat, -half, half);
-    }
-    u.lateral += THREE.MathUtils.clamp(targetLat - u.lateral, -3 * dt, 3 * dt);
 
+      // Lane slots + pairwise separation (Phase 21, model unchanged): slots
+      // fan the field ±2.3 m around the tracked line; a close neighbour pushes
+      // the target further out before the bodies overlap. Standstill narrows
+      // the fan to ±1.6 m (world hold 4.4 + 1.6 = 4.68 m, still inside
+      // BUST_DIST 5) and skips the push — converging units would otherwise
+      // shove each other back out of bust range.
+      targetLat = pit
+        ? sLat
+        : standstill
+          ? THREE.MathUtils.clamp(sLat + u.slot * 1.6, -half, half)
+          : THREE.MathUtils.clamp(sLat * 0.7 + u.slot * 2.3, -half, half);
+      if (!pit && !standstill) {
+        for (const o of this.units) {
+          if (o === u || o.role !== 'chase' || !o.veh) continue;
+          if (Math.abs(this.idxGap(u.idx, o.idx)) * spacing < 6 &&
+              Math.abs(o.lateral - targetLat) < 1.9) {
+            targetLat += targetLat >= o.lateral ? 1.4 : -1.4;
+          }
+        }
+        targetLat = THREE.MathUtils.clamp(targetLat, -half, half);
+      }
+    }
+
+    // ── PHYSICS-AI drive tail: pure pursuit at the directed line + P-control
+    // pace → Controls → deferred-force handoff (applyControls → syncSuspension
+    // → postStep; the queued forces land in the next frame's single step). ──
+    driveAi(this.spine, veh, st, _proj.arc, targetLat, target);
+    const c = st.ctl;
+    veh.applyControls(dt, c);
+    veh.syncSuspension(dt);
+    veh.postStep(dt);
+    u.speed = veh.forwardSpeed; // measured (cull + debug read it)
     this.placeUnit(u);
 
-    // Contact knockback (§5.1): lateral impulse + spin + speed loss, cooldown.
-    // Impulses in N·s: −12 % of linear momentum + 1.8 m/s sideways (1.8 t car).
+    // Contact bookkeeping (§5.1): PHYSICS-AI — the knockback itself is the
+    // solver's now (chassis colliders; the scripted impulse was a stand-in
+    // from the kinematic no-collider era, when teleporting a body onto the
+    // chassis read as the rear-end "car jump"). The trigger stays: pit window
+    // hit → cooldown, peel-off, heat raise, evade reset.
     u.contactCd -= dt;
     if (pit && Math.abs(gap) < 3 && Math.abs(sLat - u.lateral) < 1.4 && u.contactCd <= 0) {
       u.contactCd = 2.5;
       u.peel = 2.5;
-      const side = Math.sign(sLat - u.lateral) || 1;
-      const q = this.vehicle.chassis.rotation();
-      tmpQ.set(q.x, q.y, q.z, q.w);
-      tmpV.set(1, 0, 0).applyQuaternion(tmpQ); // player right
-      const lv = this.vehicle.chassis.linvel();
-      this.vehicle.chassis.applyImpulse({
-        x: lv.x * -0.12 * CAR_MASS + tmpV.x * side * 1.8 * CAR_MASS,
-        y: 0,
-        z: lv.z * -0.12 * CAR_MASS + tmpV.z * side * 1.8 * CAR_MASS,
-      }, true);
-      this.vehicle.chassis.applyTorqueImpulse({ x: 0, y: side * 0.4, z: 0 }, true);
       this.raiseHeat();
       this.evadeT = 0;
     }
@@ -446,40 +477,35 @@ export class PoliceDirector {
     return (p.pos.x - s.x) * s.sx + (p.pos.z - s.z) * s.sz;
   }
 
-  /** Roadblock wall: parked across the road until the player commits. */
-  private stepBlock(u: Unit, p: PlayerState): void {
-    u.speed = 0;
-    this.placeUnit(u);
-    void p;
+  /** Pursuit over (escaped/busted banner): the shared world keeps stepping
+   *  for the player, so the chase chassis must keep their suspension alive —
+   *  full brake, zero steer, sync pose — or they sink through the road. */
+  private holdUnits(dt: number): void {
+    for (const u of this.units) {
+      if (u.role !== 'chase' || !u.veh || !u.st) continue;
+      const c = u.st.ctl;
+      c.throttle = 0; c.brake = 1; c.steer = 0; c.handbrake = false;
+      u.veh.applyControls(dt, c);
+      u.veh.syncSuspension(dt);
+      u.veh.postStep(dt);
+      this.placeUnit(u);
+    }
   }
 
+  /** PHYSICS-AI: compose a chase unit's visual from its chassis pose —
+   *  position = chassis translation with the ride-drop hang (the ground-
+   *  referenced template hangs rideDrop below the chassis origin, the same
+   *  hang the hero shell uses), YAW-ONLY attitude (cruisers were rendered
+   *  yaw-only before, and the strobe rig + boxy silhouette read best
+   *  without suspension roll). Roadblocks are fixed statics placed once at
+   *  spawn and never reach this path. */
   private placeUnit(u: Unit): void {
-    // MOTION fix (operator: "stop motion and jumping/jagged/glitching choppy
-    // movements"): the old wrapIdx(Math.round(u.idx)) snapped every cruiser
-    // to an integer sample each frame — at pursuit speed that's a whole-
-    // sample hop per frame. sampleAt() interpolates the enclosing samples
-    // continuously (closed spines wrap across the seam, open spines clamp
-    // internally), so wrapIdx stays only for spawn / idxGap logic.
-    // F1 fix: idx → arc via the TRUE arcStep (nominal spacing drifts up to
-    // ~0.6 m per lap and would offset units from their own idx semantics).
-    this.spine.sampleAt(u.idx * this.spine.arcStep, _frame);
-    const x = _frame.x + _frame.sx * u.lateral;
-    const z = _frame.z + _frame.sz * u.lateral;
-    // MOTION: only chase units are kinematic bodies any more (roadblocks are
-    // FIXED statics — setNextKinematicTranslation on them would be a no-op;
-    // the role gate keeps the intent explicit). Scratch vector: the old
-    // { x, y, z } literal allocated per unit per frame.
-    if (u.role === 'chase') {
-      _kine.x = x; _kine.y = 0.55; _kine.z = z;
-      u.body.setNextKinematicTranslation(_kine);
-    }
-    u.group.position.set(x, 0, z);
-    // Phase 21: roadblock units face the ONCOMING player (−tangent, the same
-    // yaw convention opposing traffic uses) — a wall parked facing away reads
-    // as a traffic jam, not a barricade.
-    u.group.rotation.y = u.role === 'block'
-      ? Math.atan2(_frame.tx, _frame.tz)
-      : Math.atan2(-_frame.tx, -_frame.tz);
+    const veh = u.veh!;
+    const t = veh.chassis.translation();
+    u.group.position.set(t.x, t.y - veh.rideDrop, t.z);
+    const q = veh.chassis.rotation();
+    _euler.setFromQuaternion(_q.set(q.x, q.y, q.z, q.w), 'YXZ');
+    u.group.rotation.y = _euler.y;
   }
 
   private unitPos(u: Unit, out: THREE.Vector3): THREE.Vector3 {
@@ -511,22 +537,23 @@ export class PoliceDirector {
     const clamped = this.spine.def.closed
       ? this.wrapIdx(idx)
       : THREE.MathUtils.clamp(idx, 4, this.spine.samples.length - 5);
-    // MOTION fix (operator: "police are often bumping into the player from
-    // behind making the car jump"): the chase body stays KINEMATIC (unitPos
-    // reads its translation every frame) but LOSES its collider — a
-    // kinematic-position body teleported onto the dynamic chassis ejects it
-    // violently (Rapier's penetration correction), which is exactly the
-    // rear-end "car jump". The scripted PIT impulse in stepChase (lateral +
-    // yaw torque, y: 0) is the only chase-unit contact left.
-    const body = this.physics.world.createRigidBody(
-      RAPIER.RigidBodyDesc.kinematicPositionBased()
-        .setTranslation(this.spine.samples[clamped].x, 0.55, this.spine.samples[clamped].z),
-    );
-    const group = this.buildCruiser();
-    this.scene.add(group);
+    // PHYSICS-AI: the cruiser is a dynamic RapierVehicle chassis — the same
+    // suspension + tyre model the player drives — staged on the ribbon at
+    // its slot. The vehicle owns its colliders, so contact with the player
+    // is the solver's job (the MOTION-era kinematic-no-collider workaround
+    // and the scripted PIT impulse are both retired — a dynamic chassis
+    // cannot teleport-eject, which was the rear-end "car jump").
     // Phase 21: lane-slot fan (−1 / 0 / +1) from a monotonic spawn counter.
     const slot = (this.spawnSerial++ % 3) - 1;
-    this.units.push({ body, group, idx: clamped, lateral: slot * 2.3, speed: 0, role: 'chase', contactCd: 0, peel: 0, slot });
+    const veh = new RapierVehicle(this.physics, this.spine);
+    veh.placeAt(clamped * this.spine.arcStep, slot * 2.3);
+    const group = this.buildCruiser();
+    this.scene.add(group);
+    this.units.push({
+      body: veh.chassis, veh, st: newAiScratch(), group,
+      idx: clamped, lateral: slot * 2.3, speed: 0, role: 'chase',
+      contactCd: 0, peel: 0, slot,
+    });
   }
 
   private spawnRoadblock(playerIdx: number): void {
@@ -553,8 +580,15 @@ export class PoliceDirector {
       );
       this.physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.95, 0.4, 2.1), body);
       const group = this.buildCruiser();
+      // PHYSICS-AI: the wall is a fixed static — its visual is placed ONCE
+      // at spawn (the old per-frame stepBlock pass is retired). Phase 21:
+      // roadblock units face the ONCOMING player (+tangent yaw — the same
+      // convention opposing traffic uses); a wall parked facing away reads
+      // as a traffic jam, not a barricade.
+      group.position.set(s.x + s.sx * lat, 0, s.z + s.sz * lat);
+      group.rotation.y = Math.atan2(s.tx, s.tz);
       this.scene.add(group);
-      this.units.push({ body, group, idx, lateral: lat, speed: 0, role: 'block', contactCd: 0, peel: 0, slot: 0 });
+      this.units.push({ body, veh: null, st: null, group, idx, lateral: lat, speed: 0, role: 'block', contactCd: 0, peel: 0, slot: 0 });
     }
   }
 
@@ -576,7 +610,12 @@ export class PoliceDirector {
 
   private removeUnit(i: number): void {
     const u = this.units[i];
-    this.physics.world.removeRigidBody(u.body);
+    // PHYSICS-AI: a chase unit leaves the world through its vehicle
+    // (controller + chassis body in one); roadblocks are plain fixed
+    // statics. The shared world persists across modes — a leaked chassis
+    // would chase the player into the next session.
+    if (u.veh) u.veh.dispose();
+    else this.physics.world.removeRigidBody(u.body);
     this.scene.remove(u.group); // meshes are module-shared — no dispose
     this.units.splice(i, 1);
   }
@@ -594,9 +633,9 @@ export class PoliceDirector {
 }
 
 const tmpV = new THREE.Vector3();
-const tmpQ = new THREE.Quaternion();
-// MOTION batch: continuous ribbon frame scratch — sampleAt() writes into it
-// (zero-alloc contract), and the kinematic-translation target scratch keeps
-// placeUnit's per-unit setNextKinematicTranslation allocation-free.
-const _frame: RibbonFrame = { x: 0, z: 0, tx: 0, tz: 0, sx: 0, sz: 0, bank: 0 };
-const _kine = { x: 0, y: 0.55, z: 0 };
+// PHYSICS-AI scratch (zero-alloc house rule): the shared projection target
+// the director steps against, plus the quaternion/euler pair placeUnit uses
+// to extract the cruiser's yaw from its chassis attitude.
+const _proj = newProjection();
+const _q = new THREE.Quaternion();
+const _euler = new THREE.Euler();

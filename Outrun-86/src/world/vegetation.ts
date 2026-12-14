@@ -27,6 +27,16 @@
 // stream is untouched, call-for-call); tree-stream counts were already
 // weight-driven and never move (grass count shifts stay inside ±10%).
 //
+// PHASE 25 VEG BANK (operator: real tree models from C:\git\Assets\models,
+// trimmed by tools/prepare-veg-models.mjs): the scatter GEOMETRY+TEXTURES for
+// conifer/broadleaf LOD0+LOD1, bush and grass now resolve from veg-bank.glb
+// (vegBank.ts) at the SAME variant slots (treeModels.TREE_VARIANT_COUNTS) —
+// placement, tints, decals and the FAR impostor tier are untouched, and the
+// procedural builds below stay as the fallback whenever the bank is absent
+// (boot cap hit / file missing). Worst-chunk veg draws move ~24 → ~31
+// (LOD1 variants gain their bark+card group split); still nowhere near the
+// 2,000-draw cap (evidence/phase25-veg/NOTES.md).
+//
 // ── Integrator wiring (this module NEVER self-schedules) ─────────────────────
 // 1. BUILD — inside the ChunkBuilder (main.ts), for every non-drag track:
 //      const veg = def.id === 'drag' ? null : buildVegetationChunk(def, sp, chunkIndex);
@@ -84,6 +94,9 @@ import {
   getNeedleStreakTexture, getLeafClusterTexture, getNeedleSprayTexture,
   getGrassBladeTexture, getFarCanopyAtlas,
 } from './treeTextures';
+import {
+  vegWindTime, isVegBankReady, getVegTree, getVegGrass, getVegBush,
+} from './vegBank';
 
 export type SpeciesKey = keyof VegMix;
 
@@ -165,9 +178,12 @@ interface Candidate {
 const windTime = { value: 0 };
 
 /** Tick the shared vegetation wind clock. Call once per render frame with the
- *  elapsed seconds (integrator-owned; never self-scheduled). */
+ *  elapsed seconds (integrator-owned; never self-scheduled). BOTH clocks tick
+ *  here — vegWindTime drives the phase-25 bank materials (vegBank.ts owns the
+ *  injection so the module stays dependency-free). */
 export function updateWind(elapsedSeconds: number): void {
   windTime.value = elapsedSeconds;
+  vegWindTime.value = elapsedSeconds;
 }
 
 /** Inject the sway into a material's vertex stage. `strength` is metres of tip
@@ -334,7 +350,7 @@ function getBushGeometry(): THREE.BufferGeometry {
   return bushGeo;
 }
 
-// ── tree geometry + materials (PHASE 20 variant meshes) ──────────────────────
+// ── tree geometry + materials (PHASE 20 variant meshes; PHASE 25 bank) ───────
 // The conifer/broadleaf builds live in treeModels.ts: per species×band the
 // silhouette VARIANTS (treeModels.TREE_VARIANT_COUNTS) are separate
 // geometries inside the same per-species tri budgets; the band is chosen per
@@ -344,7 +360,17 @@ function getBushGeometry(): THREE.BufferGeometry {
 // Broadleaf LOD0 additionally splits its merged geometry into TWO groups:
 // solid lobes/trunk/branch-cards (group 0) and alpha-tested leaf-cluster
 // cards (group 1, treeTextures.getLeafClusterTexture) → 2 draws per variant.
+//
+// PHASE 25: when veg-bank.glb loaded, every slot resolves to library
+// geometry instead — a bank variant carries its OWN geometry + material list
+// (two-primitive bark+card variants arrive from GLTFLoader as a grouped
+// geometry + material ARRAY; single-primitive variants — the dead spike, the
+// grass tuft — arrive BARE, which is exactly what r187's groupless-material
+// trap needs). Both resolvers below query the SAME slot, so geometry and
+// materials can never disagree.
 function treeGeometry(key: TreeSpecies, tier: number, variant: number): THREE.BufferGeometry {
+  const bank = isVegBankReady() ? getVegTree(key, tier, variant) : null;
+  if (bank) return bank.geo;
   return getTreeGeometry(key, tier === 0 ? 0 : 1, variant);
 }
 
@@ -510,6 +536,11 @@ function getConiferCardMaterial(): THREE.MeshStandardMaterial {
 function treeMaterials(
   key: TreeSpecies, tier: number, variant: number,
 ): THREE.Material | THREE.Material[] {
+  // PHASE 25: bank variants carry their own material list — grouped array for
+  // two-primitive variants, BARE material for single-primitive ones (the dead
+  // spike rides the same r187 rule as the procedural path below).
+  const bank = isVegBankReady() ? getVegTree(key, tier, variant) : null;
+  if (bank) return bank.mats;
   if (key === 'conifer') {
     return tier === 0 && variant !== 3
       ? [getConiferMaterial(), getConiferCardMaterial()]
@@ -689,9 +720,17 @@ export function getVegContactMaterial(): THREE.MeshBasicMaterial {
 }
 
 /** Non-tree species asset (trees resolve geometry per LOD tier in the build
- *  loop + treeModels.ts, material per species). */
+ *  loop + treeModels.ts, material per species). PHASE 25: grass/bush prefer
+ *  the veg-bank variants when loaded (the bush carries a two-material array —
+ *  bark + hue-shifted lilac leaf cards); rock stays procedural. */
 type NontreeSpecies = Exclude<SpeciesKey, 'conifer' | 'broadleaf'>;
-function speciesAsset(key: NontreeSpecies): { geo: THREE.BufferGeometry; mat: THREE.Material } {
+function speciesAsset(
+  key: NontreeSpecies,
+): { geo: THREE.BufferGeometry; mat: THREE.Material | THREE.Material[] } {
+  if (isVegBankReady()) {
+    if (key === 'grass') { const v = getVegGrass(); if (v) return { geo: v.geo, mat: v.mats }; }
+    if (key === 'bush') { const v = getVegBush(); if (v) return { geo: v.geo, mat: v.mats }; }
+  }
   switch (key) {
     case 'grass': return { geo: getGrassTuftGeometry(), mat: getGrassMaterial() };
     case 'bush': return { geo: getBushGeometry(), mat: getBushMaterial() };
