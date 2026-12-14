@@ -538,6 +538,34 @@ export class TrafficFleet {
         // shared fallback bars are module-level and never disposed here.
         if (headGeo) this.lampGeos.push(headGeo);
         if (tailGeo) this.lampGeos.push(tailGeo);
+        // Units without their own optics geometry (the a8 pack's glow cards
+        // are stripped at load — opaque white quads, see glbCars.ts) fall
+        // back to the shared procedural bars, which are shaped for the 4.4 m
+        // car footprint (bars at z ±2.2, y 0.62). On the a8 bus/truck/limo
+        // bodies the bars would hang mid-body, so clone + scale them to the
+        // unit's own footprint. Load-time only, clones ride lampGeos.
+        let kz = 1, ky = 1;
+        if (!headGeo || !tailGeo) {
+          let zMax = 0, yMax = 0;
+          for (const e of unit.meshes) {
+            const p = e.geo.attributes.position;
+            for (let v = 0; v < p.count; v++) {
+              const az = Math.abs(p.getZ(v));
+              if (az > zMax) zMax = az;
+              const y = p.getY(v);
+              if (y > yMax) yMax = y;
+            }
+          }
+          kz = THREE.MathUtils.clamp((zMax * 2) / 4.4, 1, 3);
+          ky = THREE.MathUtils.clamp(yMax / 1.35, 1, 1.6);
+        }
+        const bar = (base: THREE.BufferGeometry): THREE.BufferGeometry => {
+          if (kz === 1 && ky === 1) return base;
+          const g = base.clone();
+          g.scale(1, ky, kz);
+          this.lampGeos.push(g);
+          return g;
+        };
         const mk = (geo: THREE.BufferGeometry, mat: THREE.Material): THREE.InstancedMesh => {
           const inst = new THREE.InstancedMesh(geo, mat, perVariant[vi]);
           inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -545,9 +573,10 @@ export class TrafficFleet {
           scene.add(inst);
           return inst;
         };
-        this.headInsts.push(mk(headGeo ?? civHeadGeo, civHeadMat));
-        this.tailDimInsts.push(mk(tailGeo ?? civTailGeo, civTailMatDim));
-        this.tailBrightInsts.push(mk(tailGeo ?? civTailGeo, civTailMatBright));
+        const tailBar = bar(civTailGeo); // one clone shared by both tail insts
+        this.headInsts.push(mk(headGeo ?? bar(civHeadGeo), civHeadMat));
+        this.tailDimInsts.push(mk(tailGeo ?? tailBar, civTailMatDim));
+        this.tailBrightInsts.push(mk(tailGeo ?? tailBar, civTailMatBright));
       });
     } else {
       // White base + per-instance colour: one paint material per fleet. Tints

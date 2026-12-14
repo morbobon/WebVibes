@@ -10,6 +10,9 @@ import { applyLensShade, bakeClusterShade } from '../render/lensShade';
 //   gallo-99.glb        police interceptor (Zhabotinsky, CC-BY-4.0)
 //   porsche-gt3rs.glb   rival          (007/tangwang920, CC-BY-4.0)
 //   delorean-alpha5.glb rival          (Ddiaz Design, CC-BY-NC-SA-4.0)
+//   asphalt8-traffic.glb 11 traffic bodies (amogusstrikesback2; the glTF
+//                         extras state CC-BY-4.0, Sketchfab licence itself
+//                         unverified per the asset manifest — operator-provided)
 // Provenance lives in public/manifest.json (uploader-declared licences, the
 // manifest-driven Credits overlay credits them in-game).
 //
@@ -376,6 +379,67 @@ function kitUnits(gltf: THREE.Group): (UnitSpec & { name: string })[] {
   return specs;
 }
 
+/** Asphalt-8 traffic pack (operator 2026-12-14: "include these"): one unit per
+ *  `traffic_*` group under the fbx root; front = front-axle centroid − rear-
+ *  axle centroid off the `bone_wheel_axis_F` / `_B` name pair (pickup2 has no
+ *  axle groups — its wheels hang off WheelsPairBF directly — so axle-less
+ *  bodies fall back to headlight−rear-glow centroids, probe-verified on all
+ *  eleven bodies: the head card rides the FRONT axle side).
+ *  The pack's `lights_*` glow cards are OPAQUE WHITE quads (Material.001, no
+ *  emissive, full car width) — the artist's night-sprite hack. Riding them as
+ *  optics geometry stamped glowing slabs over every car (operator crop:
+ *  "the lights are messing up"), and riding them as body stamped white boxes
+ *  by day, so the subtrees are stripped at load: the fleet's procedural lamp
+ *  bars (traffic.ts `headGeo ?? civHeadGeo` fallback, z-scaled per unit for
+ *  the long bodies) carry the lights instead. */
+const A8_LEN: readonly (readonly [RegExp, number])[] = [
+  [/^traffic_bus/i, 10.5],
+  [/^traffic_big_truck/i, 8.6],
+  [/^traffic_truck/i, 7.2],
+  [/^traffic_limo/i, 6.8],
+  [/^traffic_pickup/i, 4.9],
+  [/^traffic_(suv|police)/i, 4.6],
+];
+function a8Units(gltf: THREE.Group): (UnitSpec & { name: string; len: number })[] {
+  const root = gltf;
+  root.updateMatrixWorld(true);
+  const specs: (UnitSpec & { name: string; len: number })[] = [];
+  for (const car of findNodes(root, /^traffic_/)) {
+    const cb = new THREE.Box3().setFromObject(car);
+    if (cb.isEmpty()) continue;
+    const axes = findNodes(car, /bone_wheel_axis_/);
+    const f = centroidOf(axes.filter((a) => /axis_F/i.test(a.name)));
+    const b = centroidOf(axes.filter((a) => /axis_B/i.test(a.name)));
+    let front: THREE.Vector3 | null = null;
+    if (f && b) {
+      front = f.sub(b).setY(0);
+      if (front.lengthSq() < 1e-8) front = null; else front.normalize();
+    }
+    // pickup2 has no bone_wheel_axis_* groups (wheels hang off WheelsPairBF
+    // directly), so the axle pair misses — fall back to the light cards:
+    // probe-verified on all eleven bodies that the headlight centroid rides
+    // the FRONT axle side (frac 0.0-0.1 vs rear 0.35-0.5), so head−rear is
+    // the forward axis for axle-less bodies.
+    if (!front) {
+      const hl = centroidOf(findNodes(car, /lights_headlights/i));
+      const rl = centroidOf(findNodes(car, /glows_rear/i));
+      if (hl && rl) {
+        front = hl.sub(rl).setY(0);
+        if (front.lengthSq() < 1e-8) front = null; else front.normalize();
+      }
+    }
+    // Strip the glow-card subtrees (see the header note) and give long bodies
+    // their true length — the 4.4 m car cap made every bus and truck a toy.
+    let len = LEN_TRAFFIC;
+    for (const [re, l] of A8_LEN) if (re.test(car.name)) { len = l; break; }
+    specs.push({
+      nodes: car.children.filter((c) => !/^lights_/i.test(c.name)),
+      front, name: car.name, len,
+    });
+  }
+  return specs;
+}
+
 /** Singles: gallo / porsche / delorean — whole scene, name-driven front. */
 function singleSpec(gltf: THREE.Group, frontRe: RegExp, rearRe: RegExp, lightbarRe?: RegExp): UnitSpec {
   const root = gltf;
@@ -401,12 +465,13 @@ async function loadOne(url: string): Promise<THREE.Group> {
  *  degrades to null (procedural fleets). */
 export async function loadCarBank(): Promise<CarBank | null> {
   try {
-    const [pack, kit, gallo, porsche, delorean] = await Promise.all([
+    const [pack, kit, gallo, porsche, delorean, a8] = await Promise.all([
       loadOne('models/cars/generic-pack.glb'),
       loadOne('models/cars/generic-kit.glb'),
       loadOne('models/cars/gallo-99.glb'),
       loadOne('models/cars/porsche-gt3rs.glb'),
       loadOne('models/cars/delorean-alpha5.glb'),
+      loadOne('models/cars/asphalt8-traffic.glb'),
     ]);
 
     const traffic: CarUnit[] = [];
@@ -424,6 +489,14 @@ export async function loadCarBank(): Promise<CarBank | null> {
         traffic.push(buildUnit(s, LEN_TRAFFIC));
         names.push(s.name);
       }
+    }
+    // Operator 2026-12-14 ("include these"): the Asphalt-8 traffic pack joins
+    // the fleet as its own variants — every `traffic_*` body rides, uncapped
+    // (11 bodies ≈ +40 instanced draws against the 2000 house line; measured
+    // in the round-6 verification).
+    for (const s of a8Units(a8)) {
+      traffic.push(buildUnit(s, s.len));
+      names.push(s.name);
     }
     const rivals: CarUnit[] = [
       buildUnit(singleSpec(porsche, /wheel[_\s]?front/i, /wheel[_\s]?rear/i), LEN_RIVAL),
