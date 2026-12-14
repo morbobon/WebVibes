@@ -12,6 +12,8 @@ import { buildHighlandPropsChunk } from './world/highlandProps';
 import { buildNordicPropsChunk } from './world/nordicProps';
 import { buildDesertPropsChunk } from './world/desertProps';
 import { buildDragPropsChunk, loadStripProps } from './world/stripProps';
+import { buildRoadSignsChunk, loadRoadSigns } from './world/roadSigns';
+import { buildStreetObjectsChunk, loadStreetObjects } from './world/streetObjects';
 import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
 import { updateOcean } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
@@ -69,7 +71,7 @@ async function boot(): Promise<void> {
   // a slow/failed fetch leaves the strip bare (its builder falls back to the
   // empty group), never stalls the title.
   await Promise.race([
-    Promise.all([loadWorldProps(), loadStripProps()]),
+    Promise.all([loadWorldProps(), loadStripProps(), loadRoadSigns(), loadStreetObjects()]),
     new Promise((r) => setTimeout(r, 3500)),
   ]);
   // Phase 22: Poly Haven road scan (operator: "make it realistic" + the
@@ -122,6 +124,13 @@ async function boot(): Promise<void> {
       : buildPropsChunk(def, sp, chunkIndex);
     const group = new THREE.Group();
     group.add(road.group, terrain.group, props.group);
+    // Roadside dressing (operator 2026-12-14): sign posts + gantries on every
+    // circuit, street furniture on the urban tracks. Both ride the boot asset
+    // race and fall back to the bare group when the pack is absent.
+    group.add(buildRoadSignsChunk(def, sp, chunkIndex).group);
+    if (def.id === 'city' || def.id === 'bay') {
+      group.add(buildStreetObjectsChunk(def, sp, chunkIndex).group);
+    }
     // Phase 18 — instanced vegetation (grass/trees/bushes/rocks), zone-banded
     // with a seam-safe crossfade; ≤6 instanced draws/chunk. Wind sway is one
     // shared-uniform float write in updateWind (zero per-frame allocations).

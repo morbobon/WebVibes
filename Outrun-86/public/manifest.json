@@ -143,6 +143,22 @@
       "author": "00amza (https://sketchfab.com/00amza)",
       "url": "https://sketchfab.com/3d-models/construction-site-building-c9de487d9a2c4e70bf7ca6363809abbc",
       "notes": "Shipped at centimetre scale; normalised to an 11 m roadside height."
+    },
+    {
+      "name": "Road Signs Asset Pack | Australian, American (roadside signs)",
+      "license": "unverified (Sketchfab download; glTF extras state SKETCHFAB Standard — licence not re-verified)",
+      "source": "https://sketchfab.com/3d-models/road-signs-asset-pack-australian-american-39f78cfba0e7469c8e4251a0b2c5d583",
+      "author": "JoTrain The Aussie (https://sketchfab.com/JoTrainTheAussie)",
+      "url": "https://sketchfab.com/3d-models/road-signs-asset-pack-australian-american-39f78cfba0e7469c8e4251a0b2c5d583",
+      "notes": "462 nodes deduped to 44 group templates; floating sign faces re-grounded at y=0. Gantry bucket removed (operator defect 2026-12-14): nothing on the road centerline; bare light-pole masts dropped, tall nodes routed to shoulder placement."
+    },
+    {
+      "name": "Street Objects Pack 2 [Revamped] (street furniture)",
+      "license": "CC-BY 4.0 (uploader-declared in glTF extras, Sketchfab) — licence not re-verified",
+      "source": "https://sketchfab.com/3d-models/street-objects-pack-2-revamped-74affd91b7a547b7918f3a0724919eac",
+      "url": "https://sketchfab.com/3d-models/street-objects-pack-2-revamped-74affd91b7a547b7918f3a0724919eac",
+      "author": "Paul Cheeseburger (https://sketchfab.com/PaulCheeseburger)",
+      "notes": "Node names are U+FFFD in the source file; nodes identified by material index. Mats 18–25 (tiny floating debris) dropped."
     }
   ],
   "libraries": [

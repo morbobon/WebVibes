@@ -1,0 +1,25 @@
+{
+  "id": "sketchfab/street-objects-pack",
+  "kind": "models",
+  "name": "Street Objects Pack 2 [Revamped]",
+  "source": "sketchfab",
+  "source_id": "street-objects-pack",
+  "source_url": "https://sketchfab.com/3d-models/street-objects-pack-2-revamped-74affd91b7a547b7918f3a0724919eac",
+  "licence": "unverified",
+  "licence_note": "Sketchfab download (operator-provided 2026-12-14); the glTF extras inside the file state CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/) by Paul Cheeseburger — licence not re-verified on Sketchfab",
+  "author": "Paul Cheeseburger",
+  "retrieved": null,
+  "tags": [
+    "prop",
+    "urban"
+  ],
+  "fetched": [],
+  "files": [
+    {
+      "path": "street_objects_pack_2_revamped.glb",
+      "bytes": 26904160,
+      "sha256": "2bf798b40efa3c1e6154b87262cc299a8cce30cfb63721b7e0f94560bae12e01",
+      "sha256_from": "computed"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "id": "sketchfab/road-signs-pack",
+  "kind": "models",
+  "name": "Road Signs Asset Pack | Australian, American",
+  "source": "sketchfab",
+  "source_id": "road-signs-pack",
+  "source_url": "https://sketchfab.com/3d-models/road-signs-asset-pack-australian-american-39f78cfba0e7469c8e4251a0b2c5d583",
+  "licence": "unverified",
+  "licence_note": "Sketchfab download (operator-provided 2026-12-14); the glTF extras inside the file state SKETCHFAB Standard (https://sketchfab.com/licenses) by JoTrain The Aussie 🇦🇺 — licence not re-verified on Sketchfab",
+  "author": "JoTrain The Aussie 🇦🇺",
+  "retrieved": null,
+  "tags": [
+    "prop",
+    "urban"
+  ],
+  "fetched": [],
+  "files": [
+    {
+      "path": "road_signs_asset_pack__australian_american.glb",
+      "bytes": 6927956,
+      "sha256": "81a0d72b56816d6a5c46b7399d6456c69838b8695df447f74eefb5f6df1eeb89",
+      "sha256_from": "computed"
+    }
+  ]
+}

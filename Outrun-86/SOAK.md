@@ -1417,6 +1417,42 @@ produced a phantom chassis-y 0.08 city trace; fresh loads rest at 0.56-0.75).
    grid, GLB civvies on City Lights at night, gallo strobing an approach
    beside a pack car, open straight vs corner rails).
 
+## Road signs + street objects soak (2026-12-14)
+
+Seven-track soak (mountains, city, bay, highland, nordic, desert, drag) with
+the new roadSigns + streetObjects loaders wired in: **0 console/page errors**,
+all vehicles finite, lab `hold` scenarios completed (1800 steps @ 1/60, 30 s
+sim time). Draw-call audit (single-composer-frame recipe, autoReset=false +
+manual reset): **city 449 / 2,000**, **mountains 611 / 2,000** — both well
+under the house cap. The integration does not break the existing render path.
+
+## Gantry removal — centerline clear (2026-12-14, operator defect: "poles,
+## gantries, masts" on the road centerline)
+
+Operator defect report: tall nodes (light-pole masts, sign gantries) were
+landing on the road centerline. Fix: the gantry bucket is removed entirely —
+`roadSigns.ts` no longer places anything on the centerline. Grounded tall nodes
+are classified by footprint only: bare light-pole masts (`Post|0.6|11.0|0.6`)
+are dropped via `isBarePole(d)`; everything else routes to shoulder placement
+normalized to 2.6 m. `classifyGrounded`/`GANTRY_SPAN_M` replaced by
+`isBarePole`; `SignBanner` reduced to `{ posts }`; `SignTemplate` reduced to
+`{ geo, mat }`. `streetObjects.ts` verified clean — all placements at
+`corridorHalf + 1.0–1.8`, shoulder-only.
+
+Verification:
+
+- `tsc --noEmit` clean (exit 0).
+- `tools/soak-signs-street.mjs` re-run: all 7 tracks passed — `ok: true`,
+  `finite: true`, 0 console/page errors.
+- Draw-call audit: **city 538 / 2,000**, **mountains 589 / 2,000**.
+- Fresh center-of-road captures (`tools/shoot-signs-evidence.mjs`, freeze the
+  render loop via rAF stub, manual chase-cam pose, one `kit.renderAO` +
+  `kit.render` frame): `evidence/signs/cityCenter.jpeg`,
+  `highlandCenter.jpeg` — car on the centerline, road ahead completely clear
+  (no gantry/pole/mast overhead); shoulder shots `cityShoulder.jpeg`,
+  `highlandShoulder.jpeg` confirm shoulder dressing (lamps, trees, guardrails,
+  buildings) still reads.
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)
