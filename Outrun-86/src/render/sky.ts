@@ -62,8 +62,10 @@ export const MOODS: Record<MoodId, Mood> = {
     hemi: { sky: 0x35405e, ground: 0x0b0d12, intensity: 0.45 },
     sun: { color: 0xcfd8ff, intensity: 1.2, elevationDeg: 58, azimuthDeg: 56 },
     haze: { color: 0x1b2542, strength: 0.30 },
-    // Sparse dark cloud shelves underlit by the city glow.
-    clouds: { cover: 0.62, top: 0x2a3348, under: 0x0b0f18, opacity: 0.55 },
+    // Sparse dark cloud shelves underlit by the city glow. Round 5 cover lift:
+    // the planar-projection fBm sits at a similar mean, but the old cylinder
+    // geometry made even 0.62 read as one slab — higher threshold = shelves.
+    clouds: { cover: 0.66, top: 0x2a3348, under: 0x0b0f18, opacity: 0.55 },
     dome: {
       zenith: 0x070b22, horizon: 0x1b2542, ground: 0x05070c,
       auroraColor: 0x2effa2, starAmount: 1.0, auroraAmount: 0.45,
@@ -85,7 +87,8 @@ export const MOODS: Record<MoodId, Mood> = {
     sun: { color: 0xffa263, intensity: 1.7, elevationDeg: 26, azimuthDeg: 205 },
     haze: { color: 0x71404a, strength: 0.45 },
     // Peach-lit tops, rose-shaded undersides — the sunset cloud shelf.
-    clouds: { cover: 0.55, top: 0xf2c8a6, under: 0x6a4048, opacity: 0.8 },
+    // Round 5: higher cover so the shelf breaks into discrete lit puffs.
+    clouds: { cover: 0.64, top: 0xf2c8a6, under: 0x6a4048, opacity: 0.8 },
     addon: {
       elevation: 4, azimuth: 205, turbidity: 6,
       rayleigh: 2.2, mieCoefficient: 0.005, mieDirectionalG: 0.85,
@@ -111,7 +114,7 @@ export const MOODS: Record<MoodId, Mood> = {
     // at 0.95 opacity with cover 0.22 = one solid deck. Now warm-tinted into
     // the dust palette, broken up (higher cover = shelves with sky gaps) and
     // semi-transparent so the dome gradient shows through the gaps.
-    clouds: { cover: 0.38, top: 0xcfc0a4, under: 0x8a7f6a, opacity: 0.62 },
+    clouds: { cover: 0.42, top: 0xcfc0a4, under: 0x8a7f6a, opacity: 0.62 },
     dome: {
       zenith: 0x4a4a52, horizon: 0x8f7f5e, ground: 0x3a332a,
       auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,
@@ -128,7 +131,7 @@ export const MOODS: Record<MoodId, Mood> = {
     hemi: { sky: 0x5a6a92, ground: 0x2a3040, intensity: 0.55 },
     sun: { color: 0x9fb8ff, intensity: 0.9, elevationDeg: 12, azimuthDeg: 300 },
     haze: { color: 0x33305a, strength: 0.42 },
-    clouds: { cover: 0.55, top: 0xe6b4c2, under: 0x40364c, opacity: 0.75 },
+    clouds: { cover: 0.64, top: 0xe6b4c2, under: 0x40364c, opacity: 0.75 },
     dome: {
       zenith: 0x101a3a, horizon: 0x40305e, ground: 0x1a2438,
       auroraColor: 0x59ffc2, starAmount: 0.8, auroraAmount: 0.8,
@@ -145,11 +148,17 @@ export const MOODS: Record<MoodId, Mood> = {
     // variation" — the noon rig at 62° cast pool shadows that the 0.7 hemi +
     // heat haze washed out. Sun down to 47° (longer, directional shadows),
     // hemi 0.7 → 0.6 so the shadow side keeps contrast against lit sand.
-    hemi: { sky: 0xbfd4e6, ground: 0xc9b489, intensity: 0.6 },
-    sun: { color: 0xfff2d0, intensity: 2.8, elevationDeg: 47, azimuthDeg: 140 },
+    // Round 5 ("more dramatic lighting… slight darkening of unlit areas"):
+    // hemi 0.6 → 0.42 drops the ambient floor so unlit sand falls away from
+    // the key, sun 2.8 → 3.1 widens the lit/shadow split. Lit-sand radiance
+    // stays ≈0.75 linear — under the pinned 1.0 bloom threshold.
+    hemi: { sky: 0xbfd4e6, ground: 0xc9b489, intensity: 0.42 },
+    sun: { color: 0xfff2d0, intensity: 3.1, elevationDeg: 47, azimuthDeg: 140 },
     // Heat shimmer: warm sand haze hugging the road.
     haze: { color: 0xd9c9a6, strength: 0.50 },
-    clouds: { cover: 0.48, top: 0xffffff, under: 0xbcc6d4, opacity: 0.85 },
+    // Round 5: cover 0.48 veiled the whole dome in thin alpha (the grey wash
+    // over the blue zenith); 0.62 = discrete puffs, sky shows through.
+    clouds: { cover: 0.62, top: 0xffffff, under: 0xbcc6d4, opacity: 0.78 },
     dome: {
       zenith: 0x1e5fa8, horizon: 0xd9c9a6, ground: 0xc9b489,
       auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,
@@ -338,17 +347,25 @@ function sunDir(elevationDeg: number, azimuthDeg: number, out: THREE.Vector3): T
   return out.setFromSphericalCoords(1, phi, theta);
 }
 
-// ── Operator 2026-12-14 ("clouds") ───────────────────────────────────────────
-// A drifting fbm cloud band on an inward-facing cylinder above the horizon.
-// The noise is sampled on a CIRCLE in uv.x so the ring seam stays invisible,
-// and the slow drift rotates the sample point (periodic) instead of sliding
-// it (which would tear at x=0). Transparent + depthWrite false: the band
-// sorts into the transparent queue after every opaque, behind near FX.
+// ── Operator 2026-12-14 round 5 ("your attempt at clouds? not working —
+// simpler approach like perlin clouds") ───────────────────────────────────────
+// Round 1-4 sampled noise on a CIRCLE of radius 1.7 around an 880 m cylinder:
+// the circumference is ~10 noise units, so the whole 360° sky got ~10 giant
+// blobs, and the vertical fade squeezed them into one blurry slab (operator
+// crop: "what is this?!"). Round 5 drops the cylinder for a camera-centred
+// sky shell with a planar-projected 4-octave value-noise fBm (Perlin-style):
+//   • dir.xz / dir.y projects onto a virtual cloud deck — real perspective
+//     convergence toward the horizon, cloud shapes read from any angle;
+//   • +0.12 in the denominator caps the stretch so the horizon never smears;
+//   • elevation fades hide the horizon streak AND the zenith convergence;
+//   • no uv seam at all (sampled on the direction sphere), one draw, one
+//     uTime uniform per frame (zero-alloc house rule).
 const CLOUD_VERT = /* glsl */ `
-varying vec2 vUv;
+varying vec3 vDir;
 void main() {
-  vUv = uv;
+  vec4 worldPos = modelMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vDir = normalize(worldPos.xyz - cameraPosition);
 }`;
 const CLOUD_FRAG = /* glsl */ `
 uniform float uTime;
@@ -356,7 +373,7 @@ uniform float uCover;
 uniform float uOpacity;
 uniform vec3 uTop;
 uniform vec3 uUnder;
-varying vec2 vUv;
+varying vec3 vDir;
 float chash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float cnoise(vec2 p) {
   vec2 i = floor(p); vec2 f = fract(p);
@@ -365,17 +382,29 @@ float cnoise(vec2 p) {
   float c = chash(i + vec2(0.0, 1.0)); float d = chash(i + vec2(1.0, 1.0));
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
+float cfbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.55;
+  for (int k = 0; k < 4; k++) {
+    v += a * cnoise(p);
+    p = p * 2.13 + vec2(17.3, 9.1);
+    a *= 0.5;
+  }
+  return v;
+}
 void main() {
-  float th = vUv.x * 6.2831853;
-  vec2 circ = vec2(cos(th), sin(th)) * 1.7;
-  vec2 uv = circ + vec2(uTime * 0.010, uTime * 0.004);
-  float n = cnoise(uv) * 0.55 + cnoise(uv * 2.3 + 7.1) * 0.30
-          + cnoise(uv * 5.1 + 13.7) * 0.15;
-  float alpha = smoothstep(uCover, uCover + 0.22, n);
-  // Band edges fade so the cylinder caps never read as hard rings.
-  alpha *= smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
+  vec3 dir = normalize(vDir);
+  // Planar projection onto the cloud deck; the drift slides the sample point
+  // (seam-free — there is no uv wrap to tear).
+  vec2 uv = dir.xz / (max(dir.y, 0.0) + 0.12) * 0.85;
+  uv += uTime * vec2(0.0075, 0.0030);
+  float n = cfbm(uv);
+  float alpha = smoothstep(uCover, uCover + 0.26, n);
+  alpha *= smoothstep(0.02, 0.14, dir.y);          // horizon: no smear band
+  alpha *= 1.0 - smoothstep(0.60, 0.90, dir.y);    // zenith: no convergence blob
   alpha *= uOpacity;
-  vec3 col = mix(uUnder, uTop, smoothstep(0.15, 0.85, vUv.y + n * 0.2));
+  if (alpha < 0.004) discard;
+  vec3 col = mix(uUnder, uTop, smoothstep(0.15, 0.75, n));
   gl_FragColor = vec4(col, alpha);
 }`;
 
@@ -398,6 +427,7 @@ export class SkyRig {
   private mood: Mood = MOODS.night;
   private elapsed = 0;
   private readonly cloudMat: THREE.ShaderMaterial;
+  private readonly clouds: THREE.Mesh;
 
   constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
     this.scene = scene;
@@ -441,8 +471,11 @@ export class SkyRig {
     this.addon.frustumCulled = false;
     scene.add(this.dome, this.addon);
 
-    // Cloud band: radius inside the ridge ring (1100) and the far plane,
-    // seated above the horizon so the ridge silhouette keeps its own edge.
+    // Round 5 cloud shell: a full sky sphere (the old horizon cylinder is what
+    // smeared the noise into one slab). Radius inside the ridge ring (1100) and
+    // the far plane; camera-centred each frame so the planar projection in
+    // CLOUD_FRAG keeps a stable origin. renderOrder -1: after both skies (-2),
+    // before the near FX queue.
     this.cloudMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
@@ -457,12 +490,12 @@ export class SkyRig {
       depthWrite: false,
       side: THREE.BackSide,
     });
-    const clouds = new THREE.Mesh(
-      new THREE.CylinderGeometry(880, 880, 240, 96, 1, true), this.cloudMat,
+    this.clouds = new THREE.Mesh(
+      new THREE.SphereGeometry(1000, 32, 16), this.cloudMat,
     );
-    clouds.position.y = 110;
-    clouds.frustumCulled = false;
-    scene.add(clouds);
+    this.clouds.renderOrder = -1;
+    this.clouds.frustumCulled = false;
+    scene.add(this.clouds);
 
     this.pmrem = new THREE.PMREMGenerator(renderer);
   }
@@ -550,6 +583,7 @@ export class SkyRig {
     this.cloudMat.uniforms.uTime.value = this.elapsed; // cloud drift
     this.dome.position.copy(cameraPos);
     this.addon.position.copy(cameraPos);
+    this.clouds.position.copy(cameraPos); // round 5: shell origin follows the cam
     sunDir(this.mood.sun.elevationDeg, this.mood.sun.azimuthDeg, this.tmpDir);
     this.sunWorld.copy(this.tmpDir); // phase 21: flare anchor (see field doc)
     this.sun.position.copy(carPos).addScaledVector(this.tmpDir, 200);
