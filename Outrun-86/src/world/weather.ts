@@ -30,9 +30,13 @@ const RAIN_COUNT = 1500;
 const SPLASH_COUNT = 160;
 const SNOW_COUNT = 1200;
 
-/** Global wind drift (m/s) applied to rain streaks (baked into the shader). */
-const WIND_X = 2.4;
-const WIND_Z = 1.2;
+// Global wind drift (m/s) applied to rain streaks (baked into the shader).
+// Operator 2026-12-14 ("fix the vertical rain", round 2): the old 2.4/1.2
+// gust tilted parked rain ~7° off vertical — against a pale sky it read as
+// hanging vertical dashes. A stronger gust keeps every streak visibly
+// slanted even at standstill (~16° against the 18-25 m/s fall).
+const WIND_X = 5.5;
+const WIND_Z = 2.8;
 /** Base snow wind (m/s) + the car-relative coupling: flakes are light, so
  *  they ride the relative wind at 0.75× the car's velocity — at speed the
  *  snowstream visibly whips past (operator: weather "changes with speed"). */
@@ -88,6 +92,15 @@ void main() {
   vec2 dir = mv.xy * mv1.z - mv1.xy * mv.z;
   float dl = length(dir);
   dir = dl > 0.0001 ? dir / dl : vec2(0.0, -1.0);
+  // Operator 2026-12-14 ("fix the vertical rain", round 2): the exact screen
+  // projection is STILL vertical in the sky ahead — there the fall (~21 m/s)
+  // and the radial approach of drops past the chase camera cancel into a
+  // steep screen angle exactly where the eye reads the sky, so speed-rain
+  // hung as vertical dashes (operator crop). Blend the physical dir toward
+  // a fixed arcade slant as speed rises: streaks tilt with the drive like
+  // classic outrain, and the 20% physical residue keeps per-drop variation.
+  vec2 slant = normalize(vec2(-0.5, -1.0));
+  dir = normalize(mix(dir, slant, smoothstep(3.0, 22.0, uSpeed) * 0.8));
   float stretch = 1.0 + uSpeed * 0.05;
   mv.xy += dir * (position.y * aLen * stretch) + vec2(-dir.y, dir.x) * (position.x * 0.05);
   // Operator 2026-12-14 ("weird rain"): the 0.35 tip floor + no near-field

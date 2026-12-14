@@ -389,3 +389,26 @@ the memory was correct, and the regression was found and fixed
   is exactly the desync look. 60 FPS re-measure stays hardware-dependent
   while VRAM is pressured (BACKLOG #5); traffic/rival code paths untouched.
 
+### Vertical-rain fix — wind slant + speed-blended arcade streaks (operator
+### 2026-12-14: "fix the vertical rain") — landed
+
+- **Root cause:** the screen-space streak projection landed earlier (9ecda84)
+  is correct math, but in the sky-ahead region it physically yields
+  near-vertical streaks at speed: the ~21 m/s fall and the radial approach of
+  drops past the chase camera cancel into a steep screen angle exactly where
+  the eye reads the sky. And the old 2.4/1.2 m/s gust tilted parked rain only
+  ~7° off vertical — against the pale night sky it read as hanging vertical
+  dashes (operator crop).
+- **Fix (weather.ts, shader-only, no new draws/allocations):** base wind
+  bumped to 5.5/2.8 m/s so the parked slant is ~16° against the 18–25 m/s
+  fall; RAIN_VERT now blends the projected screen dir toward a fixed arcade
+  slant normalize(vec2(-0.5, -1.0)) with smoothstep(3, 22, uSpeed) * 0.8 —
+  streaks tilt with the drive like classic outrain rain, the 20% physical
+  residue keeps per-drop variation.
+- **Verification:** tsc strict clean; freeze captures evidence/vrain/
+  (untracked, vrain convention): rest-newwind (parked slant), sim20 / sim50
+  (streaks under uVel/uSpeed override at 20/50 m/s — deterministic
+  streak-math check; the live tab's countdown gate kept the car parked, so
+  speed-state was captured by uniform override). Two-track soak (city with
+  rain live at rainLevel 0.47 + highland) 0 page / 0 console errors.
+
