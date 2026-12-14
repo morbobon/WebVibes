@@ -461,6 +461,43 @@ async function loadOne(url: string): Promise<THREE.Group> {
   return gltf.scene;
 }
 
+/** Load-time livery mute. Operator crop 2026-12-14 (nordic twilight): "the
+ *  yellow car stands out as too bright and saturated" — the bank's painted
+ *  liveries (taxi yellow et al.) ship at full artist saturation in the
+ *  albedo MAPS, and the GLB traffic path has no per-instance tint (the
+ *  procedural fleet caps CIV_COLORS near-white; the GLB path had no
+ *  equivalent), so a neon livery pops out of the muted fleet under low-light
+ *  moods. One pass per body map: saturated pixels mix halfway toward their
+ *  luminance grey and value-cap at 0.65; near-grey/white/dark pixels (sat <
+ *  0.35) are untouched, so white and dark liveries keep their look. */
+function muteLivery(m: THREE.MeshStandardMaterial): void {
+  const map = m.map;
+  const img = map?.image as (CanvasImageSource & { width: number; height: number }) | undefined;
+  if (!map || !img || !img.width || !img.height) return;
+  const cv = document.createElement('canvas');
+  cv.width = img.width; cv.height = img.height;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  ctx.drawImage(img, 0, 0);
+  const d = ctx.getImageData(0, 0, cv.width, cv.height);
+  const p = d.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const r = p[i] / 255, g = p[i + 1] / 255, b = p[i + 2] / 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mx <= 0.001 || (mx - mn) / mx < 0.35) continue;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let nr = lum + (r - lum) * 0.5;
+    let ng = lum + (g - lum) * 0.5;
+    let nb = lum + (b - lum) * 0.5;
+    const nl = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+    if (nl > 0.65) { const s = 0.65 / nl; nr *= s; ng *= s; nb *= s; }
+    p[i] = nr * 255; p[i + 1] = ng * 255; p[i + 2] = nb * 255;
+  }
+  ctx.putImageData(d, 0, 0);
+  map.image = cv;
+  map.needsUpdate = true;
+}
+
 /** Boot pass. Never throws: a dead model degrades to "absent", a dead pass
  *  degrades to null (procedural fleets). */
 export async function loadCarBank(): Promise<CarBank | null> {
@@ -497,6 +534,13 @@ export async function loadCarBank(): Promise<CarBank | null> {
     for (const s of a8Units(a8)) {
       traffic.push(buildUnit(s, s.len));
       names.push(s.name);
+    }
+    for (const u of traffic) {
+      for (const e of u.meshes) {
+        const m = e.mat as THREE.MeshStandardMaterial;
+        if (!m.map || /glass|optics|wheel/i.test(m.name)) continue;
+        muteLivery(m);
+      }
     }
     const rivals: CarUnit[] = [
       buildUnit(singleSpec(porsche, /wheel[_\s]?front/i, /wheel[_\s]?rear/i), LEN_RIVAL),

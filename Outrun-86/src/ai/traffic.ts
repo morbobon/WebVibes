@@ -382,7 +382,14 @@ const civGlassMat = new THREE.MeshPhysicalMaterial({
 // head tint 0xcfe6ff is a cool BLUE, i.e. coloured under the rule, so round 5
 // ("a bit of bloom to ALL cars lights") lifts it past the threshold without
 // touching a pure-white emissive anywhere.
-const civHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xcfe6ff, emissiveIntensity: 1.05 });
+// Operator crop 2026-12-14 (nordic twilight, close pack sedan): "way too
+// bright — the yellow car I mean — the boxes for lights are back..?" The
+// pack's optics meshes are PROTRUDING lens volumes; at round-5 bloom strength
+// (1.05) the whole volume saturated to a plain white box at close range (the
+// red tails stay coloured at 1.02, which is why they still read as lamps).
+// Heads drop below the white-solid look — bright cool-blue lens, no halo —
+// while the coloured tail/brake bloom from round 5 stays untouched.
+const civHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xcfe6ff, emissiveIntensity: 0.7 });
 // Contact shadow under every civvy: the sun shadow-map dies at dusk/night and
 // ungrounded cars read as floating (operator 2026-12-14 round 3) — car-kit
 // ground shadow, one opacity for the whole fleet.
@@ -540,29 +547,41 @@ export class TrafficFleet {
         if (tailGeo) this.lampGeos.push(tailGeo);
         // Units without their own optics geometry (the a8 pack's glow cards
         // are stripped at load — opaque white quads, see glbCars.ts) fall
-        // back to the shared procedural bars, which are shaped for the 4.4 m
-        // car footprint (bars at z ±2.2, y 0.62). On the a8 bus/truck/limo
-        // bodies the bars would hang mid-body, so clone + scale them to the
-        // unit's own footprint. Load-time only, clones ride lampGeos.
-        let kz = 1, ky = 1;
+        // back to the shared procedural bars. Operator crop 2026-12-14: the
+        // bars at the bbox tip z ±2.2 FLOAT detached from the body — the tip
+        // is the extreme point, but at the bar's ±0.48 x the bumper curves
+        // back, so the bars hung in open air ("the boxes for lights are
+        // back"). Load-time fix: measure the local bumper surface inside the
+        // bar x-band (0.2 < |x| < 0.8) and sink each bar 0.02 into it; y
+        // still scales for the tall bodies. Clones ride lampGeos.
+        let ky = 1, zFront = 0, zRear = 0, barFit = false;
         if (!headGeo || !tailGeo) {
-          let zMax = 0, yMax = 0;
+          let yMax = 0;
+          zFront = Infinity; zRear = -Infinity;
           for (const e of unit.meshes) {
             const p = e.geo.attributes.position;
             for (let v = 0; v < p.count; v++) {
-              const az = Math.abs(p.getZ(v));
-              if (az > zMax) zMax = az;
+              const ax = Math.abs(p.getX(v));
               const y = p.getY(v);
               if (y > yMax) yMax = y;
+              if (ax > 0.2 && ax < 0.8) {
+                const z = p.getZ(v);
+                if (z < zFront) zFront = z;
+                if (z > zRear) zRear = z;
+              }
             }
           }
-          kz = THREE.MathUtils.clamp((zMax * 2) / 4.4, 1, 3);
+          if (!Number.isFinite(zFront) || !Number.isFinite(zRear)) { zFront = 0; zRear = 0; }
           ky = THREE.MathUtils.clamp(yMax / 1.35, 1, 1.6);
+          barFit = true;
         }
-        const bar = (base: THREE.BufferGeometry): THREE.BufferGeometry => {
-          if (kz === 1 && ky === 1) return base;
+        const bar = (base: THREE.BufferGeometry, head: boolean): THREE.BufferGeometry => {
           const g = base.clone();
-          g.scale(1, ky, kz);
+          if (ky !== 1) g.scale(1, ky, 1);
+          // base bars ride z ±2.2; sink them 0.02 past the measured local
+          // bumper surface (0.03 embed + 0.02 proud of the tip).
+          const dz = head ? zFront + 2.23 : zRear - 2.23;
+          if (barFit) g.translate(0, 0, dz);
           this.lampGeos.push(g);
           return g;
         };
@@ -573,8 +592,9 @@ export class TrafficFleet {
           scene.add(inst);
           return inst;
         };
-        const tailBar = bar(civTailGeo); // one clone shared by both tail insts
-        this.headInsts.push(mk(headGeo ?? bar(civHeadGeo), civHeadMat));
+        let tailBar: THREE.BufferGeometry = civTailGeo;
+        if (!tailGeo) tailBar = bar(civTailGeo, false);
+        this.headInsts.push(mk(headGeo ?? bar(civHeadGeo, true), civHeadMat));
         this.tailDimInsts.push(mk(tailGeo ?? tailBar, civTailMatDim));
         this.tailBrightInsts.push(mk(tailGeo ?? tailBar, civTailMatBright));
       });
