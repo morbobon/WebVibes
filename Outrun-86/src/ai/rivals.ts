@@ -437,14 +437,16 @@ export class RivalFleet {
    *  civvy flow. The old full-width stagger ([0.43, −0.43, 0.8, −0.8, 1.0]·half)
    *  parked two of three rivals IN the oncoming lanes — they welded to the
    *  opposing queue at the line and jammed the start (operator probe). Slots
-   *  spread evenly from one shell-width off the centre line out to 0.9 m
-   *  inside the road edge; the step shrinks when the field outgrows the band
-   *  (shells then brush at launch — the solver sorts it out in the first
-   *  seconds, as it always did). */
+   *  spread evenly from three metres off the centre line out to 0.9 m
+   *  inside the road edge; the step shrinks when the field outgrows the band.
+   *  The inner edge moved −1.4 → −3.0 after the GO crop of 2026-12-14: the
+   *  player stages on the CENTRE line (reset() lateral 0), so a −1.4 slot
+   *  parked the inner rival 1.4 m from a 1.9 m-wide shell — the grid welded
+   *  side-on at launch instead of running. */
   reset(startArc: number): void {
     const half = this.spine.def.roadWidth / 2;
     const n = this.rivals.length;
-    const inner = -1.4;
+    const inner = -3.0;
     const edge = -half + 0.9;
     const step = n > 1 ? Math.min(2.3, (inner - edge) / (n - 1)) : 0;
     this.started = false;
@@ -557,11 +559,12 @@ export class RivalFleet {
     // oncoming civvy flow (lanes at ±W/8, ±3W/8) — a rival wandering across
     // the centre line wedges into oncoming traffic and jams both streams
     // (probe: two of three rivals started on positive stagger slots and
-    // welded to the oncoming queue at the line). Band: one shell-width off
-    // the centre line out to 0.9 m inside the road edge.
+    // welded to the oncoming queue at the line). Band: 3 m off the centre
+    // line (the player stages ON it — see reset()) out to 0.9 m inside the
+    // road edge; at −1.4 the inner rival brushed the player's shell at GO.
     const half = this.spine.def.roadWidth / 2;
     const latLo = -half + 0.9;
-    const latHi = -1.4;
+    const latHi = -3.0;
 
     // ── 2. think: the pace model is unchanged (curvature target, one-sided
     // band, skill, seeded mistakes, wander + stacking avoidance) — it now

@@ -335,9 +335,12 @@ export class PoliceDirector {
     }
 
     // ── shared strobe phase (§5.2: emissive flip on one phase) ─────────
+    // House bloom rule (threshold pinned 1.0): coloured ≤ 1.1 — the old
+    // 1.2 + 5.5·sin peak (~6.7) wrapped every cruiser in a solid glow blob
+    // ("the blinking lights look strange"), not a flash.
     this.strobePhase += dt * 6.5;
-    this.mats.red.emissiveIntensity = 1.2 + 5.5 * Math.max(0, Math.sin(this.strobePhase));
-    this.mats.blue.emissiveIntensity = 1.2 + 5.5 * Math.max(0, Math.sin(this.strobePhase + Math.PI));
+    this.mats.red.emissiveIntensity = 0.45 + 0.65 * Math.max(0, Math.sin(this.strobePhase));
+    this.mats.blue.emissiveIntensity = 0.45 + 0.65 * Math.max(0, Math.sin(this.strobePhase + Math.PI));
   }
 
   private raiseHeat(): void {
@@ -358,6 +361,18 @@ export class PoliceDirector {
     project(this.spine, t.x, t.z, Math.round(u.idx), _proj);
     u.idx = _proj.arc / spacing;
     u.lateral = _proj.lateral;
+    // Off-ribbon net: a stale projection hint can send pure pursuit off the
+    // shoulder (operator crop: cruiser parked in the tree line). Restage
+    // behind the player on the unit's slot — same teleport idiom as the
+    // wall re-stage — instead of letting the unit wander the terrain.
+    if (Math.abs(u.lateral) > this.spine.def.roadWidth / 2 + 5) {
+      const restage = this.wrapIdx(p.idx - 8);
+      veh.placeAt(restage * spacing, u.slot * 2.3);
+      const tc = veh.chassis.translation();
+      project(this.spine, tc.x, tc.z, Math.round(restage), _proj);
+      u.idx = _proj.arc / spacing;
+      u.lateral = _proj.lateral;
+    }
     const gap = this.idxGap(u.idx, p.idx); // + = player ahead (wrapped on loops)
     const half = this.spine.def.roadWidth / 2 - 1;
     const sLat = this.signedLateral(p); // surfaceAt is |·|; pit needs the sign
@@ -523,10 +538,23 @@ export class PoliceDirector {
     const group = new THREE.Group();
     for (const e of unit.meshes) group.add(new THREE.Mesh(e.geo, e.mat));
     const lb = unit.lightbar ?? new THREE.Vector3(0, 1.4, 0);
+    // Operator 2026-12-14 ("the blinking lights ... not in the right
+    // position"): the rig used to ride the model's lightbar anchor lifted
+    // +0.12 — on bodies whose anchor sits low or behind the greenhouse the
+    // boxes hung off the trunk like luggage. Seat them on the ROOFLINE
+    // instead: the unit's own body bbox top, bar base sunk 6 cm into it,
+    // and the anchor's z kept only while it reads as roof-front.
+    let roofY = 0;
+    for (const e of unit.meshes) {
+      if (!e.geo.boundingBox) e.geo.computeBoundingBox();
+      const bb = e.geo.boundingBox!;
+      if (bb.max.y > roofY) roofY = bb.max.y;
+    }
+    const barZ = lb.z > -0.75 && lb.z < 0.45 ? lb.z : -0.15;
     const red = new THREE.Mesh(strobeGeo, this.mats.red);
-    red.position.set(lb.x - 0.3, lb.y + 0.12, lb.z);
+    red.position.set(-0.3, roofY + 0.02, barZ);
     const blue = new THREE.Mesh(strobeGeo, this.mats.blue);
-    blue.position.set(lb.x + 0.3, lb.y + 0.12, lb.z);
+    blue.position.set(0.3, roofY + 0.02, barZ);
     group.add(red, blue);
     return group;
   }

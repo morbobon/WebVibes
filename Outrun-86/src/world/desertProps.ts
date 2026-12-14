@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackDef } from './trackDef';
 import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
@@ -12,25 +11,10 @@ import { getProp } from './propAssets';
 // userData.shared so chunk teardown never disposes them. Nothing is emissive
 // (all ≤ 1, TDD §3.1) — the sun does the work.
 
-// ── shared saguaro (trunk + two arms, merged) ───────────────────────────────
-let cactusGeo: THREE.BufferGeometry | null = null;
-function getCactusGeometry(): THREE.BufferGeometry {
-  if (cactusGeo) return cactusGeo;
-  const trunk = new THREE.CylinderGeometry(0.34, 0.42, 4.4, 7);
-  trunk.translate(0, 2.2, 0);
-  const parts: THREE.BufferGeometry[] = [trunk];
-  for (const side of [-1, 1]) {
-    const horiz = new THREE.CylinderGeometry(0.18, 0.18, 0.8, 6);
-    horiz.rotateZ(Math.PI / 2);
-    horiz.translate(side * 0.55, 1.9, 0);
-    const vert = new THREE.CylinderGeometry(0.18, 0.2, 1.5, 6);
-    vert.translate(side * 0.95, 2.6, 0);
-    parts.push(horiz, vert);
-  }
-  cactusGeo = mergeGeometries(parts)!;
-  cactusGeo.userData.shared = true; // module-level: chunk teardown must not dispose
-  return cactusGeo;
-}
+// Operator 2026-12-14 ("remove cartoon cactus'"): the saguaro stands are
+// gone — the bank cactus GLB reads as a glowing cartoon prop under the
+// desert sun and the procedural fallback no better. Rocks + dry brush
+// carry the dressing alone.
 
 let rockGeo: THREE.BufferGeometry | null = null;
 function getRockGeometry(): THREE.BufferGeometry {
@@ -50,10 +34,9 @@ function getShrubGeometry(): THREE.BufferGeometry {
   return shrubGeo;
 }
 
-const cactusMat = new THREE.MeshStandardMaterial({ color: 0x3f7d4e, roughness: 0.9 });
 const rockMat = new THREE.MeshStandardMaterial({ color: 0x9a5f43, roughness: 1 });
 const shrubMat = new THREE.MeshStandardMaterial({ color: 0xb9a06a, roughness: 1 });
-for (const m of [cactusMat, rockMat, shrubMat]) m.userData.shared = true;
+for (const m of [rockMat, shrubMat]) m.userData.shared = true;
 
 /**
  * One 256 m chunk of Desert Highway dressing in (along, lateral) spline space:
@@ -108,11 +91,9 @@ export function buildDesertPropsChunk(
   };
 
   // GREEN & GROUND: counts raised ×3–4 toward the ×100 vegetation goal (draw
-  // budget unchanged — three instanced meshes + the vegetation.ts drywash
+  // budget unchanged — two instanced meshes + the vegetation.ts drywash
   // layer: dry brush + straw grass + wash pebbles per the desert zone table).
-  const cactus = getProp('cactus');
-  instanced(cactus?.geo ?? getCactusGeometry(), cactus?.mat ?? cactusMat,
-    scatter(22 + Math.floor(rnd() * 11), def.corridorHalf + 6, [0.8, 1.4], 1));
+  // (Cactus stands removed per operator 2026-12-14.)
   const rock = getProp('rock');
   instanced(rock?.geo ?? getRockGeometry(), rock?.mat ?? rockMat,
     scatter(36 + Math.floor(rnd() * 17), def.corridorHalf + 2, [0.6, 2.2], 1));

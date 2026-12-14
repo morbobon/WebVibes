@@ -326,6 +326,11 @@ for (const m of [redMat, yellowMat, greenMat]) m.userData.shared = true;
 
 // Per-frame scratch (house rule: no allocation in the render path).
 const _m = new THREE.Matrix4();
+// Lamp-bar offset scratches (operator 2026-12-14: bars must ride each
+// variant's MEASURED bumper face, not a flat 2.2 m assumption — per-variant
+// translations baked once, multiplied in per frame, zero alloc).
+const _mLampH = new THREE.Matrix4();
+const _mLampT = new THREE.Matrix4();
 const _qSpin = new THREE.Quaternion();
 const _p = new THREE.Vector3();
 const _off = new THREE.Vector3();
@@ -361,6 +366,10 @@ export class TrafficFleet {
   private readonly glb: CarUnit[] | null;
   /** One InstancedMesh per material bucket per GLB variant. */
   private readonly glbInsts: THREE.InstancedMesh[][] = [];
+  /** Per-variant lamp-bar z offsets (measured bumper faces; empty =
+   *  procedural path, bars ride the shared geo as-is). */
+  private readonly lampOffHead: THREE.Matrix4[] = [];
+  private readonly lampOffTail: THREE.Matrix4[] = [];
   private paintMat: THREE.MeshPhysicalMaterial | null = null;
   /** One body + glass InstancedMesh per body variant (slot i → i % 3). */
   private readonly bodyInsts: THREE.InstancedMesh[] = [];
@@ -427,6 +436,27 @@ export class TrafficFleet {
         inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         inst.frustumCulled = false; // instances move every frame
         scene.add(inst);
+      }
+      // Operator 2026-12-14 ("lights are still hanging outslide"): the shared
+      // bar geos sit at z ∓2.16/2.20 assuming a FLAT bumper face at the 2.2 m
+      // extent — every rear end curves in at the bar's outer edge (±0.65), so
+      // the corners hung in open air. Measure each variant's ACTUAL face at
+      // |x| ≤ 0.75 at build time and ride the bar 1 cm proud of IT.
+      for (const unit of this.glb) {
+        let front = Infinity, rear = -Infinity;
+        for (const e of unit.meshes) {
+          const pos = e.geo.attributes.position;
+          for (let v = 0; v < pos.count; v++) {
+            const x = pos.getX(v), z = pos.getZ(v);
+            if (Math.abs(x) > 0.75) continue;
+            if (z > rear) rear = z;
+            if (z < front) front = z;
+          }
+        }
+        const hz = Number.isFinite(front) ? front + 0.01 : -2.16;
+        const tz = Number.isFinite(rear) ? rear - 0.01 : 2.20;
+        this.lampOffHead.push(new THREE.Matrix4().makeTranslation(0, 0, hz + 2.16));
+        this.lampOffTail.push(new THREE.Matrix4().makeTranslation(0, 0, tz - 2.20));
       }
     } else {
       // White base + per-instance colour: one paint material per fleet. Tints
@@ -804,10 +834,16 @@ export class TrafficFleet {
     }
     // Lamp bars (both paths): heads stay lit; the tail pair swaps — the
     // inactive bar gets a degenerate zero-scale matrix (no per-frame alloc).
-    this.headInst!.setMatrixAt(i, _m);
+    // GLB path: bars ride the per-variant measured bumper face (pre-baked
+    // translations — one multiply each, zero alloc).
+    const headM = this.lampOffHead.length
+      ? _mLampH.multiplyMatrices(_m, this.lampOffHead[v]) : _m;
+    const tailM = this.lampOffTail.length
+      ? _mLampT.multiplyMatrices(_m, this.lampOffTail[v]) : _m;
+    this.headInst!.setMatrixAt(i, headM);
     const tailOn = c.brake ? this.tailBrightInst! : this.tailDimInst!;
     const tailOff = c.brake ? this.tailDimInst! : this.tailBrightInst!;
-    tailOn.setMatrixAt(i, _m);
+    tailOn.setMatrixAt(i, tailM);
     _m.compose(_p, _qBase, _zero);
     tailOff.setMatrixAt(i, _m);
   }

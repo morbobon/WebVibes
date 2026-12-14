@@ -63,12 +63,14 @@ const LEN_POLICE = 4.7;
 // Traffic variant picks from the pack bodies (name-filtered, deterministic);
 // kit cars fill in when the pack yields fewer than four.
 const TRAFFIC_PICK = /sedan|wagon|pickup|minivan|suv|coupe|hatch/i;
-// Probe-verified exception table (operator report 2026-12-14: "some traffic
-// drives backwards"): the unsuffixed wheel name — the pack's only front
-// hint — sits on the REAR axle for these two bodies, on the front for all
-// eight others (side-view probe render of all ten). The pack is a committed
-// repo asset; if it is ever swapped, re-run the probe before trusting this.
-const UNS_WHEEL_ON_REAR = new Set(['SUV Body', 'Wagon Body']);
+// Orientation history: the unsuffixed wheel name — the pack's only front
+// hint — put the digit-less wheel on the front axle for ALL TEN bodies
+// (phase-23 side-view probe). A flip table ('SUV Body'/'Wagon Body') was
+// added as a band-aid during the side-split bug and RETIRED after the
+// operator crop of 2026-12-14 ("suv is backwards"): with the table applied
+// the SUV's head bars rode its rear end — the table was inverting bodies
+// the base heuristic already had right. Do not re-add name exceptions
+// without a fresh live crop per body.
 
 let bank: CarBank | null = null;
 
@@ -276,7 +278,6 @@ function packUnits(gltf: THREE.Group): (UnitSpec & { name: string })[] {
         const frontA = wheels[p1[0]].uns || wheels[p1[1]].uns;
         const f = (frontA ? midA.clone().sub(midB) : midB.clone().sub(midA)).setY(0);
         if (f.lengthSq() >= 1e-8) front = f.normalize();
-        if (front && UNS_WHEEL_ON_REAR.has(b.name)) front.negate();
       }
     }
     const nodes: THREE.Object3D[] = [b];
