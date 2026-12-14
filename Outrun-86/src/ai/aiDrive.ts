@@ -32,7 +32,7 @@ export interface AiScratch {
 
 export function newAiScratch(): AiScratch {
   return {
-    frame: { x: 0, z: 0, tx: 0, tz: 0, sx: 0, sz: 0, bank: 0 },
+    frame: { x: 0, z: 0, tx: 0, tz: 0, sx: 0, sz: 0, bank: 0, elev: 0 },
     ctl: { throttle: 0, brake: 0, steer: 0, handbrake: false },
     quat: new THREE.Quaternion(),
     fwd: new THREE.Vector3(),

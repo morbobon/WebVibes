@@ -7,7 +7,7 @@ import { getContactGeometry } from './lightPool';
 import { getVegContactMaterial } from './vegetation'; // soft-contact kit (task 4); no import cycle — vegetation never imports highlandProps
 
 // Highland Rally roadside dressing for the "Highland Rally" track (TDD §4.2):
-// hay bales, hedgerow cards, wooden fences, barn-ish farm props and crates —
+// hay bales, wooden fence barrier, barn-ish farm props and crates —
 // overcast-gold farmland scatter. Parallels cityProps.ts/props.ts: seeded
 // mulberry32 per chunk, scatter in (along, lateral) spline space, rejection
 // sampling outside the road corridor, module-level shared geometries/materials
@@ -22,8 +22,8 @@ import { getVegContactMaterial } from './vegetation'; // soft-contact kit (task 
 // up to 8 individual meshes into ONE instanced draw (fewer draws, same
 // geometry); and every roadside prop gains a grounding pool from the soft-
 // contact kit vegetation exports (task 4) — ONE extra instanced draw per
-// chunk. baleMat/hedgeMat also gain the userData.shared flag they were
-// missing (chunk eviction disposed + re-uploaded them every cycle).
+// chunk. baleMat also gains the userData.shared flag it was missing
+// (chunk eviction disposed + re-uploaded it every cycle).
 
 // ── shared hay-bale asset (cylinder lying on its side) ──────────────────────
 let baleGeo: THREE.BufferGeometry | null = null;
@@ -40,22 +40,9 @@ const baleMat = new THREE.MeshStandardMaterial({ color: 0xc9a24a, roughness: 1 }
 baleMat.userData.shared = true; // phase 21: was missing — chunk eviction disposed +
                                 // re-uploaded the shared material every cycle.
 
-// ── shared hedgerow asset (long thin card, base at y = 0) ───────────────────
-let hedgeGeo: THREE.BufferGeometry | null = null;
-function getHedgeGeometry(): THREE.BufferGeometry {
-  if (hedgeGeo) return hedgeGeo;
-  hedgeGeo = new THREE.BoxGeometry(1, 1, 1);
-  hedgeGeo.translate(0, 0.5, 0); // scale = (thickness, height, length)
-  hedgeGeo.userData.shared = true;
-  return hedgeGeo;
-}
-
-// PHASE 21 task 5: base lifted 0x24401f → 0x2f5228 — the old dark slab read
-// near-black against the day moods (the brief: "nothing pure black"). Per-
-// instance warm/cool × luminance jitter (tintHedge below) rides on top via
-// instanceColor; the shared flag was missing (see baleMat).
-const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x2f5228, roughness: 1 });
-hedgeMat.userData.shared = true;
+// Operator 2026-12-14 ("remove hedges from the middle of the terrain it makes
+// no sense"): the flat hedgerow box read as a stray slab in every crop — the
+// hedge asset is gone. The fence below is now the roadside barrier instead.
 
 // ── shared fence assets (post base at y = 0; rail centred) ──────────────────
 let postGeo: THREE.BufferGeometry | null = null;
@@ -123,7 +110,7 @@ weatherSurface(woodMat, { repeat: [1, 1], strength: 0.4, tint: 0x57452e, dirtBan
 
 /**
  * One 256 m chunk of Highland Rally farmland dressing in (along, lateral)
- * spline space: hay bales, hedgerow runs, fence lines, barns + crates (TDD
+ * spline space: hay bales, fence barrier runs, barns + crates (TDD
  * §4.2). Build-time only; zero per-frame cost; nothing inside the corridor.
  */
 export function buildHighlandPropsChunk(
@@ -171,15 +158,6 @@ export function buildHighlandPropsChunk(
   // from colRnd in matrix order (deterministic per chunk). The flat single-
   // hex reads came from ONE colour for every prop of a kind; real lanes mix
   // species, sun-side and shade-side tones run by run/bale/post.
-  const tintHedge = (): THREE.Color => {
-    const t = colRnd(); // 0 = cool blue-green … 1 = warm yellow-green
-    const l = 0.85 + colRnd() * 0.60; // luminance 0.85–1.45
-    return tintCol.setRGB(
-      l * (0.84 + t * 0.34),
-      l * (0.96 + 0.08 * (1 - Math.abs(t - 0.5) * 2)),
-      l * (0.82 + (1 - t) * 0.30),
-    );
-  };
   const tintBale = (): THREE.Color => {
     const t = colRnd();
     const l = 0.82 + colRnd() * 0.42; // straw 0.82–1.24
@@ -209,7 +187,7 @@ export function buildHighlandPropsChunk(
   };
 
   // PHASE 21 task 4 (props side): ONE instanced grounding-pool draw under
-  // bales/hedges/fence posts/crates/barns, from the soft-contact kit
+  // bales/fence posts/crates/barns, from the soft-contact kit
   // vegetation exports (unit disc scaled X/Z to the footprint + per-instance
   // alpha via instanceColor grey + polygon offset against the heightfield).
   const propDecals: THREE.Matrix4[] = [];
@@ -233,7 +211,7 @@ export function buildHighlandPropsChunk(
       const sm = spine.samples[idx];
       const x = sm.x + sm.sx * lat;
       const z = sm.z + sm.sz * lat;
-      const gy = heightAt(x, z, def, lat, sm.bank);
+      const gy = heightAt(x, z, def, lat, sm.bank, sm.elev);
       pos.set(x, gy + 0.75, z); // r 0.9, sunk a touch
       eul.set(0, Math.atan2(sm.tx, sm.tz) + (rnd() - 0.5) * 0.6, 0);
       q.setFromEuler(eul);
@@ -246,51 +224,27 @@ export function buildHighlandPropsChunk(
   }
   instanced(getBaleGeometry(), baleMat, bales, tintBale);
 
-  // ── hedgerow cards: seeded runs parallel to the road at ~corridorHalf + 6 ─
-  // GREEN & GROUND: runs start earlier and gap tighter (denser hedgerow
-  // country; still one instanced draw).
-  const hedges: THREE.Matrix4[] = [];
-  for (const side of [1, -1]) {
-    let i = i0 + Math.floor(rnd() * 8);
-    while (i < i1) {
-      const len = THREE.MathUtils.lerp(12, 30, rnd());
-      const endIdx = Math.min(i1, i + Math.max(1, Math.round(len / def.sampleSpacing)));
-      const midIdx = Math.floor((i + endIdx) / 2);
-      const sm = spine.samples[midIdx];
-      const lat = side * (def.corridorHalf + 6);
-      const x = sm.x + sm.sx * lat;
-      const z = sm.z + sm.sz * lat;
-      const span = (endIdx - i) * def.sampleSpacing; // built run length (m)
-      const yaw = Math.atan2(sm.tx, sm.tz);
-      const gy = heightAt(x, z, def, lat, sm.bank);
-      pos.set(x, gy - 0.1, z);
-      q.setFromAxisAngle(up, yaw);
-      scl.set(0.8, 1.6, span);
-      hedges.push(m.clone().compose(pos, q, scl));
-      // elongated pool along the run (60% of its length — the ends fade)
-      addDecal(x, gy, z, yaw, 0.6, span * 0.6);
-      i = endIdx + 1 + Math.floor(rnd() * 4); // gap between runs
-    }
-  }
-  instanced(getHedgeGeometry(), hedgeMat, hedges, tintHedge);
-
-  // ── wooden fences: posts every ~3 m + one long rail per seeded run ────────
+  // ── wooden fence = the roadside barrier (operator 2026-12-14: "the fence
+  // would work great as the barrier though - use that"). One continuous run
+  // per side across the whole chunk at the barrier line (road edge + 0.75 m):
+  // posts every ~3 m with a single rail, so highland reads fenced instead of
+  // open terrain (track.ts drops its metal rail band here — the fence IS the
+  // visible barrier; the invisible collider wall still stops the car).
+  // Chunk seam: this chunk posts samples [i0, i1) and rails up to i1, so the
+  // next chunk's first post (its i0) lands exactly on this chunk's last rail
+  // end — the line never breaks at a chunk boundary.
   const posts: THREE.Matrix4[] = [];
   const rails: THREE.Matrix4[] = [];
+  const step = Math.max(1, Math.round(3 / def.sampleSpacing));
   for (const side of [1, -1]) {
-    if (rnd() < 0.35) continue; // not every chunk gets a fence on both sides
-    const lat = side * THREE.MathUtils.lerp(def.corridorHalf + 10, def.corridorHalf + 20, rnd());
-    const startIdx = i0 + Math.floor(rnd() * 20);
-    const endIdx = Math.min(i1, startIdx + Math.round(THREE.MathUtils.lerp(60, 160, rnd()) / def.sampleSpacing));
-    const step = Math.max(1, Math.round(3 / def.sampleSpacing));
-    let prev: { x: number; z: number } | null = null;
-    for (let i = startIdx; i <= endIdx; i += step) {
+    const lat = side * (def.roadWidth / 2 + 0.75);
+    let prev: { x: number; z: number; y: number } | null = null;
+    for (let i = i0; i < i1; i += step) {
       const sm = spine.samples[i];
       const x = sm.x + sm.sx * lat;
       const z = sm.z + sm.sz * lat;
-      const y = heightAt(x, z, def, lat, sm.bank);
-      const prevSm = spine.samples[Math.max(i0, i - step)];
-      q.setFromAxisAngle(up, Math.atan2(sm.x - prevSm.x, sm.z - prevSm.z));
+      const y = heightAt(x, z, def, lat, sm.bank, sm.elev);
+      q.setFromAxisAngle(up, Math.atan2(sm.tx, sm.tz));
       pos.set(x, y - 0.05, z);
       scl.set(1, 1, 1);
       posts.push(m.clone().compose(pos, q, scl));
@@ -298,14 +252,27 @@ export function buildHighlandPropsChunk(
       if (prev) {
         // rail spans the previous post → this post
         const mx = (prev.x + x) / 2, mz = (prev.z + z) / 2;
-        const my = (heightAt(prev.x, prev.z, def, lat, sm.bank) + y) / 2;
+        const my = (prev.y + y) / 2;
         const segLen = Math.hypot(x - prev.x, z - prev.z);
         pos.set(mx, my + 0.75, mz);
         q.setFromAxisAngle(up, Math.atan2(x - prev.x, z - prev.z));
         scl.set(0.08, 0.14, segLen);
         rails.push(m.clone().compose(pos, q, scl));
       }
-      prev = { x, z };
+      prev = { x, z, y };
+    }
+    // closing rail into the next chunk's first post (sample i1)
+    if (prev && i1 < spine.samples.length) {
+      const sm = spine.samples[i1];
+      const x = sm.x + sm.sx * lat;
+      const z = sm.z + sm.sz * lat;
+      const y = heightAt(x, z, def, lat, sm.bank, sm.elev);
+      const mx = (prev.x + x) / 2, mz = (prev.z + z) / 2;
+      const segLen = Math.hypot(x - prev.x, z - prev.z);
+      pos.set(mx, (prev.y + y) / 2 + 0.75, mz);
+      q.setFromAxisAngle(up, Math.atan2(x - prev.x, z - prev.z));
+      scl.set(0.08, 0.14, segLen);
+      rails.push(m.clone().compose(pos, q, scl));
     }
   }
   instanced(getPostGeometry(), woodMat, posts, tintWood);
@@ -330,7 +297,7 @@ export function buildHighlandPropsChunk(
     const x = sm.x + sm.sx * lat;
     const z = sm.z + sm.sz * lat;
     const yaw = Math.atan2(sm.tx, sm.tz) + THREE.MathUtils.lerp(-0.3, 0.3, rnd());
-    const y = heightAt(x, z, def, lat, sm.bank) - 0.2;
+    const y = heightAt(x, z, def, lat, sm.bank, sm.elev) - 0.2;
     // walls
     const wall = new THREE.Mesh(getWallGeometry(), wallMat);
     wall.position.set(x, y, z);
@@ -351,7 +318,7 @@ export function buildHighlandPropsChunk(
     for (let c = 0; c < crateCount; c++) {
       const cx = x + (rnd() - 0.5) * (w + 6);
       const cz = z + (rnd() - 0.5) * (d + 6);
-      const cy = heightAt(cx, cz, def, lat, sm.bank);
+      const cy = heightAt(cx, cz, def, lat, sm.bank, sm.elev);
       pos.set(cx, cy - 0.05, cz);
       q.setFromAxisAngle(up, rnd() * Math.PI * 2);
       scl.set(1, 1, 1);

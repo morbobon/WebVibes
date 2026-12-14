@@ -4,15 +4,19 @@ import type { PhysicsWorld } from '../physics/world';
 import type { TrackSpine } from '../world/track';
 import { RapierVehicle } from '../physics/vehicle';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch } from './aiDrive';
-import { applyStrobePalette, buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
+import { applyStrobePalette, buildCruiserMesh, createCruiserMats, getStrobeGeo, type CruiserMats } from '../cars/cruiserMesh';
 import { getCarBank } from '../cars/glbCars';
 
 // Phase 23 — strobe rig for the GLB cruiser: the gallo-99 model ships its own
 // lightbar mesh, but the pursuit flash rides the director's SHARED red/blue
-// materials (step() flips their emissive on one phase), so the rig is two
-// boxes parked on the model's lightbar offset. Module-shared, teardown-safe.
-const strobeGeo = new THREE.BoxGeometry(0.55, 0.16, 0.24);
-strobeGeo.userData.shared = true;
+// materials (step() flips their emissive on one phase). Operator 2026-12-14
+// ("fix lego-lights on the cop cars"): the rig was two flat boxes = plastic
+// bricks; the lenses are now lying capsules (cruiserMesh getStrobeGeo) seated
+// on a dark housing bar so the pair reads as one lightbar fixture.
+const strobeBarGeo = new THREE.BoxGeometry(0.92, 0.07, 0.30);
+strobeBarGeo.userData.shared = true;
+const strobeBarMat = new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.55, metalness: 0.2 });
+strobeBarMat.userData.shared = true;
 
 // TDD §5.2 — police pursuit. PHYSICS-AI batch (operator: "at least all the
 // opponents and the cops should drive in a simulated car like the user"):
@@ -551,11 +555,14 @@ export class PoliceDirector {
       if (bb.max.y > roofY) roofY = bb.max.y;
     }
     const barZ = lb.z > -0.75 && lb.z < 0.45 ? lb.z : -0.15;
-    const red = new THREE.Mesh(strobeGeo, this.mats.red);
-    red.position.set(-0.3, roofY + 0.02, barZ);
-    const blue = new THREE.Mesh(strobeGeo, this.mats.blue);
-    blue.position.set(0.3, roofY + 0.02, barZ);
-    group.add(red, blue);
+    // Lens capsules seated ON the housing bar (bar top at roofY + 0.07).
+    const housing = new THREE.Mesh(strobeBarGeo, strobeBarMat);
+    housing.position.set(0, roofY + 0.035, barZ);
+    const red = new THREE.Mesh(getStrobeGeo(), this.mats.red);
+    red.position.set(-0.3, roofY + 0.11, barZ);
+    const blue = new THREE.Mesh(getStrobeGeo(), this.mats.blue);
+    blue.position.set(0.3, roofY + 0.11, barZ);
+    group.add(housing, red, blue);
     return group;
   }
 
@@ -604,7 +611,7 @@ export class PoliceDirector {
       // everything" ends: the wall holds).
       const body = this.physics.world.createRigidBody(
         RAPIER.RigidBodyDesc.fixed()
-          .setTranslation(s.x + s.sx * lat, 0.55, s.z + s.sz * lat),
+          .setTranslation(s.x + s.sx * lat, 0.55 + s.elev, s.z + s.sz * lat),
       );
       this.physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.95, 0.4, 2.1), body);
       const group = this.buildCruiser();

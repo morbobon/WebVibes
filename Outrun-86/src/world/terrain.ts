@@ -198,18 +198,30 @@ function zoneShapedHeight(def: TrackDef, x: number, z: number, hBack: number): n
  * strips and the loop seam stay consistent (zones.ts world-field convention).
  */
 export function heightAt(
-  x: number, z: number, def: TrackDef, lateral: number, bank = 0,
+  x: number, z: number, def: TrackDef, lateral: number, bank = 0, elev = 0,
 ): number {
   const base = fbm(x / 420, z / 420, def.seed, 4);          // broad ranges
   const ridge = Math.abs(fbm(x / 160 + 9.2, z / 160 - 4.4, def.seed + 7, 3)); // ridged detail
+  // Operator 2026-12-14 ("variation of the terrain - both geometry, shadows,
+  // bumpmaps, textures"): the 420/160 m octaves leave everything inside the
+  // corridor apron as a featureless plane — the visible roadside read flat in
+  // every crop. A 48 m / 2-octave mid-scale undulation (±1.1 m) plus an apron
+  // blend that starts +4 m out (was corridorHalf → +100) puts relief under
+  // the low sun where the eye actually reads it; the 8 m grid samples it six
+  // times per wave, and slopeAt/props follow the same field.
+  const micro = fbm(x / 48 + 31.7, z / 48 - 12.3, def.seed + 21, 2);
   // terrainAmp 0 flattens to city ground; 1 (default) is the full mountain field
   const amp = def.terrainAmp ?? 1;
-  let h = (base * 0.65 + 0.55) * 55 + ridge * 26;
+  let h = (base * 0.65 + 0.55) * 55 + ridge * 26 + micro * 1.1;
   if (amp > 0) h = zoneShapedHeight(def, x, z, h);
   h *= amp;
-  const plane = 0.02 + Math.sin(bank) * lateral - 0.05;      // road plane, skinned (deep -0.25 skin A/B-tested in phase 2 and REVERTED: it regressed the drag sweep roll 19.4°→44.3°; the ±8 curvature filter was the actual cluster fix — SOAK.md "Phase 2")
+  // Course elevation (spine sample's `elev`) rides the plane so the corridor
+  // terrain climbs and dips WITH the ribbon instead of staying at y = 0 under
+  // it (operator 2026-12-14). Constant across lateral: the plane never shears
+  // against the ribbon edge at the corridor blend.
+  const plane = 0.02 + Math.sin(bank) * lateral - 0.05 + elev; // road plane, skinned (deep -0.25 skin A/B-tested in phase 2 and REVERTED: it regressed the drag sweep roll 19.4°→44.3°; the ±8 curvature filter was the actual cluster fix — SOAK.md "Phase 2")
   const flat = THREE.MathUtils.smoothstep(
-    Math.abs(lateral), def.corridorHalf, def.corridorHalf + 100,
+    Math.abs(lateral), def.corridorHalf + 4, def.corridorHalf + 46,
   );
   // flat² keeps the near-roadside apron flat (gravel trap, not ramp): the fBm
   // ranges only rise far out, past the off-road reset boundary.
@@ -218,11 +230,11 @@ export function heightAt(
 
 /** Slope magnitude (0..~1) via central differences — prop scatter rejection. */
 export function slopeAt(
-  x: number, z: number, def: TrackDef, lateral: number, bank = 0,
+  x: number, z: number, def: TrackDef, lateral: number, bank = 0, elev = 0,
 ): number {
   const e = 6;
-  const dx = heightAt(x + e, z, def, lateral, bank) - heightAt(x - e, z, def, lateral, bank);
-  const dz = heightAt(x, z + e, def, lateral, bank) - heightAt(x, z - e, def, lateral, bank);
+  const dx = heightAt(x + e, z, def, lateral, bank, elev) - heightAt(x - e, z, def, lateral, bank, elev);
+  const dz = heightAt(x, z + e, def, lateral, bank, elev) - heightAt(x, z - e, def, lateral, bank, elev);
   return Math.hypot(dx, dz) / (2 * e);
 }
 
@@ -635,7 +647,7 @@ export function buildTerrainChunk(
       const lat = -HALF + (c / ACROSS) * HALF * 2;
       const x = sm.x + sm.sx * lat;
       const z = sm.z + sm.sz * lat;
-      const h = heightAt(x, z, def, lat, sm.bank);
+      const h = heightAt(x, z, def, lat, sm.bank, sm.elev);
       positions.push(x, h, z);
       // World-stable 8 m tiles (LANDSCAPE batch fix): the old along-UV spanned
       // spine.length/8 tiles per CHUNK (~19× too dense → speckle aliasing).
@@ -656,7 +668,7 @@ export function buildTerrainChunk(
       }
       if (kN === 0) f0 = 1;
       famsArr.push(f0, f1, f2, f3);
-      colorFor(h, slopeAt(x, z, def, lat, sm.bank), x, z, sm.t, lat, vKw, kN);
+      colorFor(h, slopeAt(x, z, def, lat, sm.bank, sm.elev), x, z, sm.t, lat, vKw, kN);
     }
   }
   const row = ACROSS + 1;
@@ -693,7 +705,9 @@ export function buildTerrainChunk(
     // GREEN & GROUND: subtle grain roughness break-up (lifted to [0.84, 0.94]
     // so the ground stays matte); shared module-level texture.
     roughnessMap: getGroundRoughness(),
-    normalMap: groundNormal, normalScale: new THREE.Vector2(0.6, 0.6),
+    // Bump depth up with the new mid-scale relief (operator: terrain
+    // "bumpmaps" variation) — the tiled normal carries the close-up read.
+    normalMap: groundNormal, normalScale: new THREE.Vector2(0.8, 0.8),
   });
   // LANDSCAPE batch: per-zone ground detail blend — single mesh, single
   // material, no extra draws. The per-vertex aFamW weights mix the four family

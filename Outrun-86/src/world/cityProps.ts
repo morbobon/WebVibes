@@ -405,9 +405,18 @@ const streetPoolMat = makePoolMaterial(0xffc078, 0.55);
 // Phase 12: streaks carry per-instance colour (instanceColor) — lamp warm,
 // neon hue, window dim — so ONE instanced draw covers every wet-road
 // reflection source instead of one draw per source.
-const streetStreakMat = makePoolMaterial(0xffffff, 1);
+export const streetStreakMat = makePoolMaterial(0xffffff, 1);
 const lampStreakCol = new THREE.Color(0xffb46b).multiplyScalar(0.3);
 const windowStreakCol = new THREE.Color(0.32, 0.26, 0.17);
+
+/** Operator 2026-12-14 ("fix the street light on the road", sunset crop):
+ *  the wet-asphalt streaks were baked at full strength in every mood, so dry
+ *  dusk put bright washes on the road edge line. Standing wet-road rule: the
+ *  kit rides rain only — main.ts ramps this per frame from weather.rainLevel
+ *  (already ramped); 0 = additive black = invisible, 1 = full tint. */
+export function setStreetStreakRain(level: number): void {
+  streetStreakMat.color.setScalar(THREE.MathUtils.clamp(level, 0, 1));
+}
 const contactMat = makeContactMaterial(0.55);
 const facadeJitterCol = new THREE.Color(); // phase 13: reused for setColorAt jitter
 
@@ -498,6 +507,7 @@ interface Building {
   tx: number; tz: number;            // spline tangent (for streak yaw)
   lat: number; side: number;         // signed lateral + road side
   w: number; d: number; h: number;
+  elev: number;                      // course elevation at the lot (m)
 }
 
 /**
@@ -596,7 +606,7 @@ export function buildCityPropsChunk(
       sm = spine.samples[Math.floor(THREE.MathUtils.lerp(i0, i1, rnd()))];
       const tx2 = sm.x + sm.sx * side * lat;
       const tz2 = sm.z + sm.sz * side * lat;
-      if (slopeAt(tx2, tz2, def, side * lat, sm.bank) > 0.42) continue; // props.ts cliff rule
+      if (slopeAt(tx2, tz2, def, side * lat, sm.bank, sm.elev) > 0.42) continue; // props.ts cliff rule
       // Spacing rejection: neighbours may touch (attached-block read) but
       // never interpenetrate into a solid mass.
       let clash = false;
@@ -621,7 +631,7 @@ export function buildCityPropsChunk(
     const x = sm.x + sm.sx * side * lat;
     const z = sm.z + sm.sz * side * lat;
     const yaw = Math.atan2(sm.tx, sm.tz) + (rnd() - 0.5) * 0.3; // slight random yaw
-    const y = heightAt(x, z, def, lat, sm.bank) - 0.3; // sink slightly into ground
+    const y = heightAt(x, z, def, lat, sm.bank, sm.elev) - 0.3; // sink slightly into ground
     // Façade family by height band + seeded hash (photo-derived palettes).
     const fam = pickFamily(h, rnd());
     cityStats.families[fam]++;
@@ -663,7 +673,7 @@ export function buildCityPropsChunk(
     byMat[fam].push(m.clone().compose(pos, q, scl));
     byJit[fam].push(jitRepX, jitRepY, jitOffX, jitOffY);
     byTint[fam].push(tint.r, tint.g, tint.b);
-    buildings.push({ x, z, y, sx: sm.sx, sz: sm.sz, tx: sm.tx, tz: sm.tz, lat, side, w, d, h });
+    buildings.push({ x, z, y, sx: sm.sx, sz: sm.sz, tx: sm.tx, tz: sm.tz, lat, side, w, d, h, elev: sm.elev });
     placed.push({ x, z, r: Math.hypot(w, d) / 2 }); // feeds the next lot's spacing check
 
     // ── crown class (phase 20 roofline variety) ─────────────────────────────
@@ -806,8 +816,9 @@ export function buildCityPropsChunk(
       const wLat = side * (def.roadWidth / 2 - 1.0);
       const wx = x - sm.sx * lat + sm.sx * wLat;
       const wz = z - sm.sz * lat + sm.sz * wLat;
-      pos.set(wx, heightAt(wx, wz, def, wLat, sm.bank) + 0.02, wz);
-      scl.set(1, 1, 1.6);
+      // Same coplanar fix as the lamp streaks (+0.06 over the ribbon top).
+      pos.set(wx, heightAt(wx, wz, def, wLat, sm.bank, sm.elev) + 0.06, wz);
+      scl.set(1, 1, 1.2);
       streaks.push({
         mm: m.clone().compose(pos, q.setFromAxisAngle(up, Math.atan2(sm.tx, sm.tz)), scl),
         col: windowStreakCol,
@@ -887,22 +898,30 @@ export function buildCityPropsChunk(
       const lat = side * lampLat;
       const x = sm.x + sm.sx * lat;
       const z = sm.z + sm.sz * lat;
-      const y = heightAt(x, z, def, lat, sm.bank);
+      const y = heightAt(x, z, def, lat, sm.bank, sm.elev);
       q.setFromAxisAngle(up, Math.atan2(sm.tx, sm.tz));
       scl.set(1, 1, 1);
       pos.set(x, y, z);
       poles.push(m.clone().compose(pos, q, scl));
       pos.set(x, y + 7, z);
       heads.push(m.clone().compose(pos, q, scl));
-      pos.set(x, y + 0.02, z);
+      // Operator 2026-12-14 ("solve the street light issues"): the pool sat
+      // +0.02 over the shoulder, where terrain undulation poked through the
+      // disc and clipped it into hard-edged blades; +0.10 clears the ripple
+      // (an additive pool floats invisibly at chase-cam distance).
+      pos.set(x, y + 0.10, z);
       pools.push(m.clone().compose(pos, q, scl));
-      // wet-asphalt streak: inside the road edge, stretched along the tangent
+      // wet-asphalt streak: inside the road edge, stretched along the tangent.
+      // The +0.02 placement was COPLANAR with the ribbon top (spine + 0.02) —
+      // the depth test cut the additive quad into the hard parallelogram
+      // blades on the edge line (operator crop). +0.06 floats it 4 cm clear
+      // of the ribbon; the radial falloff then reads as soft light spill.
       const slat = side * (def.roadWidth / 2 - 1.2);
       const sx2 = sm.x + sm.sx * slat;
       const sz2 = sm.z + sm.sz * slat;
-      const sy = heightAt(sx2, sz2, def, slat, sm.bank);
-      pos.set(sx2, sy + 0.02, sz2);
-      scl.set(1, 1, 1);
+      const sy = heightAt(sx2, sz2, def, slat, sm.bank, sm.elev);
+      pos.set(sx2, sy + 0.06, sz2);
+      scl.set(1, 1, 1.2);
       streaks.push({ mm: m.clone().compose(pos, q, scl), col: lampStreakCol });
     }
   }
@@ -936,7 +955,7 @@ export function buildCityPropsChunk(
     const nLat = b.side * (def.roadWidth / 2 - 1.0);
     const nx = b.x - b.sx * b.lat + b.sx * nLat;
     const nz = b.z - b.sz * b.lat + b.sz * nLat;
-    pos.set(nx, heightAt(nx, nz, def, nLat, 0) + 0.03, nz);
+    pos.set(nx, heightAt(nx, nz, def, nLat, 0, b.elev) + 0.03, nz);
     scl.set(1.2, 1, 1.6);
     streaks.push({
       mm: m.clone().compose(pos, q.setFromAxisAngle(up, Math.atan2(b.tx, b.tz)), scl),

@@ -77,7 +77,7 @@ export function buildDesertPropsChunk(
         const sm = spine.samples[idx];
         const x = sm.x + sm.sx * lat;
         const z = sm.z + sm.sz * lat;
-        const y = heightAt(x, z, def, lat, sm.bank) - 0.1;
+        const y = heightAt(x, z, def, lat, sm.bank, sm.elev) - 0.1;
         eul.set(0, rnd() * Math.PI * 2, 0);
         const q = new THREE.Quaternion().setFromEuler(eul);
         const s = THREE.MathUtils.lerp(scale[0], scale[1], rnd());

@@ -4,7 +4,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createCRTPass } from './post/crtPass';
-import { createGradePass } from './post/gradePass';
+import { createGradePass, GRADE_GRAIN } from './post/gradePass';
 import { createHdrClampPass } from './post/hdrClampPass';
 import { createLensFlarePass } from './post/lensFlarePass';
 import { Skidmarks } from './effects/skidmarks';
@@ -203,6 +203,10 @@ export class RenderKit {
   /** C64 / Synth mode (§3.8 #1): CRT pass on/off; instant, physics untouched. */
   setSynth(on: boolean): void {
     this.crt.enabled = on;
+    // Operator 2026-12-14: the grade pass carries a bit of the radio-mode
+    // grain in the normal look; Synth mode must not stack the two, so the
+    // CRT pass owns the noise role while it is enabled.
+    this.grade.uniforms.uGrain.value = on ? 0 : GRADE_GRAIN;
   }
 
   /**
@@ -418,6 +422,8 @@ export class RenderKit {
       const u = this.crt.material.uniforms;
       u.uTime.value += 1 / 60; // grain shimmer; wall-clock drift is irrelevant
     }
+    // Grade grain shimmer rides the same cadence (zero-alloc uniform write).
+    this.grade.uniforms.uTime.value += 1 / 60;
     // Phase 17: SSR march matrices follow the live camera.
     this.ssr.updateMatrices(this.camera.projectionMatrixInverse, this.camera.projectionMatrix);
     this.composer.render();
@@ -435,6 +441,7 @@ export class RenderKit {
     this.composer.setPixelRatio(dpr);
     this.composer.setSize(w, h);
     (this.crt.material.uniforms.uResolution.value as THREE.Vector2).set(w * dpr, h * dpr);
+    (this.grade.material.uniforms.uResolution.value as THREE.Vector2).set(w * dpr, h * dpr);
     // Phase 14 reflection target: half the drawing buffer, linear HDR.
     const bw = Math.max(2, Math.floor((w * dpr) / 2));
     const bh = Math.max(2, Math.floor((h * dpr) / 2));

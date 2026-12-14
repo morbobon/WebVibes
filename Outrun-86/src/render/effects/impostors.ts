@@ -10,17 +10,37 @@ import { MOODS, type MoodId } from '../sky';
 // lit skies (operator shot: "black jagged band"). Textures cached per mood.
 const ridgeTexCache = new Map<string, THREE.CanvasTexture>();
 
+const _mixA = new THREE.Color();
+const _mixB = new THREE.Color();
+/** sRGB-safe hex mix (canvas gradient stops need css strings). */
+function mixHex(a: string, b: string, t: number): string {
+  _mixA.set(a); _mixB.set(b);
+  return `#${_mixA.lerp(_mixB, t).getHexString()}`;
+}
+
 function makeRidgeTexture(haze: string): THREE.CanvasTexture {
-  const W = 1024, H = 256;
+  // Operator 2026-12-14 ("improve the backdrop"): at 1024×256 the ring's
+  // minification smeared the silhouette into a blurry dark mass against the
+  // sky. 2048×512 keeps peak definition out to the ring radius; the layer
+  // colours separate further (far lighter, near darker) so the three ranges
+  // read as depth-stacked bands in every mood, not one torn band.
+  const W = 2048, H = 512;
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
   const g = c.getContext('2d')!;
   g.clearRect(0, 0, W, H);
 
+  // Operator backdrop crop 2026-12-14 (desert): the band read as ONE black
+  // torn-paper silhouette against the cream fog sky. Aerial perspective now
+  // rides the LAYER COLOURS, not just the foot fade: every layer mixes
+  // toward the mood's fog colour by depth (far ≈ 0.62 → near ≈ 0.28), so the
+  // three ranges separate as light→dark fog-tone bands — fog-coloured, still
+  // legible (the phase-7 lesson: don't erase the silhouette, tint it).
+  // base/amp are pixel-tuned against H (the 256-era values doubled with it).
   const layers = [
-    { amp: 75, base: 150, freq: 2.2, color: '#232b3d' },  // far, hazy
-    { amp: 95, base: 180, freq: 3.7, color: '#1a2130' },
-    { amp: 65, base: 215, freq: 6.1, color: '#121722' },  // near, dark
+    { amp: 150, base: 300, freq: 2.2, color: '#33405c', fogMix: 0.62 }, // far
+    { amp: 190, base: 360, freq: 3.7, color: '#232e42', fogMix: 0.45 },
+    { amp: 130, base: 430, freq: 6.1, color: '#121722', fogMix: 0.28 }, // near
   ];
   for (const L of layers) {
     g.beginPath();
@@ -36,8 +56,8 @@ function makeRidgeTexture(haze: string): THREE.CanvasTexture {
     g.lineTo(W, H);
     g.closePath();
     const grad = g.createLinearGradient(0, L.base - L.amp, 0, H);
-    grad.addColorStop(0, L.color);
-    grad.addColorStop(1, '#0a0d13');
+    grad.addColorStop(0, mixHex(L.color, haze, L.fogMix));
+    grad.addColorStop(1, mixHex('#0a0d13', haze, L.fogMix * 0.7));
     g.fillStyle = grad;
     g.fill();
   }
@@ -72,6 +92,31 @@ export function addRidgeImpostor(scene: THREE.Scene, radius = 1100): THREE.Mesh 
   mesh.renderOrder = -1; // behind everything else in the transparent pass
   scene.add(mesh);
   return mesh;
+}
+
+/**
+ * Mood-grade the ground skirt disc + valley-wall ring (main.ts phase-7 pair).
+ * Operator backdrop crop 2026-12-14 (desert): both were a STATIC dark olive
+ * with fog off, so beyond the terrain strip the horizon band stayed mud-dark
+ * against the pale fog sky ("significantly better backdrops … coloured like
+ * the fog"). Now each rides the mood palette: the mood's dome ground tone
+ * pulled toward the fog colour (disc 0.30, wall 0.55 — the wall is farther
+ * and reads hazier), darkened enough that the road still reads on top.
+ * Fog stays OFF on both (phase-7 lesson: a fully fogged disc read as a
+ * beach/void gap) — the grading + the ridge tint carry the aerial side.
+ */
+export function setSkirtMood(
+  plain: THREE.Mesh, wall: THREE.Mesh, moodId: MoodId,
+): void {
+  const m = MOODS[moodId];
+  // dome is optional (addon-sky moods like sunset) — hemi ground, then the
+  // flat background, as the ground-tone fallback.
+  const ground = new THREE.Color(m.dome?.ground ?? m.hemi.ground ?? m.background);
+  const fog = new THREE.Color(m.fog.color);
+  const disc = ground.clone().lerp(fog, 0.30).multiplyScalar(0.72);
+  const w = ground.clone().lerp(fog, 0.55).multiplyScalar(0.85);
+  (plain.material as THREE.MeshStandardMaterial).color.copy(disc);
+  (wall.material as THREE.MeshStandardMaterial).color.copy(w);
 }
 
 /** Re-grade the ridge haze to a mood's horizon colour (cached per mood). */

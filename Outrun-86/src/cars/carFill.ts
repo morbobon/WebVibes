@@ -21,6 +21,19 @@ import type * as THREE from 'three';
 
 const registry = new Set<THREE.MeshStandardMaterial>();
 
+/** Live reflection map (reflectionProbe.ts PMREM output), shared by every
+ * registered car material — set once at boot, swapped on each probe sweep. */
+let envTex: THREE.Texture | null = null;
+
+/** Bind (or clear) the car reflection map on the whole registry. */
+export function setCarReflectionMap(tex: THREE.Texture | null): void {
+  envTex = tex;
+  for (const m of registry) {
+    m.envMap = tex;
+    m.needsUpdate = true;
+  }
+}
+
 /** Register a car material for the night response (idempotent; load-time only). */
 export function registerCarPaint(m: THREE.MeshStandardMaterial): void {
   if (!m || !m.isMeshStandardMaterial) return;
@@ -33,6 +46,10 @@ export function registerCarPaint(m: THREE.MeshStandardMaterial): void {
   }
   if (m.userData.carBaseEnv === undefined) {
     m.userData.carBaseEnv = m.envMapIntensity ?? 1;
+  }
+  if (envTex) {
+    m.envMap = envTex;
+    m.needsUpdate = true;
   }
   registry.add(m);
 }

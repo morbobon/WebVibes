@@ -10,6 +10,7 @@ export interface SpineSample {
   curvature: number;         // 1/m, signed (+ = left)
   t: number;                 // arc parameter 0..1
   s: number;                 // arc length from start
+  elev: number;              // course elevation (m): crests/dips over the lap
 }
 
 export interface ColliderSpec {
@@ -35,6 +36,7 @@ export interface RibbonFrame {
   tx: number; tz: number;     // unit tangent (XZ)
   sx: number; sz: number;     // unit side (XZ, left normal of travel)
   bank: number;               // superelevation, rad
+  elev: number;               // course elevation (m) at the frame
 }
 
 export interface ChunkAssets {
@@ -88,13 +90,34 @@ export class TrackSpine {
         x: p.x, z: p.z,
         tx: tan.x / len, tz: tan.z / len,
         sx: tan.z / len, sz: -tan.x / len, // perpendicular in XZ
-        bank: 0, curvature: 0, t, s: t * this.length,
+        bank: 0, curvature: 0, t, s: t * this.length, elev: 0,
       });
     }
     // Closed curves wrap: getPointAt(1)/getTangentAt(1) land exactly on
     // sample 0 → the loop above already emitted the duplicated seam sample.
     this.uniqueCount = def.closed ? this.samples.length - 1 : this.samples.length;
     this.computeBanking();
+    // Operator 2026-12-14 ("terrain and track need to VARY also in height over
+    // the courses - limited in the city, but still"): course elevation. Three
+    // INTEGER-cycle harmonics of the loop parameter (3/5/8 cycles per lap, so
+    // a closed spine seams C1 — e(0) ≡ e(1) and the slope matches); open spines
+    // taper to zero in the first/last 4% so a point-to-point start never sits
+    // mid-crest. The ribbon, the barrier bands and the corridor-flattened
+    // terrain plane (terrain.heightAt's `elev` term) all ride this one field.
+    const elevAmp = def.elevAmp ?? 0;
+    if (elevAmp > 0) {
+      const ph = ((def.seed % 251) / 251) * Math.PI * 2;
+      for (const sm of this.samples) {
+        let e = 0.5 * Math.sin(2 * Math.PI * 3 * sm.t + ph)
+              + 0.3 * Math.sin(2 * Math.PI * 5 * sm.t + ph * 1.7)
+              + 0.2 * Math.sin(2 * Math.PI * 8 * sm.t - ph * 0.6);
+        if (!def.closed) {
+          const u = Math.min(1, Math.max(0, Math.min(sm.t, 1 - sm.t) / 0.04));
+          e *= u * u * (3 - 2 * u);
+        }
+        sm.elev = e * elevAmp;
+      }
+    }
     this.chunkCount = Math.max(1, Math.ceil(n / Math.round(def.chunkLength / def.sampleSpacing)));
   }
 
@@ -298,6 +321,7 @@ export class TrackSpine {
     // side = (tz, −tx), same handedness as the samples (left normal of travel)
     out.sx = tz; out.sz = -tx;
     out.bank = a.bank + (b.bank - a.bank) * f;
+    out.elev = a.elev + (b.elev - a.elev) * f;
   }
   samplesPerChunk(): number {
     return Math.round(this.def.chunkLength / this.def.sampleSpacing);
@@ -549,6 +573,11 @@ export const reflectUniforms = {
   // mix is scaled 0.8 — the requested ~20% toning-down.
   tPuddle: { value: null as THREE.Texture | null },
   uPuddleScales: { value: new THREE.Vector2(1 / 14, 1 / 4.7) },
+  // Operator 2026-12-14 ("add bumpmaps to the reflection"): the mirror/SSR
+  // taps used to sample dead-flat screen UVs — a perfect mirror sheet. A
+  // world-anchored procedural ripple now wobbles both taps (main.ts drives
+  // this off the monotonic world-anim clock; one float write per frame).
+  uTime: { value: 0 },
 };
 
 /** Tileable fbm value-noise puddle mask (module lazy singleton, shared).
@@ -657,6 +686,7 @@ function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMat
         shader.uniforms.uResolution = reflectUniforms.uResolution;
         shader.uniforms.tPuddle = reflectUniforms.tPuddle;
         shader.uniforms.uPuddleScales = reflectUniforms.uPuddleScales;
+        shader.uniforms.uTime = reflectUniforms.uTime;
         shader.vertexShader = shader.vertexShader
           .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
           .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
@@ -669,7 +699,40 @@ uniform sampler2D tPuddle;
 uniform vec2 uPuddleScales;
 uniform float uReflectStrength;
 uniform float uSsrStrength;
-uniform vec2 uResolution;`)
+uniform vec2 uResolution;
+uniform float uTime;
+// Tileable value-noise pair for the reflection bump: two octaves of
+// ground-anchored ripple, finite-differenced into a wobble vector that
+// perturbs the mirror/SSR tap UVs ("add bumpmaps to the reflection").
+float rHash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float rNoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = rHash(i); float b = rHash(i + vec2(1.0, 0.0));
+  float c = rHash(i + vec2(0.0, 1.0)); float d = rHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+vec2 reflectBump(vec2 wp) {
+  // Wrap world coords FIRST: fract() on ~5000-metre lattice args quantises
+  // in float32 and the noise bands into sharp seams (the operator's "weird
+  // sharp lines" family). mod-64 keeps every hash arg small; the ripple
+  // pattern repeats at ~71 m / ~24 m — invisible at ripple amplitude.
+  vec2 w = mod(wp, 64.0);
+  vec2 bp = w * 0.9 + vec2(uTime * 0.22, uTime * 0.13);   // slow drift
+  float e = 0.42;
+  float bx = rNoise(bp + vec2(e, 0.0)) - rNoise(bp - vec2(e, 0.0));
+  float bz = rNoise(bp + vec2(0.0, e)) - rNoise(bp - vec2(e, 0.0));
+  vec2 bp2 = w * 2.7 - vec2(uTime * 0.31, uTime * 0.17);  // finer octave
+  float e2 = 0.5;
+  bx += 0.5 * (rNoise(bp2 + vec2(e2, 0.0)) - rNoise(bp2 - vec2(e2, 0.0)));
+  bz += 0.5 * (rNoise(bp2 + vec2(0.0, e2)) - rNoise(bp2 - vec2(0.0, e2)));
+  return vec2(bx, bz);
+}
+`)
           // Puddle film mask (world XZ — ground-fixed, two scales so the tile
           // period never reads): damp patches keep the scan roughness (the
           // normal-map aggregate bump reads there), puddle films drop to a
@@ -693,23 +756,31 @@ uniform vec2 uResolution;`)
       // reads stronger than the pre-rule 0.45/0.3 — "more visible when it IS
       // raining" (0.65 read milky in the night close-up; 0.55/0.3 lands).
       float wetVar = 0.55 * mix(0.3, 1.0, puddle);
+      // Operator 2026-12-14: "increase Road reflection intensity by 15%" and
+      // "add bumpmaps to the reflection" — both mixes ride a 1.15 factor
+      // (clamped: mix() extrapolates past 1), and BOTH taps sample through a
+      // ground-anchored ripple wobble instead of dead-flat screen UVs, so the
+      // film reads as water instead of a mirror sheet.
+      vec2 ruv = clamp(gl_FragCoord.xy / uResolution
+        + reflectBump(vWPos.xz) * (0.006 * wetVar), vec2(0.002), vec2(0.998));
       if (uReflectStrength > 0.001) {
-        vec3 refl = texture2D(tReflect, gl_FragCoord.xy / uResolution).rgb;
+        vec3 refl = texture2D(tReflect, ruv).rgb;
         refl = min(refl, vec3(1.6)); // clamp: no white smear off bright taps
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, uReflectStrength * fade * (0.15 + 0.85 * fres) * wetVar);
+        float amt = clamp(1.15 * uReflectStrength * fade * (0.15 + 0.85 * fres) * wetVar, 0.0, 1.0);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, amt);
       }
       if (uSsrStrength > 0.001) {
         // 2×2 diffusion: raw SSR hits are sharper than a microfacet water
         // film allows, so average four half-res taps (offset in SSR texel
         // space) into a soft specular before mixing.
-        vec2 base = gl_FragCoord.xy / uResolution;
         vec2 so = (2.0 / uResolution);
-        vec4 s0 = texture2D(tSsr, base + vec2(-so.x, -so.y));
-        vec4 s1 = texture2D(tSsr, base + vec2(so.x, -so.y));
-        vec4 s2 = texture2D(tSsr, base + vec2(-so.x, so.y));
-        vec4 s3 = texture2D(tSsr, base + vec2(so.x, so.y));
+        vec4 s0 = texture2D(tSsr, ruv + vec2(-so.x, -so.y));
+        vec4 s1 = texture2D(tSsr, ruv + vec2(so.x, -so.y));
+        vec4 s2 = texture2D(tSsr, ruv + vec2(-so.x, so.y));
+        vec4 s3 = texture2D(tSsr, ruv + vec2(so.x, so.y));
         vec4 ssr = (s0 + s1 + s2 + s3) * 0.25;
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, min(ssr.rgb, vec3(1.6)), uSsrStrength * fade * (0.15 + 0.85 * fres) * ssr.a * wetVar);
+        float amt = clamp(1.15 * uSsrStrength * fade * (0.15 + 0.85 * fres) * ssr.a * wetVar, 0.0, 1.0);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, min(ssr.rgb, vec3(1.6)), amt);
       }
       #include <tonemapping_fragment>`);
       };
@@ -800,8 +871,8 @@ export function buildRoadChunk(
     const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
     const bx = s.sx * cb, by = sb, bz = s.sz * cb;
     arr.push(
-      s.x + bx * half, yOff + by * half, s.z + bz * half,
-      s.x - bx * half, yOff - by * half, s.z - bz * half,
+      s.x + bx * half, yOff + by * half + s.elev, s.z + bz * half,
+      s.x - bx * half, yOff - by * half + s.elev, s.z - bz * half,
     );
   };
 
@@ -880,8 +951,8 @@ export function buildRoadChunk(
           const x = s.x + s.sx * cb * half * side;
           const z = s.z + s.sz * cb * half * side;
           const lift = sb * half * side;
-          railPos.push(x, 0.35 + lift, z, x, 0.75 + lift, z);
-          wallPos.push(x, -0.5 + lift, z, x, 1.6 + lift, z);
+          railPos.push(x, 0.35 + lift + s.elev, z, x, 0.75 + lift + s.elev, z);
+          wallPos.push(x, -0.5 + lift + s.elev, z, x, 1.6 + lift + s.elev, z);
         }
         for (let q = segStart; q < e; q++) {
           const r0 = railBase + (q - segStart) * 2;
@@ -893,7 +964,12 @@ export function buildRoadChunk(
       }
     }
   }
-  if (railIdx.length > 0) {
+  // Operator 2026-12-14 (highland crop: "the fence would work great as the
+  // barrier though - use that"): highland's wooden fence runs (highlandProps)
+  // line both road edges continuously, so the metal rail band is redundant
+  // there — the fence is the visible barrier. The collider wall below still
+  // ships on every track, corners included.
+  if (railIdx.length > 0 && def.id !== 'highland') {
     const railGeo = new THREE.BufferGeometry();
     railGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPos, 3));
     railGeo.setIndex(railIdx);
@@ -919,7 +995,7 @@ export function buildRoadChunk(
       const s = spine.samples[THREE.MathUtils.clamp(idx, 0, spine.samples.length - 1)];
       const bx = s.sx * Math.cos(s.bank), by = Math.sin(s.bank), bz = s.sz * Math.cos(s.bank);
       const w = def.roadWidth / 2 - 0.8;
-      sp.push(s.x + bx * w, 0.04 + by * w, s.z + bz * w, s.x - bx * w, 0.04 - by * w, s.z - bz * w);
+      sp.push(s.x + bx * w, 0.04 + by * w + s.elev, s.z + bz * w, s.x - bx * w, 0.04 - by * w + s.elev, s.z - bz * w);
       su.push(0, i / steps, 1, i / steps);
       if (i < steps) { const a = i * 2; si.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     }

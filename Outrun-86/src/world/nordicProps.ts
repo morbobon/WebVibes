@@ -227,7 +227,7 @@ export function buildNordicPropsChunk(
       const sm = spine.samples[idx];
       const x = sm.x + sm.sx * lat;
       const z = sm.z + sm.sz * lat;
-      const y = heightAt(x, z, def, lat, sm.bank) - 0.15;
+      const y = heightAt(x, z, def, lat, sm.bank, sm.elev) - 0.15;
       const scale = THREE.MathUtils.lerp(0.7, 1.5, rnd());
       eul.set(0, rnd() * Math.PI * 2, 0);
       const q = new THREE.Quaternion().setFromEuler(eul);
@@ -302,7 +302,7 @@ export function buildNordicPropsChunk(
       const x = sm.x + sm.sx * lat;
       const z = sm.z + sm.sz * lat;
       const scale = THREE.MathUtils.lerp(0.6, 2.4, rnd());
-      pos.set(x, heightAt(x, z, def, lat, sm.bank) - scale * 0.25, z); // mostly buried
+      pos.set(x, heightAt(x, z, def, lat, sm.bank, sm.elev) - scale * 0.25, z); // mostly buried
       eul.set(rnd() * 0.4, rnd() * Math.PI * 2, rnd() * 0.4);
       const q = new THREE.Quaternion().setFromEuler(eul);
       scl.set(scale, scale * THREE.MathUtils.lerp(0.6, 1, rnd()), scale);

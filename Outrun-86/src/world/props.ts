@@ -175,9 +175,9 @@ export function buildPropsChunk(
         const sm = spine.samples[idx];
         const x = sm.x + sm.sx * lat;
         const z = sm.z + sm.sz * lat;
-        if (slopeAt(x, z, def, lat, sm.bank) > 0.42) continue; // no trees on cliffs
+        if (slopeAt(x, z, def, lat, sm.bank, sm.elev) > 0.42) continue; // no trees on cliffs
         const scale = THREE.MathUtils.lerp(minScale, maxScale, rnd());
-        const hy = heightAt(x, z, def, lat, sm.bank);
+        const hy = heightAt(x, z, def, lat, sm.bank, sm.elev);
         pos.set(x, hy - 0.15, z);
         q.setFromAxisAngle(up, rnd() * Math.PI * 2);
         scl.set(scale, scale * THREE.MathUtils.lerp(0.85, 1.25, rnd()), scale);

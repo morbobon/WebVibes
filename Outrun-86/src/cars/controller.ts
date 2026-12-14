@@ -14,6 +14,7 @@ import {
   LIVERY_SPECS, HERO_LIVERY_ORDER, HERO_CAR_URLS, type HeroCarId, type HeroCar,
   type HeroExtras, type HeroLivery, type HeroLiveryId,
 } from './heroModel';
+import { registerCarPaint } from './carFill';
 
 // Car facade: input → controls → Rapier vehicle, plus the visual shell.
 // Week 1's kinematic arcade placeholder is gone; the physics now lives behind
@@ -171,13 +172,21 @@ export class Car {
     color: 0x222222, emissive: 0xbfe4ff, emissiveIntensity: 1.05,
   });
   // Round 5 ("add actual headlights (point lights) to players and opponents"):
-  // a real nose light rides the shell (local −Z is front) so the road ahead
+  // real nose lights ride the shell (local −Z is front) so the road ahead
   // actually catches beam light at night; the mood gate owns visibility. A
   // CONE (spot), not a point: an omnidirectional point light at the nose also
   // floods the car's OWN rear deck from inside (white patches on the bodywork,
   // first night shot) — the cone aims past the car and lights only the road.
-  private readonly headLight = new THREE.SpotLight(0xffe9c4, 0, 30, 0.5, 0.6, 1.6);
-  private readonly headLightTarget = new THREE.Object3D();
+  // Operator 2026-12-14 (night crop): "two headlight spot lights — one for
+  // each headlight — and they should be visible on buildings, trees etc." —
+  // the single centred cone became a PER-LAMP pair anchored on the lens
+  // positions (±0.62), splayed outward so the cones graze the roadside
+  // (trees/facades), with reach (65 m) + intensity (110 cd each, decay 1.5)
+  // tuned to read on props beyond the near-road pool.
+  private readonly headLightL = new THREE.SpotLight(0xffe9c4, 0, 65, 0.6, 0.55, 1.5);
+  private readonly headLightR = new THREE.SpotLight(0xffe9c4, 0, 65, 0.6, 0.55, 1.5);
+  private readonly headLightTargetL = new THREE.Object3D();
+  private readonly headLightTargetR = new THREE.Object3D();
   private brakeHeat = 0;    // 0..1 brake-disc heat state (visual only)
   private lightsOn = false; // current setLightsOn gate (re-applied on GLB load)
   private heroExtras: HeroExtras | null = null;
@@ -486,11 +495,24 @@ export class Car {
       this.pivots.push(pivot); // all four; only the front pair gets steering
     }
 
-    this.headLight.position.set(0, 0.5, -2.3); // nose, just ahead of the lens pair
-    this.headLightTarget.position.set(0, -0.5, -14); // cone lands on the road ahead
-    this.headLight.target = this.headLightTarget;
+    // Per-lamp cones (operator 2026-12-14): origins just ahead of the lens
+    // pair, targets splayed outward so each beam also catches the roadside
+    // (trees, poles, facades) — not just the road strip under the car.
+    this.headLightL.position.set(-0.62, 0.46, -2.2);
+    this.headLightR.position.set(0.62, 0.46, -2.2);
+    this.headLightTargetL.position.set(-1.9, -0.5, -17);
+    this.headLightTargetR.position.set(1.9, -0.5, -17);
+    this.headLightL.target = this.headLightTargetL;
+    this.headLightR.target = this.headLightTargetR;
+    // Operator 2026-12-14 ("highlight on the top of a car when there should
+    // be no light source"): the splayed cones reached neighbouring car roofs
+    // at 4–6 m, painting sourceless specular blobs. Light LAYER 1 gates the
+    // beams to world/roadside geometry only (main.ts builder enables layer 1
+    // on every chunk); cars stay on layer 0 and never catch a stray beam.
+    this.headLightL.layers.set(1);
+    this.headLightR.layers.set(1);
     this.shell.add(body, cabin, hl, hr, tail, bumperF, bumperR, aero, exhaust, scoop,
-      this.headLight, this.headLightTarget);
+      this.headLightL, this.headLightTargetL, this.headLightR, this.headLightTargetR);
     // Contact disc (operator 2026-12-14 round 3: cars "lacking ground
     // shadow ... look like they're floating"): the sun shadow-map dies at
     // dusk/night, so the car rides a soft radial pool like the props do. The
@@ -598,6 +620,21 @@ export class Car {
       this.heroFlip = hero.forwardFlip;
       this.heroRadius = Math.max(...hero.wheels.map((w) => w.radius));
       this.heroCarId = id;
+      // Operator 2026-12-14 ("reflection map for the hero AND opponent cars"):
+      // register EVERY eligible surface under the hero — body + extras +
+      // wheels + the procedural fallback shell — into the carFill registry so
+      // the live reflection probe's PMREM envMap binds to rims/chrome/trim
+      // too, not just the two restyle slots. Rules live in carFill.ts
+      // (metal ≥ 0.3, opaque, no authored emissive); idempotent, load-time.
+      this.group.traverse((n) => {
+        const mesh = n as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.material) return;
+        const ms = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of ms) {
+          const std = m as THREE.MeshStandardMaterial;
+          if (std.isMeshStandardMaterial) registerCarPaint(std);
+        }
+      });
     } catch (err) {
       console.warn('hero model unavailable — procedural car stays', err);
     }
@@ -612,8 +649,10 @@ export class Car {
   setLightsOn(on: boolean): void {
     this.lightsOn = on;
     this.headMat.emissiveIntensity = on ? 1.05 : 0;
-    this.headLight.visible = on;
-    this.headLight.intensity = on ? 90 : 0; // cone concentrates: candela, not watts
+    this.headLightL.visible = on;
+    this.headLightR.visible = on;
+    this.headLightL.intensity = on ? 110 : 0; // candela per lamp, not watts
+    this.headLightR.intensity = on ? 110 : 0;
     this.heroExtras?.setLightsOn(on);
   }
 

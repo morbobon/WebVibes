@@ -35,6 +35,10 @@ export interface Mood {
   sun: { color: number; intensity: number; elevationDeg: number; azimuthDeg: number };
   /** Ground-haze palette (HazeBands): horizon-matched tint + base strength. */
   haze?: { color: number; strength: number };
+  /** Operator 2026-12-14 ("clouds"): drifting fbm band above the horizon.
+   *  cover = noise threshold (low = overcast, high = few clouds), top/under
+   *  tint the lit/shaded cloud body, opacity = master alpha. Omitted = hidden. */
+  clouds?: { cover: number; top: number; under: number; opacity: number };
   dome?: {
     zenith: number; horizon: number; ground: number;
     auroraColor: number; starAmount: number; auroraAmount: number;
@@ -58,6 +62,8 @@ export const MOODS: Record<MoodId, Mood> = {
     hemi: { sky: 0x35405e, ground: 0x0b0d12, intensity: 0.45 },
     sun: { color: 0xcfd8ff, intensity: 1.2, elevationDeg: 58, azimuthDeg: 56 },
     haze: { color: 0x1b2542, strength: 0.30 },
+    // Sparse dark cloud shelves underlit by the city glow.
+    clouds: { cover: 0.62, top: 0x2a3348, under: 0x0b0f18, opacity: 0.55 },
     dome: {
       zenith: 0x070b22, horizon: 0x1b2542, ground: 0x05070c,
       auroraColor: 0x2effa2, starAmount: 1.0, auroraAmount: 0.45,
@@ -78,6 +84,8 @@ export const MOODS: Record<MoodId, Mood> = {
     // start" complaint). Threshold stays 1.0 — the light rig is the fix.
     sun: { color: 0xffa263, intensity: 1.7, elevationDeg: 26, azimuthDeg: 205 },
     haze: { color: 0x71404a, strength: 0.45 },
+    // Peach-lit tops, rose-shaded undersides — the sunset cloud shelf.
+    clouds: { cover: 0.55, top: 0xf2c8a6, under: 0x6a4048, opacity: 0.8 },
     addon: {
       elevation: 4, azimuth: 205, turbidity: 6,
       rayleigh: 2.2, mieCoefficient: 0.005, mieDirectionalG: 0.85,
@@ -97,6 +105,8 @@ export const MOODS: Record<MoodId, Mood> = {
     sun: { color: 0xffd9a0, intensity: 1.3, elevationDeg: 30, azimuthDeg: 230 },
     // Dust-haze mood: the strongest haze bands of the five.
     haze: { color: 0x8f7f5e, strength: 0.60 },
+    // Low cover = the overcast deck the mood name promises.
+    clouds: { cover: 0.22, top: 0xd2d6dc, under: 0x9096a0, opacity: 0.95 },
     dome: {
       zenith: 0x4a4a52, horizon: 0x8f7f5e, ground: 0x3a332a,
       auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,
@@ -113,6 +123,7 @@ export const MOODS: Record<MoodId, Mood> = {
     hemi: { sky: 0x5a6a92, ground: 0x2a3040, intensity: 0.55 },
     sun: { color: 0x9fb8ff, intensity: 0.9, elevationDeg: 12, azimuthDeg: 300 },
     haze: { color: 0x33305a, strength: 0.42 },
+    clouds: { cover: 0.55, top: 0xe6b4c2, under: 0x40364c, opacity: 0.75 },
     dome: {
       zenith: 0x101a3a, horizon: 0x40305e, ground: 0x1a2438,
       auroraColor: 0x59ffc2, starAmount: 0.8, auroraAmount: 0.8,
@@ -133,6 +144,7 @@ export const MOODS: Record<MoodId, Mood> = {
     sun: { color: 0xfff2d0, intensity: 2.8, elevationDeg: 47, azimuthDeg: 140 },
     // Heat shimmer: warm sand haze hugging the road.
     haze: { color: 0xd9c9a6, strength: 0.50 },
+    clouds: { cover: 0.48, top: 0xffffff, under: 0xbcc6d4, opacity: 0.85 },
     dome: {
       zenith: 0x1e5fa8, horizon: 0xd9c9a6, ground: 0xc9b489,
       auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,
@@ -321,6 +333,47 @@ function sunDir(elevationDeg: number, azimuthDeg: number, out: THREE.Vector3): T
   return out.setFromSphericalCoords(1, phi, theta);
 }
 
+// ── Operator 2026-12-14 ("clouds") ───────────────────────────────────────────
+// A drifting fbm cloud band on an inward-facing cylinder above the horizon.
+// The noise is sampled on a CIRCLE in uv.x so the ring seam stays invisible,
+// and the slow drift rotates the sample point (periodic) instead of sliding
+// it (which would tear at x=0). Transparent + depthWrite false: the band
+// sorts into the transparent queue after every opaque, behind near FX.
+const CLOUD_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+const CLOUD_FRAG = /* glsl */ `
+uniform float uTime;
+uniform float uCover;
+uniform float uOpacity;
+uniform vec3 uTop;
+uniform vec3 uUnder;
+varying vec2 vUv;
+float chash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float cnoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = chash(i); float b = chash(i + vec2(1.0, 0.0));
+  float c = chash(i + vec2(0.0, 1.0)); float d = chash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+void main() {
+  float th = vUv.x * 6.2831853;
+  vec2 circ = vec2(cos(th), sin(th)) * 1.7;
+  vec2 uv = circ + vec2(uTime * 0.010, uTime * 0.004);
+  float n = cnoise(uv) * 0.55 + cnoise(uv * 2.3 + 7.1) * 0.30
+          + cnoise(uv * 5.1 + 13.7) * 0.15;
+  float alpha = smoothstep(uCover, uCover + 0.22, n);
+  // Band edges fade so the cylinder caps never read as hard rings.
+  alpha *= smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
+  alpha *= uOpacity;
+  vec3 col = mix(uUnder, uTop, smoothstep(0.15, 0.85, vUv.y + n * 0.2));
+  gl_FragColor = vec4(col, alpha);
+}`;
+
 export class SkyRig {
   readonly sun: THREE.DirectionalLight;
   private readonly fill: THREE.DirectionalLight; // phase 8: shadowless rim/fill
@@ -339,6 +392,7 @@ export class SkyRig {
   readonly sunWorld = new THREE.Vector3();
   private mood: Mood = MOODS.night;
   private elapsed = 0;
+  private readonly cloudMat: THREE.ShaderMaterial;
 
   constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
     this.scene = scene;
@@ -355,9 +409,16 @@ export class SkyRig {
     this.sun.shadow.mapSize.set(1024, 1024);
     const sc = this.sun.shadow.camera;
     // Phase 11: ±26 m not ±40 — the key follows the car, so a tighter frustum
-    // buys ~1.5× texel density exactly where the eye reads shadow (the car's
-    // own contact shadow and the props beside it) without losing coverage.
-    sc.left = -26; sc.right = 26; sc.top = 26; sc.bottom = -26;
+    // buys texel density where the eye reads shadow. Operator 2026-12-14
+    // (sunset title): "there should be shadows from those buildings" — at a
+    // low key elevation a 25 m facade 25 m out sits ~33 m off the light axis,
+    // OUTSIDE the ±26 light-space box: tall buildings never reached the shadow
+    // map and the road stayed uniformly lit. Then "increase draw distance for
+    // shadows": ±64 keeps tree/dune shadows alive across the visible dune
+    // field; at 2048 that is ~16 texels/m — softer per-metre than the phase-11
+    // 19.7, but PCF-blurred tree shadows don't read texel edges, and the
+    // coverage win is the operator's ask.
+    sc.left = -64; sc.right = 64; sc.top = 64; sc.bottom = -64;
     sc.near = 1; sc.far = 400;
     this.sun.shadow.normalBias = 0.025; // PCF acne guard (Week-4 look pass)
     this.fill = new THREE.DirectionalLight(0x8a95b8, 0.35);
@@ -374,6 +435,29 @@ export class SkyRig {
     this.addon.renderOrder = -2;
     this.addon.frustumCulled = false;
     scene.add(this.dome, this.addon);
+
+    // Cloud band: radius inside the ridge ring (1100) and the far plane,
+    // seated above the horizon so the ridge silhouette keeps its own edge.
+    this.cloudMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uCover: { value: 0.55 },
+        uOpacity: { value: 0.8 },
+        uTop: { value: new THREE.Color(0xffffff) },
+        uUnder: { value: new THREE.Color(0xbcc6d4) },
+      },
+      vertexShader: CLOUD_VERT,
+      fragmentShader: CLOUD_FRAG,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.BackSide,
+    });
+    const clouds = new THREE.Mesh(
+      new THREE.CylinderGeometry(880, 880, 240, 96, 1, true), this.cloudMat,
+    );
+    clouds.position.y = 110;
+    clouds.frustumCulled = false;
+    scene.add(clouds);
 
     this.pmrem = new THREE.PMREMGenerator(renderer);
   }
@@ -439,6 +523,18 @@ export class SkyRig {
     }
     if (mood.addon) this.applyAddon(this.addon, mood.addon);
 
+    // Cloud band grade: every mood carries its own shelf (cover/tint/opacity);
+    // a mood without the field hides the band instead of stacking the old one.
+    const cu = mood.clouds;
+    if (cu) {
+      const u = this.cloudMat.uniforms;
+      u.uCover.value = cu.cover;
+      u.uOpacity.value = cu.opacity;
+      (u.uTop.value as THREE.Color).setHex(cu.top);
+      (u.uUnder.value as THREE.Color).setHex(cu.under);
+    } else {
+      this.cloudMat.uniforms.uOpacity.value = 0;
+    }
     this.scene.environment = this.envCache.get(id) ?? null;
   }
 
@@ -446,6 +542,7 @@ export class SkyRig {
   update(dt: number, carPos: THREE.Vector3, cameraPos: THREE.Vector3): void {
     this.elapsed += dt;
     this.domeMat.uniforms.uTime.value = this.elapsed;
+    this.cloudMat.uniforms.uTime.value = this.elapsed; // cloud drift
     this.dome.position.copy(cameraPos);
     this.addon.position.copy(cameraPos);
     sunDir(this.mood.sun.elevationDeg, this.mood.sun.azimuthDeg, this.tmpDir);

@@ -33,6 +33,12 @@ const SNOW_COUNT = 1200;
 /** Global wind drift (m/s) applied to rain streaks (baked into the shader). */
 const WIND_X = 2.4;
 const WIND_Z = 1.2;
+/** Base snow wind (m/s) + the car-relative coupling: flakes are light, so
+ *  they ride the relative wind at 0.75× the car's velocity — at speed the
+ *  snowstream visibly whips past (operator: weather "changes with speed"). */
+const SNOW_WIND_X = 1.6;
+const SNOW_WIND_Z = 0.9;
+const SNOW_COUPLING = 0.75;
 
 // ── rain shaders ─────────────────────────────────────────────────────────────
 // Vertex: integrate fall + wind off uTime, wrap the box around uCam (mod per
@@ -40,9 +46,19 @@ const WIND_Z = 1.2;
 // projected velocity in view space so streaks stay camera-facing from any
 // chase angle. Fragment: bluish-white with an end fade; NORMAL blending (not
 // additive) so the streaks read against both dark asphalt and bright skies.
+// Operator 2026-12-14: "rain and snow effects should be significantly
+// improved and should change according to speed." Rain answers speed three
+// ways: uDrift streams the drops past the car (integrated car-relative
+// offset — smooth through acceleration, no uTime×Δvel pops), uSpeed
+// stretches the streaks (~3.5× at 200 km/h), and the streak direction tilts
+// with the relative wind (horizontal component capped so they stay legible
+// at top speed).
 const RAIN_VERT = /* glsl */ `
 uniform float uTime;
 uniform vec3 uCam;
+uniform vec3 uDrift;
+uniform vec3 uVel;
+uniform float uSpeed;
 attribute vec3 aHead;
 attribute float aSpeed;
 attribute float aLen;
@@ -52,18 +68,35 @@ void main() {
   p.y -= aSpeed * uTime;
   p.x += ${WIND_X} * uTime;
   p.z += ${WIND_Z} * uTime;
+  p += uDrift;
   p.x = uCam.x + mod(p.x - uCam.x + ${HALF_W.toFixed(1)}, ${BOX_W.toFixed(1)}) - ${HALF_W.toFixed(1)};
   p.y = uCam.y + mod(p.y - uCam.y + ${HALF_H.toFixed(1)}, ${BOX_H.toFixed(1)}) - ${HALF_H.toFixed(1)};
   p.z = uCam.z + mod(p.z - uCam.z + ${HALF_D.toFixed(1)}, ${BOX_D.toFixed(1)}) - ${HALF_D.toFixed(1)};
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
-  vec3 vel = normalize(vec3(${WIND_X}, -aSpeed, ${WIND_Z}));
-  vec2 dir = (mat3(modelViewMatrix) * vel).xy;
+  vec2 hv = vec2(${WIND_X} - uVel.x, ${WIND_Z} - uVel.z);
+  float hl = length(hv);
+  if (hl > 20.0) hv *= 20.0 / hl;
+  vec3 vel = normalize(vec3(hv, -aSpeed));
+  // Operator 2026-12-14 ("fix the vertical rain"): projecting the world
+  // velocity into view XY leaves the streaks VERTICAL at speed — driving
+  // forward, the car-relative horizontal component lies along the view
+  // axis, so its screen projection is ~0. The true screen-space streak
+  // direction needs the perspective term: the displacement between two
+  // sample points crossed with the view depth (mv0.xy*mv1.z − mv1.xy*mv0.z),
+  // which folds in the radial streaming of drops past the chase camera.
+  vec4 mv1 = modelViewMatrix * vec4(p + vel * 0.06, 1.0);
+  vec2 dir = mv.xy * mv1.z - mv1.xy * mv.z;
   float dl = length(dir);
-  dir = dl > 0.0001 ? dir / dl : vec2(0.0, 1.0);
-  mv.xy += dir * (position.y * aLen) + vec2(-dir.y, dir.x) * (position.x * 0.06);
-  // Soft but never zero: a linear fade to 0 at the tips averaged the streak
-  // down below the old 1 px line's presence in first A/B review.
-  vFade = 0.35 + 0.65 * (1.0 - abs(position.y) * 2.0);
+  dir = dl > 0.0001 ? dir / dl : vec2(0.0, -1.0);
+  float stretch = 1.0 + uSpeed * 0.05;
+  mv.xy += dir * (position.y * aLen * stretch) + vec2(-dir.y, dir.x) * (position.x * 0.05);
+  // Operator 2026-12-14 ("weird rain"): the 0.35 tip floor + no near-field
+  // gate turned every drop into a hard white scratch — the camera box puts
+  // drops 1–3 m from the lens where a 1 m streak fills a third of the
+  // screen. Tips now fade to near-zero and the nearest few metres fade out
+  // entirely, so rain reads as falling streaks, not confetti.
+  vFade = (0.10 + 0.90 * (1.0 - abs(position.y) * 2.0))
+        * smoothstep(1.2, 4.5, -mv.z);
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -102,6 +135,29 @@ varying float vA;
 void main() {
   float ring = smoothstep(0.30, 0.04, abs(vD - 0.80));
   gl_FragColor = vec4(0.62, 0.74, 0.85, ring * vA * uOpacity);
+}
+`;
+
+// Snow: per-flake size + soft sprite via a tiny shader (PointsMaterial's
+// uniform size read every flake identical; the operator asked for the
+// weather to be "significantly improved"). uScale converts world-space
+// flake size to pixels the same way three's sizeAttenuation does
+// (scale / -mvZ), driven from the window size each frame.
+const SNOW_VERT = /* glsl */ `
+attribute float aSize;
+uniform float uScale;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_PointSize = aSize * (uScale / max(0.1, -mv.z));
+  gl_Position = projectionMatrix * mv;
+}
+`;
+const SNOW_FRAG = /* glsl */ `
+uniform sampler2D uMap;
+uniform float uOpacity;
+void main() {
+  vec4 t = texture2D(uMap, gl_PointCoord);
+  gl_FragColor = vec4(1.0, 1.0, 1.0, t.a * uOpacity);
 }
 `;
 
@@ -156,7 +212,7 @@ export class WeatherSystem {
   private readonly snowAmp = new Float32Array(SNOW_COUNT);
   private readonly snowFreq = new Float32Array(SNOW_COUNT);
   private readonly snowGeo: THREE.BufferGeometry;
-  private readonly snowMat: THREE.PointsMaterial;
+  private readonly snowMat: THREE.ShaderMaterial;
   private readonly snow: THREE.Points;
 
   private rainTarget = 0;
@@ -164,6 +220,14 @@ export class WeatherSystem {
   private rainIntensity = 0;
   private snowIntensity = 0;
   private time = 0;
+  // Speed-reactive state (operator 2026-12-14): smoothed car velocity from
+  // the carPos finite difference, the integrated rain drift offset, and the
+  // previous car position. All pre-allocated — zero per-frame allocations.
+  private readonly prevCar = new THREE.Vector3();
+  private readonly velInst = new THREE.Vector3();
+  private readonly carVel = new THREE.Vector3();
+  private readonly rainDrift = new THREE.Vector3();
+  private hasPrevCar = false;
   // Quality-tier density (§3.9 W10): fraction of the pre-allocated particles
   // that are simulated + drawn. Count shrink keeps the buffers untouched, so
   // a tier change is instant and allocation-free.
@@ -197,6 +261,9 @@ export class WeatherSystem {
         uTime: { value: 0 },
         uCam: { value: this.rainCam },
         uOpacity: { value: 0 },
+        uDrift: { value: this.rainDrift },
+        uVel: { value: this.carVel },
+        uSpeed: { value: 0 },
       },
       vertexShader: RAIN_VERT,
       fragmentShader: RAIN_FRAG,
@@ -248,14 +315,16 @@ export class WeatherSystem {
     this.splash.renderOrder = 10;
 
     // ── Snow ────────────────────────────────────────────────────────────────
-    this.snowMat = new THREE.PointsMaterial({
-      color: 0xffffff,
-      size: 0.28,
-      map: getFlakeTexture(),
+    this.snowMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: getFlakeTexture() },
+        uOpacity: { value: 0 },
+        uScale: { value: 300 },
+      },
+      vertexShader: SNOW_VERT,
+      fragmentShader: SNOW_FRAG,
       transparent: true,
-      opacity: 0,
       depthWrite: false,
-      sizeAttenuation: true,
     });
     this.snowMat.userData.shared = false; // per-instance: dispose() owns it
     const snowPos = new Float32Array(SNOW_COUNT * 3);
@@ -263,6 +332,11 @@ export class WeatherSystem {
     const snowAttr = new THREE.BufferAttribute(snowPos, 3);
     snowAttr.setUsage(THREE.DynamicDrawUsage);
     this.snowGeo.setAttribute('position', snowAttr);
+    // Per-flake size variation (0.14–0.40 m): the old PointsMaterial drew
+    // every flake at one size — a wall of identical dots.
+    const snowSize = new Float32Array(SNOW_COUNT);
+    for (let i = 0; i < SNOW_COUNT; i++) snowSize[i] = 0.14 + rnd() * 0.26;
+    this.snowGeo.setAttribute('aSize', new THREE.BufferAttribute(snowSize, 1));
     this.snow = new THREE.Points(this.snowGeo, this.snowMat);
     this.snow.frustumCulled = false; // same reason as rain
     this.snow.visible = false;
@@ -321,6 +395,24 @@ export class WeatherSystem {
     if (this.snowIntensity < 0.005) this.snowIntensity = this.snowTarget;
     this.time += dt;
 
+    // Speed-reactive state: smoothed car velocity from the carPos finite
+    // difference (clamped ±80 m/s so a reset teleport can't spike it; the
+    // lerp settles any residual over ~0.2 s). Feeds rain stretch/stream,
+    // snow drift and the splash rate — the operator's "changes with speed".
+    let speed = 0;
+    if (carPos) {
+      if (!this.hasPrevCar) { this.prevCar.copy(carPos); this.hasPrevCar = true; }
+      const invDt = dt > 1e-4 ? 1 / dt : 0;
+      this.velInst.set(
+        THREE.MathUtils.clamp((carPos.x - this.prevCar.x) * invDt, -80, 80),
+        THREE.MathUtils.clamp((carPos.y - this.prevCar.y) * invDt, -80, 80),
+        THREE.MathUtils.clamp((carPos.z - this.prevCar.z) * invDt, -80, 80),
+      );
+      this.carVel.lerp(this.velInst, Math.min(1, dt * 5));
+      this.prevCar.copy(carPos);
+      speed = this.carVel.length();
+    }
+
     const cx = cameraPos.x;
     const cy = cameraPos.y;
     const cz = cameraPos.z;
@@ -330,12 +422,19 @@ export class WeatherSystem {
       const ru = this.rainMat.uniforms;
       ru.uTime.value = this.time;
       this.rainCam.set(cx, cy, cz);
+      // 0.72 read as white confetti against the night skyline (operator:
+      // "weird rain") — back to the 0.55 base; the speed stretch/stream and
+      // the softened tips carry the improvement, not raw alpha.
       ru.uOpacity.value = 0.55 * this.rainIntensity;
-      // Splash decals ride the slick road just under the car.
+      ru.uSpeed.value = speed;
+      // Stream the drops past the car (integrated, so acceleration is smooth).
+      this.rainDrift.addScaledVector(this.carVel, -dt);
+      // Splash decals ride the slick road just under the car; tire spray
+      // scales with speed (0.5× parked → full at ~35 m/s).
       this.splash.visible = true;
       const su = this.splashMat.uniforms;
       su.uTime.value = this.time;
-      su.uOpacity.value = 1.0 * this.rainIntensity;
+      su.uOpacity.value = this.rainIntensity * (0.5 + 0.5 * Math.min(1, speed / 35));
       // Chassis origin rides ~0.65 m above the road; drop the ring plane onto it.
       if (carPos) this.splash.position.set(carPos.x, carPos.y - 0.62, carPos.z);
       else this.splash.position.set(cx, cy - 3.4, cz);
@@ -346,26 +445,39 @@ export class WeatherSystem {
 
     if (this.snowIntensity > 0) {
       this.snow.visible = true;
-      this.snowMat.opacity = 0.9 * this.snowIntensity;
+      this.snowMat.uniforms.uOpacity.value = 0.9 * this.snowIntensity;
+      // Pixel scale for the size-attenuated point sprite (three's own
+      // formula: 0.5 × buffer height; DPR capped like the renderer's).
+      this.snowMat.uniforms.uScale.value =
+        0.5 * window.innerHeight * Math.min(window.devicePixelRatio || 1, 2);
+      // Speed gusts: sway amplitude + frequency ride the car speed, and the
+      // flakes drift with wind − 0.75× car velocity (light flakes ride the
+      // relative wind — at speed the snowstream whips past the car).
+      const speedN = Math.min(1, speed / 40);
+      const swayK = 1 + speedN * 0.9;
+      const gustK = 1 + speedN * 1.6;
       const pos = this.snowGeo.attributes.position.array as Float32Array;
       const anchor = this.snowAnchor;
       const t = this.time;
       for (let i = 0; i < this.activeSnow; i++) {
         const i3 = i * 3;
-        // Integrate the anchor (fall); drift is a sine offset applied at write
-        // time so wrapping only ever moves the anchor.
+        // Integrate the anchor (fall + wind drift); sway is a sine offset
+        // applied at write time so wrapping only ever moves the anchor.
         let x = anchor[i3];
         let y = anchor[i3 + 1] - this.snowSpeed[i] * dt;
         let z = anchor[i3 + 2];
+        const gust = Math.sin(t * 0.31 + this.snowPhase[i]) * 0.8;
+        x += (SNOW_WIND_X + gust - this.carVel.x * SNOW_COUPLING) * dt;
+        z += (SNOW_WIND_Z - gust * 0.6 - this.carVel.z * SNOW_COUPLING) * dt;
         if (x - cx > HALF_W) x -= BOX_W; else if (x - cx < -HALF_W) x += BOX_W;
         if (y - cy > HALF_H) y -= BOX_H; else if (y - cy < -HALF_H) y += BOX_H;
         if (z - cz > HALF_D) z -= BOX_D; else if (z - cz < -HALF_D) z += BOX_D;
         anchor[i3] = x; anchor[i3 + 1] = y; anchor[i3 + 2] = z;
         // Sine-wave sway: phase + amplitude per flake, gentler on z.
-        const sway = Math.sin(t * this.snowFreq[i] + this.snowPhase[i]) * this.snowAmp[i];
+        const sway = Math.sin(t * this.snowFreq[i] * gustK + this.snowPhase[i]) * this.snowAmp[i] * swayK;
         pos[i3] = x + sway;
         pos[i3 + 1] = y;
-        pos[i3 + 2] = z + Math.cos(t * this.snowFreq[i] * 0.8 + this.snowPhase[i]) * this.snowAmp[i] * 0.6;
+        pos[i3 + 2] = z + Math.cos(t * this.snowFreq[i] * 0.8 * gustK + this.snowPhase[i]) * this.snowAmp[i] * 0.6 * swayK;
       }
       this.snowGeo.attributes.position.needsUpdate = true;
     } else {

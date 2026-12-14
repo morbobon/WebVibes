@@ -65,6 +65,11 @@ export interface TrackDef {
    * ranges, 0 = flat city ground at road level. Default 1 when omitted.
    */
   terrainAmp?: number;
+  /** Operator 2026-12-14 ("terrain and track need to VARY also in height over
+   *  the courses - limited in the city, but still"): course elevation amplitude
+   *  in metres. Integer-cycle harmonics of the loop parameter ride the spine,
+   *  the ribbon, the colliders and the corridor terrain plane together. */
+  elevAmp?: number;
   /** t-ranges overriding the default asphalt→gravel shoulder split. */
   surfaces: { t0: number; t1: number; surface: SurfaceId }[];
 }
@@ -103,6 +108,7 @@ export const MOUNTAINS: TrackDef = {
   maxBank: (12 * Math.PI) / 180,
   pinesPerChunk: 55,
   rocksPerChunk: 25,
+  elevAmp: 9, // alpine climbs: crests and dips across the lap
   surfaces: [],
 };
 
@@ -137,6 +143,7 @@ export const CITY_LIGHTS: TrackDef = {
   pinesPerChunk: 0,          // no alpine scatter — the city builder takes over
   rocksPerChunk: 0,
   terrainAmp: 0,             // flat downtown ground at road level
+  elevAmp: 1.2,              // "limited in the city, but still": gentle crests
   surfaces: [{ t0: 0, t1: 1, surface: 'wet' }], // rain-slicked downtown
 };
 
@@ -171,6 +178,7 @@ export const THE_BAY: TrackDef = {
   pinesPerChunk: 0,
   rocksPerChunk: 0,
   terrainAmp: 0.3,              // coastal dunes, not ranges
+  elevAmp: 3,                    // coastal rollers along the shore road
   surfaces: [{ t0: 0.5, t1: 1, surface: 'wet' }], // sea spray over the coast half
 };
 
@@ -203,6 +211,7 @@ export const HIGHLAND: TrackDef = {
   pinesPerChunk: 0,
   rocksPerChunk: 0,
   terrainAmp: 0.7,              // rolling hills, hedgerow country
+  elevAmp: 5.5,                  // farm-country crests over the lap
   surfaces: [
     { t0: 0, t1: 0.5, surface: 'gravel' },
     { t0: 0.5, t1: 1, surface: 'dirt' },
@@ -238,6 +247,7 @@ export const NORDIC: TrackDef = {
   pinesPerChunk: 0,
   rocksPerChunk: 0,
   terrainAmp: 0.9,              // the pass climbs
+  elevAmp: 4.5,                  // pass climbs and valley dips
   surfaces: [
     { t0: 0, t1: 0.55, surface: 'snow' },
     { t0: 0.55, t1: 0.72, surface: 'ice' },   // frozen lake crossing
@@ -275,6 +285,7 @@ export const DESERT: TrackDef = {
   pinesPerChunk: 0,
   rocksPerChunk: 0,
   terrainAmp: 0.45,              // mesas and dunes, not ranges
+  elevAmp: 2.5,                  // long dune rollers along the course
   surfaces: [
     { t0: 0, t1: 0.82, surface: 'asphalt' },
     { t0: 0.82, t1: 1, surface: 'dirt' },  // sandy shoulder

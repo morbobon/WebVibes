@@ -356,6 +356,8 @@ for (const m of [rivalHeadMat, rivalTailMat]) applyLensShade(m);
 const _m = new THREE.Matrix4();
 const _qBase = new THREE.Quaternion();
 const _qSpin = new THREE.Quaternion();
+const _qSteer = new THREE.Quaternion();
+const _upAxis = new THREE.Vector3(0, 1, 0);
 const _p = new THREE.Vector3();
 const _off = new THREE.Vector3();
 const _one = new THREE.Vector3(1, 1, 1);
@@ -441,6 +443,9 @@ export class RivalFleet {
     // the mood gate opens; place() rides each chassis pose, target included).
     for (let i = 0; i < count; i++) {
       const l = new THREE.SpotLight(0xffe9c4, 0, 30, 0.5, 0.6, 1.6);
+      // Layer 1 (world/roadside only) — same sourceless-roof-beam guard as
+      // the hero rig: a rival's cone must not paint a neighbour's roofline.
+      l.layers.set(1);
       l.visible = false;
       const t = new THREE.Object3D();
       this.scene.add(l, t);
@@ -979,12 +984,18 @@ export class RivalFleet {
     this.tailInst!.setMatrixAt(idx, _m);
 
     _qSpin.setFromAxisAngle(_xAxis, r.wheelSpin);
-    _qSpin.premultiply(_qBase); // attitude, then spin about the (turned) axle
     for (let w = 0; w < 4; w++) {
       const [wx, wz] = WHEEL_OFFSETS[w];
       _off.set(wx, 0.33, wz).applyQuaternion(_qBase);
       _p.set(x + _off.x, y + _off.y, z + _off.z);
-      _m.compose(_p, _qSpin, _one);
+      // Operator 2026-12-14 ("wheels are not turning"): spin-only baking left
+      // the fronts dead straight through corners. Hero-rig composition order:
+      // attitude × steer (local Y) × spin (turned axle X); w<2 = front axle.
+      _qSteer.setFromAxisAngle(
+        _upAxis, w < 2 ? (r.veh.controller.wheelSteering(w) ?? 0) : 0,
+      );
+      _qSteer.multiply(_qSpin).premultiply(_qBase);
+      _m.compose(_p, _qSteer, _one);
       this.wheelInst!.setMatrixAt(idx * 4 + w, _m);
       this.rimInst!.setMatrixAt(idx * 4 + w, _m);
     }

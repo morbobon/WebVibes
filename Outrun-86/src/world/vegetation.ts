@@ -167,6 +167,7 @@ interface Candidate {
   x: number; y: number; z: number;
   lat: number;   // signed lateral of the cell (for heightAt's corridor blend)
   bank: number;  // superelevation of the cell's spine sample
+  elev: number;  // course elevation of the cell's spine sample (m)
   params: ZoneParams;
   // PHASE 20: zone-field gate for the ~6% warm-tinted broadleaf minority —
   // false inside snowfield/tundra bands so autumn hues never break the snow
@@ -771,12 +772,13 @@ function buildCandidates(
         );
         const x = sm.x + sm.sx * lat + jA * sm.tx;
         const z = sm.z + sm.sz * lat + jA * sm.tz;
-        if (slopeAt(x, z, def, lat, sm.bank) > SLOPE_MAX) continue;
+        if (slopeAt(x, z, def, lat, sm.bank, sm.elev) > SLOPE_MAX) continue;
         out.push({
           x, z,
-          y: heightAt(x, z, def, lat, sm.bank),
+          y: heightAt(x, z, def, lat, sm.bank, sm.elev),
           lat, bank: sm.bank,
           params,
+          elev: sm.elev,
           warmOk: zoneAt(def.id, sm.t).kind !== 'snowfield'
                  && zoneAt(def.id, sm.t).kind !== 'tundra',
         });
@@ -877,7 +879,7 @@ function placeOne(
   // 1.5·√2 ≈ 2.12 m keeps every instance ≥ corridorHalf + 2 off the ribbon).
   const jx = (rnd() - 0.5) * 3.0, jz = (rnd() - 0.5) * 3.0;
   const x = c.x + jx, z = c.z + jz;
-  const h = heightAt(x, z, def, c.lat, c.bank); // re-evaluate at the jittered spot
+  const h = heightAt(x, z, def, c.lat, c.bank, c.elev); // re-evaluate at the jittered spot
   const P = c.params;
   switch (key) {
     case 'grass': {
@@ -1012,7 +1014,7 @@ function placeFar(
 ): void {
   const jx = (rnd() - 0.5) * 3.0, jz = (rnd() - 0.5) * 3.0;
   const x = c.x + jx, z = c.z + jz;
-  const h = heightAt(x, z, def, c.lat, c.bank);
+  const h = heightAt(x, z, def, c.lat, c.bank, c.elev);
   const P = c.params;
   const [t0, t1] = P.treeScale;
   const s = THREE.MathUtils.lerp(t0, t1, rnd()) * (isBroad ? 1.05 : 0.95);

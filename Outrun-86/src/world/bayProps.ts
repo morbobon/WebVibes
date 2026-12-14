@@ -154,7 +154,7 @@ export function buildBayPropsChunk(
         );
     const x = sm.x + sm.sx * lat;
     const z = sm.z + sm.sz * lat;
-    const y = heightAt(x, z, def, lat, sm.bank) - 0.1;
+    const y = heightAt(x, z, def, lat, sm.bank, sm.elev) - 0.1;
     const scale = 0.8 + rnd() * 0.5;
     q.setFromAxisAngle(up, rnd() * Math.PI * 2);
     pos.set(x, y, z);
@@ -182,7 +182,7 @@ export function buildBayPropsChunk(
     const lat = THREE.MathUtils.lerp(def.terrainHalfWidth - 14, def.terrainHalfWidth - 2, rnd());
     const x = sm.x + sm.sx * lat;
     const z = sm.z + sm.sz * lat;
-    const y = heightAt(x, z, def, lat, sm.bank) - 0.05;
+    const y = heightAt(x, z, def, lat, sm.bank, sm.elev) - 0.05;
     q.setFromAxisAngle(up, rnd() * Math.PI * 2);
     pos.set(x, y, z);
     const s = 0.6 + rnd() * 0.8;

@@ -412,8 +412,10 @@ const _zero = new THREE.Vector3(0, 0, 0); // hidden tail slot: degenerate scale
 const _mShadow = new THREE.Matrix4();
 const _shadowScale = new THREE.Vector3(1.35, 1, 2.6);
 const _qBase = new THREE.Quaternion();
+const _qSteer = new THREE.Quaternion();
 const _v1 = new THREE.Vector3();
 const _xAxis = new THREE.Vector3(1, 0, 0);
+const _upAxis = new THREE.Vector3(0, 1, 0);
 const _col = new THREE.Color();
 const WHEEL_OFFSETS: readonly (readonly [number, number])[] =
   [[-0.82, -1.3], [0.82, -1.3], [-0.82, 1.3], [0.82, 1.3]];
@@ -607,7 +609,7 @@ export class TrafficFleet {
         const lat = spine.def.roadWidth / 2 + 1.2;
         xs.push(sm.x + sm.sx * lat);
         zs.push(sm.z + sm.sz * lat);
-        ys.push(0.02 + Math.sin(sm.bank) * lat);
+        ys.push(0.02 + Math.sin(sm.bank) * lat + sm.elev);
       }
       const n = this.lightIdx.length;
       if (n > 0) {
@@ -953,12 +955,19 @@ export class TrafficFleet {
       this.trimInst!.setMatrixAt(i, _m);
 
       _qSpin.setFromAxisAngle(_xAxis, c.wheelSpin);
-      _qSpin.premultiply(_qBase); // attitude, then spin about the (turned) axle
       for (let w = 0; w < 4; w++) {
         const [wx, wz] = WHEEL_OFFSETS[w];
         _off.set(wx, 0.32, wz).applyQuaternion(_qBase);
         _p.set(x + _off.x, y + _off.y, z + _off.z);
-        _m.compose(_p, _qSpin, _one);
+        // Operator 2026-12-14 ("wheels are not turning"): the fleet baked
+        // spin only, so front wheels stayed dead straight through corners.
+        // Composition matches the hero rig: attitude × steer (about local
+        // Y) × spin (about the turned axle X); w<2 = front axle (−Z nose).
+        _qSteer.setFromAxisAngle(
+          _upAxis, w < 2 ? (c.veh.controller.wheelSteering(w) ?? 0) : 0,
+        );
+        _qSteer.multiply(_qSpin).premultiply(_qBase);
+        _m.compose(_p, _qSteer, _one);
         this.wheelInst!.setMatrixAt(i * 4 + w, _m);
         this.rimInst!.setMatrixAt(i * 4 + w, _m);
       }

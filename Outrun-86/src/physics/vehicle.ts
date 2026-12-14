@@ -92,7 +92,7 @@ const FORWARD_LOCAL = new THREE.Vector3(0, 0, -1);
 // Right-hand axis of the chassis (local +X) — spike pull + pit knock direction.
 const RIGHT_LOCAL = new THREE.Vector3(1, 0, 0);
 // placeAt() ribbon-frame scratch (zero-alloc house rule).
-const _placeFrame: RibbonFrame = { x: 0, z: 0, tx: 0, tz: 0, sx: 0, sz: 0, bank: 0 };
+const _placeFrame: RibbonFrame = { x: 0, z: 0, tx: 0, tz: 0, sx: 0, sz: 0, bank: 0, elev: 0 };
 
 export class RapierVehicle {
   readonly chassis: RAPIER.RigidBody;
@@ -145,7 +145,7 @@ export class RapierVehicle {
 
     this.chassis = physics.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(start.pos.x, 1.0, start.pos.z)
+        .setTranslation(start.pos.x, 1.0 + track.samples[this.hint].elev, start.pos.z)
         .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
         .setLinearDamping(KNOBS.linearDamping),
     );
@@ -555,7 +555,10 @@ export class RapierVehicle {
     const idx = Math.max(index, this.track.def.spawnIndex);
     const { pos, yaw } = this.track.poseAt(idx);
     const q = new THREE.Quaternion().setFromAxisAngle(UP, yaw);
-    this.chassis.setTranslation({ x: pos.x, y: 1.0, z: pos.z }, true);
+    // Course elevation: the ribbon climbs and dips now (operator 2026-12-14),
+    // so a respawn at flat y=1.0 would start INSIDE the trimesh on any crest
+    // and tunnel straight through the world.
+    this.chassis.setTranslation({ x: pos.x, y: 1.0 + this.track.samples[idx].elev, z: pos.z }, true);
     this.chassis.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.chassis.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.chassis.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -599,7 +602,7 @@ export class RapierVehicle {
     // is ABOVE them) and ride under the road with the roof poking through,
     // where queued cars climb onto it (operator 2026-12-14: civvies sunk in
     // the road / stacked under the ribbon on the bay's banked edge lanes).
-    const y = 0.75 + Math.sin(_placeFrame.bank) * lateral;
+    const y = 0.75 + Math.sin(_placeFrame.bank) * lateral + _placeFrame.elev;
     this.chassis.setTranslation({ x, y, z }, true);
     this.chassis.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.chassis.setLinvel({ x: 0, y: 0, z: 0 }, true);

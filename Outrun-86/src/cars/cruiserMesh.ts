@@ -204,6 +204,20 @@ for (const g of [BODY_GEO, GLASS_GEO, CHROME_GEO, HEAD_GEO, TAIL_GEO, BAR_GEO, L
   g.userData.shared = true;
 }
 
+/** Operator 2026-12-14 ("fix lego-lights on the cop cars"): the flat box
+ *  strobes read as plastic bricks parked on the roofline. A lying capsule
+ *  reads as a lens tube; the dark bar beneath (BAR_GEO here, an added
+ *  housing on the GLB path in ai/police.ts) completes the fixture read. */
+let strobeGeoCache: THREE.BufferGeometry | null = null;
+export function getStrobeGeo(): THREE.BufferGeometry {
+  if (!strobeGeoCache) {
+    strobeGeoCache = new THREE.CapsuleGeometry(0.085, 0.34, 4, 10);
+    strobeGeoCache.rotateZ(Math.PI / 2); // lie along X, the bar axis
+    strobeGeoCache.userData.shared = true;
+  }
+  return strobeGeoCache;
+}
+
 /** Cruiser facing local −Z; lightbar halves driven by the shared strobe mats.
  *  Children are internal (titleScreen.ts / ai/police.ts only move the group). */
 export function buildCruiserMesh(mats: CruiserMats): THREE.Group {
@@ -215,8 +229,8 @@ export function buildCruiserMesh(mats: CruiserMats): THREE.Group {
   // Lightbar sits on the roof line; the strobe halves ride the shared mats.
   const bar = new THREE.Mesh(BAR_GEO, DARK_MAT);
   bar.position.set(0, 1.33, 0.15);
-  const rl = new THREE.Mesh(LAMP_GEO, mats.red); rl.position.set(-0.34, 1.37, 0.15);
-  const bl = new THREE.Mesh(LAMP_GEO, mats.blue); bl.position.set(0.34, 1.37, 0.15);
+  const rl = new THREE.Mesh(getStrobeGeo(), mats.red); rl.position.set(-0.34, 1.37, 0.15);
+  const bl = new THREE.Mesh(getStrobeGeo(), mats.blue); bl.position.set(0.34, 1.37, 0.15);
   // Contact disc: the ground shadow the sun map stops casting at dusk/night
   // (operator round 3). Mesh is ground-referenced (tyre bottoms at y=0), so
   // the disc lands under the tyres at any pose.

@@ -6,7 +6,7 @@ import { TRACKS, type TrackDef } from './world/trackDef';
 import { buildTerrainChunk, fbm, heightAt } from './world/terrain';
 import { buildPropsChunk } from './world/props';
 import { loadWorldProps } from './world/propAssets';
-import { buildCityPropsChunk } from './world/cityProps';
+import { buildCityPropsChunk, setStreetStreakRain } from './world/cityProps';
 import { buildBayPropsChunk } from './world/bayProps';
 import { buildHighlandPropsChunk } from './world/highlandProps';
 import { buildNordicPropsChunk } from './world/nordicProps';
@@ -14,7 +14,7 @@ import { buildDesertPropsChunk } from './world/desertProps';
 import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
 import { updateOcean } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
-import { addRidgeImpostor, ridgeSetMood } from './render/effects/impostors';
+import { addRidgeImpostor, ridgeSetMood, setSkirtMood } from './render/effects/impostors';
 import { SkyRig, type MoodId } from './render/sky';
 import { RenderKit } from './render/renderer';
 import { ChaseCam } from './render/cameraRig';
@@ -29,6 +29,7 @@ import { Car } from './cars/controller';
 import { applyEnvironment } from './cars/environment'; // phase 18 car IBL bake
 import { loadCarBank, getCarBank } from './cars/glbCars'; // phase 23 GLB fleets
 import { applyCarNightResponse } from './cars/carFill';  // night-city crop: mood env response
+import { ReflectionProbe } from './cars/reflectionProbe'; // operator: live reflection map, car paint
 import { HandlingLab } from './dev/lab';
 import { TrafficFleet, type TrafficPlayer } from './ai/traffic';
 import { RivalFleet, type RivalPersonality } from './ai/rivals';
@@ -94,6 +95,10 @@ async function boot(): Promise<void> {
   reflectUniforms.tReflect.value = kit.reflectTexture; // phase 14 wet-road mirror RT
   reflectUniforms.tSsr.value = kit.ssrTexture; // phase 17 SSR march target
   window.addEventListener('resize', () => kit.resize());
+  // Live reflection probe for the car paint (operator 2026-12-14: "use a
+  // reflection map for the hero and opponent cars"). Assigned once the hero
+  // exists below; applyMood + the render loop guard on null.
+  let reflectProbe: ReflectionProbe | null = null;
 
   // ── world: spine + chunk ring (TDD §4) ────────────────────────────────────
   // Phase 24: the title screen is a view of CITY at sunset (operator) — boot
@@ -117,6 +122,11 @@ async function boot(): Promise<void> {
     // with a seam-safe crossfade; ≤6 instanced draws/chunk. Wind sway is one
     // shared-uniform float write in updateWind (zero per-frame allocations).
     if (def.id !== 'drag') group.add(buildVegetationChunk(def, sp, chunkIndex));
+    // Headlight-beam layer: car-light spots ride layer 1 (controller.ts /
+    // rivals.ts) so beams pool on road + roadside dressing only. Cars stay
+    // layer 0 and never catch a stray cone (operator: sourceless roof
+    // highlights beside the hero). Layer 0 stays on for camera visibility.
+    group.traverse((o) => o.layers.enable(1));
     return {
       group,
       colliders: [...road.colliders, ...terrain.colliders],
@@ -140,6 +150,10 @@ async function boot(): Promise<void> {
   const applyMood = (id: MoodId): void => {
     sky.setMood(id);
     ridgeSetMood(ridge, id);
+    // Operator backdrop crop 2026-12-14: skirt disc + valley wall grade with
+    // the mood (ground tone pulled toward the fog colour) so the horizon band
+    // reads in the fog family instead of static dark olive.
+    setSkirtMood(plain, wall, id);
     kit.setMoodHaze(id); // phase 18: retint/re-strength the horizon haze bands
     // Phase 18 — car realism pass: H's gradient+sun-glow bake becomes the
     // scene IBL (clearcoat glints, wet-road streaks) AFTER sky.setMood so it
@@ -156,6 +170,8 @@ async function boot(): Promise<void> {
     // mood-scaled env bump on registered paint (carFill.ts): night 1, twilight
     // 0.55, day moods untouched.
     applyCarNightResponse(id === 'night' ? 1 : id === 'twilight' ? 0.55 : 0);
+    // Mood/track change → the probe's next sweep picks up the new sky/world.
+    reflectProbe?.invalidate();
   };
   // Phase 7: ground skirt + valley-wall ring. The terrain strips stop at
   // terrainHalfWidth and beyond them the sky showed through ("the low terrain
@@ -209,14 +225,15 @@ async function boot(): Promise<void> {
     let lo = Infinity;
     let hi = -Infinity;
     for (const sm of spine.samples) {
-      const y = heightAt(sm.x, sm.z, spine.def, 0, 0);
+      const y = heightAt(sm.x, sm.z, spine.def, 0, 0); // elev excluded on purpose
       if (y < lo) lo = y;
       if (y > hi) hi = y;
     }
     reflectRange = hi - lo;
-    // The spine centreline is flat on every track (elevation lives in the
-    // terrain beside the road), so the mirror plane is safe everywhere; the
-    // per-frame slick-surface test below decides when the pass actually runs.
+    // The gate measures LATERAL flatness (course elevation deliberately
+    // excluded: the spine now climbs and dips, operator 2026-12-14). The
+    // mirror plane follows the car per frame (renderReflection's planeH =
+    // car.renderPos.y − 0.6), so the ride's elevation never skews the mirror.
     // Operator wet-road rule (2026-12-14): rain-only kit, and when it IS
     // raining the read goes UP — 0.5 → 0.75 on flat spines ("more visible
     // when it IS raining").
@@ -254,6 +271,10 @@ async function boot(): Promise<void> {
 
   const vehicle = new RapierVehicle(physics, spine);
   const car = new Car(scene, vehicle);
+  // Reflection probe: progressive cube sweep around the hero (one face per
+  // frame every 2.5 s) PMREM'd into the registered car-paint envMap
+  // (carFill.ts). The hero hides during capture; rivals stay in the shot.
+  reflectProbe = new ReflectionProbe(kit.renderer, scene, car.group);
   // Handling lab (AAA_PLAN phase 0): inert tuning harness — the sim loop only
   // reads `hold`. Poked via window.__outrun.lab.
   const lab = new HandlingLab({ vehicle, getSpine: () => spine, getRing: () => ring });
@@ -868,6 +889,8 @@ async function boot(): Promise<void> {
       if (wantPads !== padsShown) { padsShown = wantPads; touch.setVisible(wantPads); }
 
       car.applyRenderPose(alpha);
+      // Reflection probe sweep (one face/frame; PMREM swap on completion).
+      reflectProbe?.update(frameDt, car.renderPos);
       if (mode === 'title') {
         car.idleBob(title.elapsed); // §3.7 suspension breathing
         title.update(frameDt);      // owns the camera while active
@@ -882,6 +905,7 @@ async function boot(): Promise<void> {
       ridge.position.set(camera.position.x, ridge.position.y, camera.position.z);
       weather.update(frameDt, camera.position, car.renderPos); // particles follow the car; splash rides the road under it
       oceanT += frameDt;
+      reflectUniforms.uTime.value = oceanT; // wet-road reflection bump drift
       updateOcean(oceanT);
       updateWind(oceanT); // vegetation wind — shares the monotonic world-anim clock
       // Phase 18 FX — flare gate → haze → skidmarks → smoke. Reads the current
@@ -1014,11 +1038,20 @@ async function boot(): Promise<void> {
       // source on the ribbon, not two. Res-ladder shed falls SSR back to the
       // exact planar mirror.
       const ssrOn = slick && ssrStrength > 0.001 && !kit.shedActive;
-      const reflectTarget = slick && !ssrOn ? reflectGate : 0;
+      // Operator 2026-12-14 ("increase reflection when its raining"): the kit
+      // used to run at a flat constant whenever it was on; the read now scales
+      // with the shower — light rain keeps the tuned 0.45 SSR / 0.75 mirror,
+      // a full downpour reaches ~1.2× (still under the 0.55 SSR close-up
+      // verdict that read milky, per the phase-17 note).
+      const rainBoost = 0.85 + 0.35 * weather.rainLevel;
+      // Street-light road streaks ride the same rain truth (operator: the
+      // dry-dusk wash on the edge line).
+      setStreetStreakRain(weather.rainLevel);
+      const reflectTarget = slick && !ssrOn ? reflectGate * rainBoost : 0;
       reflectStrength += (reflectTarget - reflectStrength) * Math.min(1, frameDt * 3);
       const du = kit.drawSize;
       reflectUniforms.uResolution.value.set(du.x, du.y);
-      reflectUniforms.uSsrStrength.value = ssrOn ? ssrStrength : 0;
+      reflectUniforms.uSsrStrength.value = ssrOn ? ssrStrength * rainBoost : 0;
       kit.setSsrActive(ssrOn);
       if (reflectStrength > 0.001) {
         reflectUniforms.uReflectStrength.value = reflectStrength;
