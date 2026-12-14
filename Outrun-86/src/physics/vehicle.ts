@@ -8,8 +8,12 @@ import type { RibbonFrame, TrackSpine } from '../world/track';
 // Feel knobs (TDD §5.1) — data, not code: Week-2 tuning happens here, in the
 // browser, with telemetry. Exposed on window.__outrun for live poking.
 export const KNOBS = {
-  engineForce: 4200,   // N per rear wheel at full throttle, low speed (RWD)
-  dragQuad: 0.22,      // quadratic drag coefficient
+  engineForce: 5200,   // N per rear wheel at full throttle, low speed (RWD)
+  // 2026-12-15 operator: "make the car a bit faster" — engine +24% (4200 →
+  // 5200) for punch at every speed, dragQuad −0.02 (0.22 → 0.20) so the top
+  // end climbs too. Profile engineMul/vmax caps untouched (arcade 1.25/100,
+  // sim 1/80): dry top ends land ~280 km/h arcade / ~230 km/h sim.
+  dragQuad: 0.20,      // quadratic drag coefficient
   dragRoll: 200,       // constant rolling resistance (N)
   // Rapier's brake is a velocity damper whose impulse is capped per step; these
   // are impulse caps in N·s, not newtons. ~60 ≈ 1 g of speed-independent decel.
@@ -20,10 +24,12 @@ export const KNOBS = {
   // back out of a spin or off a wall. Weaker than the forward engine and
   // speed-capped — a manoeuvre gear, not a racing one. AI/traffic/countdown
   // never set allowReverse, so their brake behaviour is byte-for-byte unchanged.
-  reverseForce: 1800,  // N per rear wheel at full reverse (vs engineForce 4200)
-  reverseVmax: 5,      // m/s (~18 km/h) reverse speed cap
+  // 2026-12-15 operator: "speed up reverse" — force ~+80% (1800 → 3200),
+  // cap 5 → 8 m/s (~29 km/h), ramp 2× stiffer (0.25 → 0.125 s to full).
+  reverseForce: 3200,  // N per rear wheel at full reverse (vs engineForce 5200)
+  reverseVmax: 8,      // m/s (~29 km/h) reverse speed cap
   reverseEnter: 0.5,   // m/s: at/below this (or already backing) the pedal flips to reverse
-  revRampK: 4,         // 1/s reverse ease-in (~0.25 s); ramp-out runs 2× faster
+  revRampK: 8,         // 1/s reverse ease-in (~0.125 s); ramp-out runs 2× faster
   // Phase 3 — catchable handbrake drift (lab-tuned, r2 set @ 25 m/s entry):
   // 80 N·s pull, ramped in over ~1/hbRampK s (a human pull, not a step); the
   // rear-μ floor and spin governor now live in the handling PROFILES below.

@@ -561,3 +561,34 @@ the memory was correct, and the regression was found and fixed
   m/s both profiles — max β ≤ 0.139, 0 flips, straight-line β 0.000;
   tsc strict clean.
 
+### Pace bump — faster car + faster reverse (operator 2026-12-15:
+### "Make the car a bit faster and speed up reverse") — landed
+
+- **Forward:** `engineForce` 4200 → 5200 N/wheel (+24% punch at every
+  speed), `dragQuad` 0.22 → 0.20 so the top end climbs too. Profile
+  caps untouched (arcade engineMul 1.25 / vmax 100, sim 1 / 80) — dry
+  top ends land ~280 km/h arcade / ~230 km/h sim.
+- **Reverse:** `reverseForce` 1800 → 3200 N/wheel, `reverseVmax` 5 → 8
+  m/s (~29 km/h), `revRampK` 4 → 8 (0.125 s ease-in). AI/traffic/
+  countdown still never set `allowReverse` — their brake is untouched.
+- **Verification (drag strip, dry):** arcade 0→30 m/s in 4.0 s (was
+  5.0), 49 m/s @ 8 s (was 42); simulation 0→30 in 5.4 s (was 6.7);
+  rear slip ≤ 0.02 both. Reverse from standstill: −5 m/s in 1.9 s,
+  asymptotes the 8 m/s cap from below (taper works, no overshoot).
+
+### Street Objects Pack removed (operator 2026-12-15: "remove the
+### street-objects.glb again") — landed
+
+- **What went:** `public/models/props/street/` (26.9 MB GLB +
+  asset.json), `src/world/streetObjects.ts`, the main.ts wiring (boot
+  race + city/bay chunk add), and the manifest.json credit entry.
+  The 2026-12-14 street-furniture dressing is gone; road-signs/gantry
+  dressing is untouched.
+- **Why the whole wiring, not just the file:** the loader degrades
+  gracefully on a missing GLB, but a dangling fetch would 404 on every
+  boot and break the zero-console-errors gate — clean removal beats a
+  silent 404.
+- **Verification:** fresh boot — 0 console errors, ZERO network
+  requests matching "street"; city + bay chunk rebuild clean (0
+  errCount, no flips); tsc strict clean.
+
