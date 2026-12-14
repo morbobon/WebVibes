@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
+import { getContactGeometry, makeCarContactMaterial } from '../world/lightPool';
 
 // Contact shadow pool (operator 2026-12-14 round 3): lightPool's shared
 // radial kit — the sun shadow-map dies at dusk/night and ungrounded cars
 // read as floating. One module-level material for every cruiser.
-const CONTACT_MAT = makeContactMaterial(0.62); // operator: cars read ungrounded
+// Round 4: car-kit texture (slow falloff) — the prop radial's margin was too
+// faint to read on lit roads; police share the AI fleets' grounding read.
+const CONTACT_MAT = makeCarContactMaterial(0.66);
 
 // Shared police-cruiser look (TDD §3.7 title props + §5.2 pursuit units):
 // one mesh builder and ONE pair of strobe materials, so every lightbar on
@@ -235,8 +237,8 @@ export function buildCruiserMesh(mats: CruiserMats): THREE.Group {
   // (operator round 3). Mesh is ground-referenced (tyre bottoms at y=0), so
   // the disc lands under the tyres at any pose.
   const contact = new THREE.Mesh(getContactGeometry(), CONTACT_MAT);
-  contact.scale.set(1.4, 1, 2.7);
-  contact.position.y = 0.03;
+  contact.scale.set(1.5, 1, 2.85);
+  contact.position.y = 0.045;
   group.add(
     body,
     new THREE.Mesh(GLASS_GEO, GLASS_MAT),

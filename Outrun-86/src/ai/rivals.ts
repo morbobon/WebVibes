@@ -6,7 +6,7 @@ import { splitLightGeo, isLightMesh, type TrafficPlayer, type CivvySnap } from '
 import { getCarBank, type CarUnit } from '../cars/glbCars';
 import type { PhysicsWorld } from '../physics/world';
 import { RapierVehicle, type Controls } from '../physics/vehicle';
-import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
+import { getContactGeometry, makeCarContactMaterial } from '../world/lightPool';
 import { applyLensShade, bakeBoxLampShade } from '../render/lensShade';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
 
@@ -363,11 +363,13 @@ const _off = new THREE.Vector3();
 const _one = new THREE.Vector3(1, 1, 1);
 // Contact-pool scratch (operator 2026-12-14 round 3): unit disc scaled to a
 // rival footprint; one Matrix4 + one scale vector, zero per-frame alloc.
+// Round 4: widened so the dark margin clears the body for the shallow camera.
 const _mShadow = new THREE.Matrix4();
-const _shadowScale = new THREE.Vector3(1.4, 1, 2.7);
-// Soft radial ground shadow under every rival: the sun shadow-map dies at
-// dusk/night and ungrounded cars read as floating (operator round 3).
-const rivalContactMat = makeContactMaterial(0.62); // operator: cars read ungrounded
+const _shadowScale = new THREE.Vector3(1.5, 1, 2.85);
+// Ground shadow under every rival: car-kit texture (slow falloff — the prop
+// radial's margin was ≤0.10 alpha and read invisible on lit roads, operator
+// round 4 "shadows missing here").
+const rivalContactMat = makeCarContactMaterial(0.66);
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _col = new THREE.Color();
 const WHEEL_OFFSETS: readonly (readonly [number, number])[] =
@@ -954,7 +956,8 @@ export class RivalFleet {
     // Contact disc first: _p/_qBase are still the car's own pose here (the
     // fallback wheel loop below overwrites _p), and the disc tilts with the
     // chassis quaternion so banked corners keep the pool on the surface.
-    _p.set(x, y + 0.03, z);
+    // Round 4: 0.03 → 0.045 lift so grade tilt can't bury the trailing margin.
+    _p.set(x, y + 0.045, z);
     _mShadow.compose(_p, _qBase, _shadowScale);
     this.shadowInst!.setMatrixAt(idx, _mShadow);
     const v = this.variantOf[idx], slot = this.slotOf[idx];

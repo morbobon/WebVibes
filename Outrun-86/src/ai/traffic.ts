@@ -5,7 +5,7 @@ import { RapierVehicle } from '../physics/vehicle';
 import type { PhysicsWorld } from '../physics/world';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
 import { getCarBank, type CarUnit } from '../cars/glbCars';
-import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
+import { getContactGeometry, makeCarContactMaterial } from '../world/lightPool';
 import { applyLensShade, bakeBoxLampShade, bakeClusterShade } from '../render/lensShade';
 
 // TDD §5.2 / Week 6 — civilian traffic + light phases; the ROAD & CIRCUIT
@@ -384,11 +384,13 @@ const civGlassMat = new THREE.MeshPhysicalMaterial({
 // touching a pure-white emissive anywhere.
 const civHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xcfe6ff, emissiveIntensity: 1.05 });
 // Contact shadow under every civvy: the sun shadow-map dies at dusk/night and
-// ungrounded cars read as floating (operator 2026-12-14 round 3) — same radial
-// kit the props use, one opacity for the whole fleet.
-// Operator batch: contact pools read too faint under the operator crops —
-// 0.45 → 0.62 grounds the fleet without stamping a black ellipse.
-const civContactMat = makeContactMaterial(0.62);
+// ungrounded cars read as floating (operator 2026-12-14 round 3) — car-kit
+// ground shadow, one opacity for the whole fleet.
+// Operator round 4: the prop radial's margin (everything outside the car
+// silhouette) carried ≤0.10 alpha — invisible on lit roads, so traffic read
+// ungrounded ("shadows missing here"). The car texture holds density out to
+// the body edge; 0.66 grounds the fleet without stamping a black ellipse.
+const civContactMat = makeCarContactMaterial(0.66);
 for (const g of [civWheelGeo, civRimGeo, civTrimGeo, civHeadGeo, civTailGeo]) g.userData.shared = true;
 for (const m of [civRubberMat, civRimMat, civChromeMat, civGlassMat, civHeadMat, civTailMatDim, civTailMatBright]) m.userData.shared = true;
 for (const m of [civHeadMat, civTailMatDim, civTailMatBright]) applyLensShade(m);
@@ -410,7 +412,10 @@ const _zero = new THREE.Vector3(0, 0, 0); // hidden tail slot: degenerate scale
 // Contact-pool scratch (operator 2026-12-14 round 3): the unit disc scaled to
 // a car footprint; one Matrix4 + one scale vector, zero per-frame alloc.
 const _mShadow = new THREE.Matrix4();
-const _shadowScale = new THREE.Vector3(1.35, 1, 2.6);
+// Round 4: footprint widened a touch so the dark margin clears the body on
+// both flanks AND the rear (the shallow chase-cam angle only ever sees the
+// protruding rim — it has to be big enough to read).
+const _shadowScale = new THREE.Vector3(1.45, 1, 2.75);
 const _qBase = new THREE.Quaternion();
 const _qSteer = new THREE.Quaternion();
 const _v1 = new THREE.Vector3();
@@ -941,7 +946,9 @@ export class TrafficFleet {
     // Contact disc first: _p/_qBase are still the car's own pose here (the
     // fallback wheel loop below overwrites _p), and the disc tilts with the
     // chassis quaternion so banked corners keep the pool on the surface.
-    _p.set(x, y + 0.03, z);
+    // Round 4: 0.03 → 0.045 lift — on grades the tilt sinks the trailing
+    // margin into the ribbon (operator: "not applying ... due to the angle").
+    _p.set(x, y + 0.045, z);
     _mShadow.compose(_p, _qBase, _shadowScale);
     this.shadowInst!.setMatrixAt(i, _mShadow);
     const v = this.variantOf[i], slot = this.slotOf[i];

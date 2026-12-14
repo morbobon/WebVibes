@@ -36,6 +36,47 @@ export function getContactGeometry(): THREE.BufferGeometry {
   return contactGeo;
 }
 
+let carShadowTex: THREE.CanvasTexture | null = null;
+/** Car-footprint ground shadow (operator 2026-12-14 round 4: "shadows missing
+ *  here" on traffic under lit roads — "not applying at a distance OR due to
+ *  the angle"). The prop radial dies to 0.32 alpha by 45% radius, and a car
+ *  body covers out to ~70-85% of its pool, so the only margin clearing the
+ *  silhouette carried ≤0.10 effective alpha — invisible on sunlit asphalt,
+ *  and the shallow chase-cam angle plus slope tilt buried even that rim. This
+ *  profile holds ~0.8 alpha to half radius and fades over the outer fifth, so
+ *  the road beside/behind the car darkens instead of hugging the body. The
+ *  instance scale still stretches the circle to the car's length/width. */
+export function getCarShadowTexture(): THREE.CanvasTexture {
+  if (carShadowTex) return carShadowTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0.8)');
+  grad.addColorStop(0.8, 'rgba(255,255,255,0.35)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 256, 256);
+  carShadowTex = new THREE.CanvasTexture(c);
+  carShadowTex.userData.shared = true;
+  return carShadowTex;
+}
+
+/** Soft black contact shadow for CAR fleets: same kit as props but with the
+ *  slow-falloff car texture above. Normal blending, no depth write. */
+export function makeCarContactMaterial(opacity: number): THREE.MeshBasicMaterial {
+  const m = new THREE.MeshBasicMaterial({
+    color: 0x000000,
+    transparent: true,
+    opacity,
+    map: getCarShadowTexture(),
+    depthWrite: false,
+  });
+  m.userData.shared = true;
+  return m;
+}
+
 /** Soft black contact shadow: radial alpha × opacity, normal blending, no
  *  depth write. Grounds props/buildings that only catch the sun's shadow when
  *  they happen to sit inside the ±26 m key frustum — everywhere else they
