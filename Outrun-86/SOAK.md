@@ -1343,6 +1343,80 @@ here — synchronous stepping stays the soak/probe pattern (phase 6 onward).
 mid-race call races chunk streaming and leaves stale car/race state (it
 produced a phantom chassis-y 0.08 city trace; fresh loads rest at 0.56-0.75).
 
+## Phase 23 — operator GLB car fleet, 150 MB budget, corner-only barriers,
+## lane-changing traffic (2026-12-14, operator: "get the assets in there.
+## increase budget to 150mb. try and find other assets to replace the
+## existing. … see if there useful textures to enhance the visuals. … do
+## another couple of iterations to improve quality. Then remove the barrier
+## in most parts of the tracks - except for corners. An ensure that all tracks
+## are closed circuits. And make traffic more realistic behaving - e.g. avoid
+## other cars.")
+
+1. **GLB car bank** (`src/cars/glbCars.ts`, prep in
+   `tools/prepare-car-models.mjs`): five Sketchfab drops optimised to
+   21.48 MB in `public/models/cars/` — generic-pack (10 civvy bodies,
+   CC-BY-4.0 Comrade1280), generic-kit (6 cars, CC-BY-4.0 Jungle Jim),
+   gallo-99 (police, CC-BY-4.0 D. Zhabotinsky), porsche-gt3rs (rival,
+   CC-BY-4.0), delorean-alpha5 (rival, **CC-BY-NC-SA-4.0 — flagged
+   honestly** in manifest + credits; this build is non-commercial).
+   Orientation is RESOLVED FROM NODE NAMES, never hardcoded: pack = the
+   unsuffixed-wheel axle (browser contact-sheet probe verified on all ten
+   bodies), kit = (FL+FR)−(RL+RR), gallo = Headlights−Brakelights, porsche =
+   3DWheel Front/Rear, delorean = headlights−taillights; yaw
+   θ = atan2(d.x, −d.z) puts the model front on the game front (−Z).
+   Each unit bakes to world space, merges per ORIGINAL material (textures +
+   emissive lamps survive), normalises (role length 4.4 / 4.5 / 4.7 m,
+   minY→0, XZ centred); KHR transmission glass folds to the house opacity
+   blend. Boot loads the bank under a 4 s cap; a dead load yields null and
+   the procedural fleets stay untouched (fallback path preserved).
+2. **Fleet wiring**: traffic = 6 GLB variants (pack sedan/wagon/pickup/
+   minivan/SUV/coupe-hatch picks) × 4 material buckets = 24 instanced draws
+   + the 5 city light-grid meshes; rivals = 2 (porsche / delorean, 24 + 28
+   buckets); police = gallo clones (8 buckets) + the shared red/blue strobe
+   rig parked on the extracted lightbar offset (0, 1.40, 0.39 template
+   space) so step()'s single phase lights every cruiser. Draw audit on the
+   single-composer-frame recipe (autoReset=false + manual reset): **city
+   1,244 / 2,000** with three pursuit units + GLB traffic on screen.
+3. **Corner-only barriers**: new `TrackSpine.cornerMask()` (|curvature| >
+   0.0045, ±8-sample run padding, <6-sample gap bridging, closed-ring wrap,
+   cached) gates the rail band + wall collider in `buildRoadChunk` AND the
+   vehicle's kinematic scrape bound — what you see is what stops you. Mask
+   fractions: mountains 0.384 / city 0.175 / bay 0.227 / highland 0.345 /
+   nordic 0.370 / desert 0.130. City scene census: ONE rail mesh in the
+   built chunk window, its bbox contains the max-curvature sample and misses
+   the 512-sample straight run; the +15 m auto-reset net is unchanged.
+   Evidence: `evidence/phase23/straight-open-no-rail-city.jpg` (open
+   straight) vs `corner-approach-city.jpg` (rails at the bend).
+4. **Lane-changing traffic**: per-civvy lane state (laneHome / laneTarget /
+   smoothed lanePos at 1.2 m/s / decaying bump bias / 3 s decision cooldown).
+   A slow leader in-lane (<0.55× cruise inside 9 m) or a faster player
+   closing from behind (courtesy — the first cut used the obstacle-side gap
+   sign and never fired; fixed) moves the civvy into the adjacent lane when
+   `laneBlocked` says clear (same-way civvy inside (−6, 14) m or player
+   inside (−4, 14) m of the target lane); it homes 6 s after settling when
+   home is clear. Probe: synthetic player 6 m behind a pinned slow civvy →
+   laneTarget flips at step 0, laneK arrives at 1 (3.32 m of drift by step
+   420), home return fires after LC_RETURN_T. (An early probe glued the
+   player's lateral to the civvy's and ping-ponged the change — probe
+   artifact, not fleet behaviour.)
+5. **Closed-circuit census**: all six stage circuits (mountains, city, bay,
+   highland, nordic, desert) are `closed: true`; the drag strip stays open
+   by design — a dedicated mode venue, absent from the title selector.
+6. **Budget + provenance**: `tools/payloadAudit.mjs` 50 → 150 MB; dist
+   **34.30 MB / 150 MB GREEN** (GLB cars + photo asphalt + shell). TDD /
+   AAA_PLAN / LAUNCH_CHECKLIST budget lines updated. `public/manifest.json`
+   gains asphalt_02 (CC0 Poly Haven) + the five car entries with their
+   uploader-declared licences; the manifest-driven Credits overlay credits
+   them in-game with no extra wiring.
+7. **Verification**: tsc strict clean; six-track soak (fresh page load per
+   track, track picked through the title selector, Quick Race entered, then
+   `lab.hold` synchronous 600 steps @ 1/60 with pure-pursuit steer +
+   `ring.update` + `traffic.update` against a synthetic player): **0 console
+   errors, 0 NaN, 0 exceptions** across mountains / city / bay / highland /
+   nordic / desert. Evidence: `evidence/phase23/` (GLB rivals on the nordic
+   grid, GLB civvies on City Lights at night, gallo strobing an approach
+   beside a pack car, open straight vs corner rails).
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

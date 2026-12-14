@@ -1,12 +1,13 @@
 // TDD §7 Week 11 — payload audit: sum every byte a first load would ship
-// (dist/index.html + dist/assets/**) against the 50 MB budget (raised from 25
-// on 2026-12-14, operator: "increase the dist size"). Exit 0 green.
+// (dist/index.html + dist/assets/**) against the 150 MB budget (25 → 50 → 150,
+// all on 2026-12-14; operator: "increase budget to 150mb" — car-model drops).
+// Exit 0 green.
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const dist = join(fileURLToPath(new URL('.', import.meta.url)), '..', 'dist');
-const BUDGET = 50 * 1024 * 1024;
+const BUDGET = 150 * 1024 * 1024;
 const rows = [];
 let total = 0;
 const walk = (dir) => {
@@ -23,5 +24,5 @@ for (const [name, size] of rows.slice(0, 8)) {
   console.log(`${(size / 1024).toFixed(0).padStart(7)} kB  ${name}`);
 }
 const mb = total / 1024 / 1024;
-console.log(`files: ${rows.length} · total: ${mb.toFixed(2)} MB · budget: 50 MB · verdict: ${total < BUDGET ? 'GREEN' : 'RED'}`);
+console.log(`files: ${rows.length} · total: ${mb.toFixed(2)} MB · budget: 150 MB · verdict: ${total < BUDGET ? 'GREEN' : 'RED'}`);
 process.exit(total < BUDGET ? 0 : 1);

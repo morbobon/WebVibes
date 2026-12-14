@@ -26,6 +26,7 @@ import { initRapier, PhysicsWorld } from './physics/world';
 import { RapierVehicle, KNOBS } from './physics/vehicle';
 import { Car } from './cars/controller';
 import { applyEnvironment } from './cars/environment'; // phase 18 car IBL bake
+import { loadCarBank, getCarBank } from './cars/glbCars'; // phase 23 GLB fleets
 import { HandlingLab } from './dev/lab';
 import { TrafficFleet, type TrafficPlayer } from './ai/traffic';
 import { RivalFleet, type RivalPersonality } from './ai/rivals';
@@ -71,6 +72,13 @@ async function boot(): Promise<void> {
   await Promise.race([
     loadRoadSurfaceAssets(),
     new Promise((r) => setTimeout(r, 3000)),
+  ]);
+  // Phase 23: operator GLB car fleet (pack / kit / gallo / porsche /
+  // delorean). Same cap discipline — fleets read the bank in their
+  // constructors and fall back to procedural variants when it is absent.
+  await Promise.race([
+    loadCarBank(),
+    new Promise((r) => setTimeout(r, 4000)),
   ]);
 
   const scene = new THREE.Scene();
@@ -893,6 +901,8 @@ async function boot(): Promise<void> {
   // getters: loadTrack reassigns them on a track switch.
   window.__outrun = {
     THREE, RAPIER, scene, camera, kit, car, vehicle, physics, input, lab, KNOBS,
+    /** Phase 23: the GLB car bank (traffic/rivals/police templates). */
+    get cars() { return getCarBank(); },
     sky, title, get mode() { return mode; }, get police() { return mw?.director ?? null; },
     get paused() { return paused; }, get pauseMenuOpen() { return pauseMenu.open; },
     get race() { return qr; }, get activeMode() { return activeModeId; },

@@ -141,6 +141,49 @@ export class TrackSpine {
     }
   }
 
+  /** Phase 23 — corner-only barrier mask (operator: "remove the barrier in
+   *  most parts of the tracks - except for corners"): a sample counts as
+   *  corner when |curvature| clears the threshold; corner runs are padded by
+   *  PAD samples and zero-gaps shorter than GAP are bridged, so rails and
+   *  the wall collider open before the visible bend and close after it.
+   *  Cached: computed once per spine, read per chunk build / per physics
+   *  step. Closed spines wrap the ring modulo uniqueCount (the seam sample
+   *  mirrors index 0 so chunk windows can index it directly). */
+  private corner: Uint8Array | null = null;
+  cornerMask(): Uint8Array {
+    if (this.corner) return this.corner;
+    const closed = this.def.closed;
+    const n = this.samples.length;
+    const nu = this.uniqueCount;
+    const K = 0.0045;   // 1/m — corners tighter than ~220 m radius
+    const PAD = 8;      // samples of run padding (~16 m at 2 m spacing)
+    const GAP = 6;      // zero-runs shorter than this are part of the corner
+    const raw = new Uint8Array(nu);
+    for (let i = 0; i < nu; i++) {
+      raw[i] = Math.abs(this.samples[i].curvature) > K ? 1 : 0;
+    }
+    const out = new Uint8Array(nu);
+    const wrap = (i: number): number => (closed ? ((i % nu) + nu) % nu : THREE.MathUtils.clamp(i, 0, nu - 1));
+    for (let i = 0; i < nu; i++) {
+      let on = raw[i] !== 0;
+      for (let d = -PAD; d <= PAD && !on; d++) on = raw[wrap(i + d)] !== 0;
+      out[i] = on ? 1 : 0;
+    }
+    // bridge short zero gaps (a chicane reads as one corner event)
+    let i = 0;
+    while (i < nu) {
+      if (out[i] !== 0) { i++; continue; }
+      let j = i;
+      while (j < nu && out[j] === 0) j++;
+      const len = j - i;
+      if (len < GAP) for (let q = i; q < j; q++) out[q] = 1;
+      i = j;
+    }
+    this.corner = new Uint8Array(n);
+    for (let q = 0; q < n; q++) this.corner[q] = out[q % nu];
+    return this.corner;
+  }
+
   get roadWidth(): number { return this.def.roadWidth; }
 
   /** TRUE arc length per sample interval. Samples are emitted at uniform arc
@@ -650,42 +693,65 @@ export function buildRoadChunk(
   // Edge barrier: visible rail band on both road edges + a taller invisible
   // collider wall behind it, so the car can neither drive off nor jump the
   // boundary (operator, 2026-12-12). Rails follow the banking like the ribbon.
+  //
+  // Phase 23 — corner-only (operator: "remove the barrier in most parts of
+  // the tracks - except for corners"): the band + wall are emitted per RUN of
+  // the spine's padded corner mask (track.ts cornerMask); straights stay open
+  // to the terrain and the vehicle's scrape bound gates on the same mask, so
+  // what you see is what stops you. The +15 m auto-reset net still catches a
+  // straight-line runaway.
   const railPos: number[] = [];
   const railIdx: number[] = [];
   const wallPos: number[] = [];
   const wallIdx: number[] = [];
   const half = def.roadWidth / 2 + 0.25;
+  const mask = spine.cornerMask();
   for (const side of [1, -1]) {
-    const railBase = railPos.length / 3;
-    const wallBase = wallPos.length / 3;
+    // contiguous segments where both endpoints read corner
+    let segStart = -1;
     for (let i = i0; i <= i1; i++) {
-      const s = spine.samples[i];
-      const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
-      const x = s.x + s.sx * cb * half * side;
-      const z = s.z + s.sz * cb * half * side;
-      const lift = sb * half * side;
-      railPos.push(x, 0.35 + lift, z, x, 0.75 + lift, z);
-      wallPos.push(x, -0.5 + lift, z, x, 1.6 + lift, z);
-    }
-    for (let i = i0; i < i1; i++) {
-      const r0 = railBase + (i - i0) * 2;
-      railIdx.push(r0, r0 + 1, r0 + 2, r0 + 1, r0 + 3, r0 + 2);
-      const w0 = wallBase + (i - i0) * 2;
-      wallIdx.push(w0, w0 + 1, w0 + 2, w0 + 1, w0 + 3, w0 + 2);
+      const on = i < i1 && mask[i] !== 0 && mask[i + 1] !== 0;
+      if (on && segStart < 0) segStart = i;
+      if ((!on || i === i1) && segStart >= 0) {
+        // closing at the chunk end keeps the last segment (i1−1 → i1)
+        const e = i === i1 ? i : i - 1;
+        const railBase = railPos.length / 3;
+        const wallBase = wallPos.length / 3;
+        for (let q = segStart; q <= e; q++) {
+          const s = spine.samples[q];
+          const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
+          const x = s.x + s.sx * cb * half * side;
+          const z = s.z + s.sz * cb * half * side;
+          const lift = sb * half * side;
+          railPos.push(x, 0.35 + lift, z, x, 0.75 + lift, z);
+          wallPos.push(x, -0.5 + lift, z, x, 1.6 + lift, z);
+        }
+        for (let q = segStart; q < e; q++) {
+          const r0 = railBase + (q - segStart) * 2;
+          railIdx.push(r0, r0 + 1, r0 + 2, r0 + 1, r0 + 3, r0 + 2);
+          const w0 = wallBase + (q - segStart) * 2;
+          wallIdx.push(w0, w0 + 1, w0 + 2, w0 + 1, w0 + 3, w0 + 2);
+        }
+        segStart = -1;
+      }
     }
   }
-  const railGeo = new THREE.BufferGeometry();
-  railGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPos, 3));
-  railGeo.setIndex(railIdx);
-  railGeo.computeVertexNormals();
-  group.add(new THREE.Mesh(railGeo, barrierMat(def.id)));
-  const wallGeo = new THREE.BufferGeometry();
-  wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
-  wallGeo.setIndex(wallIdx);
-  // Low friction / zero restitution (operator: touching the barrier at speed
-  // "sent the car flying because of insane friction"): the wall must slide the
-  // chassis along its face, not grab and trip it.
-  colliders.push({ geo: wallGeo, surface: 'asphalt', friction: 0.08, restitution: 0 });
+  if (railIdx.length > 0) {
+    const railGeo = new THREE.BufferGeometry();
+    railGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPos, 3));
+    railGeo.setIndex(railIdx);
+    railGeo.computeVertexNormals();
+    group.add(new THREE.Mesh(railGeo, barrierMat(def.id)));
+  }
+  if (wallIdx.length > 0) {
+    const wallGeo = new THREE.BufferGeometry();
+    wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+    wallGeo.setIndex(wallIdx);
+    // Low friction / zero restitution (operator: touching the barrier at speed
+    // "sent the car flying because of insane friction"): the wall must slide the
+    // chassis along its face, not grab and trip it.
+    colliders.push({ geo: wallGeo, surface: 'asphalt', friction: 0.08, restitution: 0 });
+  }
 
   // start / finish strips
   const stripMat = new THREE.MeshStandardMaterial({ color: 0xd8dce4, roughness: 0.8 });

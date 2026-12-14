@@ -1,0 +1,340 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// Phase 23 — operator-provided Sketchfab car GLBs (public/models/cars/):
+//   generic-pack.glb   10 civvy bodies (Comrade1280, CC-BY-4.0)
+//   generic-kit.glb     6 civvy cars   (Jungle Jim, CC-BY-4.0)
+//   gallo-99.glb        police interceptor (Zhabotinsky, CC-BY-4.0)
+//   porsche-gt3rs.glb   rival          (007/tangwang920, CC-BY-4.0)
+//   delorean-alpha5.glb rival          (Ddiaz Design, CC-BY-NC-SA-4.0)
+// Provenance lives in public/manifest.json (uploader-declared licences, the
+// manifest-driven Credits overlay credits them in-game).
+//
+// LOADER CONTRACT (house rules kept):
+//   • loaded ONCE at boot (main.ts races it against a timeout) into a
+//     module-level bank; fleets READ it in their constructors — zero
+//     allocation per frame anywhere on this path.
+//   • every car unit is BAKED to world space, merged per ORIGINAL material
+//     (textures / emissive lamps survive the merge; draw cost per car = its
+//     material count, not its mesh count), then normalized: uniform scale to
+//     a target length, ground minY → 0, XZ recentre, yaw so the model front
+//     faces the game front (−Z).
+//   • orientation is RESOLVED FROM NODE NAMES, never hardcoded: the pack's
+//     unsuffixed-wheel axle (probe-verified on all ten bodies), the kit's
+//     Wheel FL/FR vs RL/RR, gallo's Headlights vs Brakelights, porsche's
+//     3DWheel Front vs Rear, delorean's headlights vs taillights. three's
+//     GLTFLoader sanitizes node names (spaces → underscores), so every
+//     regex below is separator-tolerant.
+//   • KHR_materials_transmission (kit / porsche / delorean glass) is folded
+//     to an opacity blend at load — the house bans transmission passes on
+//     fleet cars (cruiserMesh precedent).
+//   • a failed / timed-out load yields null: fleets fall back to their
+//     procedural variants untouched.
+//
+// Orientation maths: a yaw θ about +Y maps the model front dir d to (0,0,−1)
+// iff d = (sin θ, 0, −cos θ), i.e. θ = atan2(d.x, −d.z). Verified against
+// the probe contact sheet: gallo d=(1,0)→θ=π/2, porsche/delorean d=(0,1)→θ=π.
+
+export interface CarUnitMesh {
+  geo: THREE.BufferGeometry;
+  mat: THREE.Material;
+}
+
+export interface CarUnit {
+  /** Merged-per-material meshes in template space (front −Z, ground y=0). */
+  meshes: CarUnitMesh[];
+  /** Lightbar centre in template space (gallo only; strobe rig anchor). */
+  lightbar: THREE.Vector3 | null;
+}
+
+export interface CarBank {
+  traffic: CarUnit[];
+  rivals: CarUnit[];
+  police: CarUnit | null;
+}
+
+// Target lengths (m): traffic matches the procedural silhouette span (4.4),
+// rivals a touch longer (4.5), the cruiser keeps gallo's real 4.74.
+const LEN_TRAFFIC = 4.4;
+const LEN_RIVAL = 4.5;
+const LEN_POLICE = 4.7;
+
+// Traffic variant picks from the pack bodies (name-filtered, deterministic);
+// kit cars fill in when the pack yields fewer than four.
+const TRAFFIC_PICK = /sedan|wagon|pickup|minivan|suv|coupe|hatch/i;
+
+let bank: CarBank | null = null;
+
+/** The loaded bank, or null when the GLB pass failed / timed out / never ran. */
+export function getCarBank(): CarBank | null {
+  return bank;
+}
+
+const _up = new THREE.Vector3(0, 1, 0);
+
+function centroidOf(nodes: THREE.Object3D[]): THREE.Vector3 | null {
+  const c = new THREE.Vector3();
+  let n = 0;
+  const box = new THREE.Box3();
+  for (const o of nodes) {
+    box.setFromObject(o);
+    if (box.isEmpty()) continue;
+    c.add(box.getCenter(new THREE.Vector3()));
+    n++;
+  }
+  return n ? c.multiplyScalar(1 / n) : null;
+}
+
+function findNodes(root: THREE.Object3D, re: RegExp, wantMesh: boolean | 'any' = false): THREE.Object3D[] {
+  const out: THREE.Object3D[] = [];
+  root.traverse((o) => {
+    if (!re.test(o.name || '')) return;
+    if (wantMesh === true && !(o as THREE.Mesh).isMesh) return;
+    if (wantMesh === 'any' && (o as THREE.Mesh).isMesh) return;
+    out.push(o);
+  });
+  return out;
+}
+
+/** Bake every mesh under `nodes` to world space (deduped by uuid). */
+function bake(nodes: THREE.Object3D[]): THREE.Mesh[] {
+  const out: THREE.Mesh[] = [];
+  const seen = new Set<string>();
+  const push = (o: THREE.Object3D) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || seen.has(m.uuid)) return;
+    seen.add(m.uuid);
+    out.push(m);
+  };
+  for (const n of nodes) {
+    if ((n as THREE.Mesh).isMesh) push(n);
+    n.traverse((o) => { if ((o as THREE.Mesh).isMesh) push(o); });
+  }
+  return out;
+}
+
+/** Fold transmission glass to the house opacity blend (no transmission pass). */
+function foldGlass(mat: THREE.Material): THREE.Material {
+  const pm = mat as THREE.MeshPhysicalMaterial;
+  if ((pm.isMeshPhysicalMaterial || (mat as THREE.MeshStandardMaterial).isMeshStandardMaterial)
+    && 'transmission' in pm && pm.transmission > 0) {
+    pm.transmission = 0;
+    pm.transparent = true;
+    pm.opacity = 0.62;
+    pm.roughness = Math.min(pm.roughness, 0.15);
+    pm.depthWrite = false;
+  }
+  mat.userData.shared = true; // bank-owned; fleet dispose() must not kill it
+  return mat;
+}
+
+interface UnitSpec {
+  nodes: THREE.Object3D[];      // meshes to bake
+  front: THREE.Vector3 | null;  // resolved world-space front dir (XZ)
+  lightbar?: THREE.Object3D | null;
+}
+
+/** Merge baked meshes per original material, normalize to template space. */
+function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
+  const meshes = bake(spec.nodes);
+  // group by material uuid → one merged geo per material
+  const groups = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  for (const m of meshes) {
+    const mat = foldGlass(m.material as THREE.Material);
+    const g = m.geometry.clone();
+    g.applyMatrix4(m.matrixWorld);
+    const ng = g.index ? g.toNonIndexed() : g;
+    if (ng !== g) g.dispose();
+    let list = groups.get(mat);
+    if (!list) { list = []; groups.set(mat, list); }
+    list.push(ng);
+  }
+  const entries: CarUnitMesh[] = [];
+  for (const [mat, geos] of groups) {
+    // mergeGeometries requires identical attribute sets — keep the subset
+    // matching the first geo's keys (a stray uv-less part must not kill the
+    // whole material group).
+    const keys = Object.keys(geos[0].attributes).sort().join(',');
+    const same = geos.filter((g) => Object.keys(g.attributes).sort().join(',') === keys);
+    for (const g of geos) if (!same.includes(g)) g.dispose();
+    const merged = same.length === 1 ? same[0] : mergeGeometries(same, false);
+    if (!merged) { for (const g of same) g.dispose(); continue; }
+    entries.push({ geo: merged, mat });
+  }
+  // scale by the extent along the resolved front axis, yaw to −Z, ground, centre
+  const dir = spec.front ?? new THREE.Vector3(0, 0, -1);
+  const box = new THREE.Box3();
+  for (const e of entries) { e.geo.computeBoundingBox(); box.union(e.geo.boundingBox!); }
+  if (box.isEmpty()) return { meshes: [], lightbar: null };
+  const sz = box.getSize(new THREE.Vector3());
+  const extent = sz.x * Math.abs(dir.x) + sz.z * Math.abs(dir.z);
+  const s = targetLen / Math.max(extent, 0.001);
+  const theta = Math.atan2(dir.x, -dir.z);
+  // lightbar anchor: world position through the SAME scale + yaw + recenter
+  const lb = spec.lightbar ? new THREE.Vector3().setFromMatrixPosition(spec.lightbar.matrixWorld) : null;
+  for (const e of entries) {
+    e.geo.scale(s, s, s);
+    e.geo.rotateY(theta);
+  }
+  // recenter: minY → 0, XZ centre → 0
+  const nb = new THREE.Box3();
+  for (const e of entries) { e.geo.computeBoundingBox(); nb.union(e.geo.boundingBox!); }
+  const c = nb.getCenter(new THREE.Vector3());
+  for (const e of entries) {
+    e.geo.translate(-c.x, -nb.min.y, -c.z);
+    e.geo.computeBoundingSphere();
+  }
+  if (lb) {
+    lb.multiplyScalar(s).applyAxisAngle(_up, theta);
+    lb.sub(new THREE.Vector3(c.x, nb.min.y, c.z));
+  }
+  for (const e of entries) e.geo.userData.shared = true;
+  return { meshes: entries, lightbar: lb };
+}
+
+// ── per-family unit extraction ───────────────────────────────────────────────
+
+/** Pack: one unit per body group; front = the axle whose wheel name carries
+ *  no digit suffix (probe-verified on all ten bodies: the unsuffixed wheel
+ *  sits at the front corners, windshield end). */
+function packUnits(gltf: THREE.Group): (UnitSpec & { name: string })[] {
+  const root = gltf;
+  root.updateMatrixWorld(true);
+  const bodies = findNodes(root, /body/i).filter((o) => !(o as THREE.Mesh).isMesh && o.children.length > 0);
+  const wheelParents = findNodes(root, /wheel/i)
+    .filter((o) => !(o as THREE.Mesh).isMesh && o.children.some((c) => (c as THREE.Mesh).isMesh));
+  const specs: (UnitSpec & { name: string })[] = [];
+  for (const b of bodies) {
+    const bb = new THREE.Box3().setFromObject(b);
+    if (bb.isEmpty()) continue;
+    const bc = bb.getCenter(new THREE.Vector3());
+    const wheels: { c: THREE.Vector3; uns: boolean; node: THREE.Object3D }[] = [];
+    const seen = new Set<string>();
+    for (const w of wheelParents) {
+      const wb = new THREE.Box3().setFromObject(w);
+      if (wb.isEmpty()) continue;
+      const wc = wb.getCenter(new THREE.Vector3());
+      if (Math.hypot(wc.x - bc.x, wc.z - bc.z) > 2.2) continue;
+      const key = `${Math.round(wc.x * 12)},${Math.round(wc.z * 12)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      wheels.push({ c: wc, uns: !/[0-9]/.test(w.name.replace(/^wheel_?/i, '')), node: w });
+    }
+    let front: THREE.Vector3 | null = null;
+    if (wheels.length === 4) {
+      const pairings: [number, number][][] = [[[0, 1], [2, 3]], [[0, 2], [1, 3]], [[0, 3], [1, 2]]];
+      for (const [p1, p2] of pairings) {
+        const v1 = wheels[p1[1]].c.clone().sub(wheels[p1[0]].c);
+        const v2 = wheels[p2[1]].c.clone().sub(wheels[p2[0]].c);
+        const cross = Math.abs(v1.x * v2.z - v1.z * v2.x);
+        if (Math.abs(v1.length() - v2.length()) > 0.05) continue;
+        if (cross / (v1.length() * v2.length() || 1) > 0.02) continue;
+        const midA = wheels[p1[0]].c.clone().add(wheels[p1[1]].c).multiplyScalar(0.5);
+        const midB = wheels[p2[0]].c.clone().add(wheels[p2[1]].c).multiplyScalar(0.5);
+        const frontA = wheels[p1[0]].uns || wheels[p1[1]].uns;
+        front = (frontA ? midA.clone().sub(midB) : midB.clone().sub(midA)).setY(0);
+        if (front.lengthSq() < 1e-8) front = null; else { front.normalize(); break; }
+      }
+    }
+    const nodes: THREE.Object3D[] = [b];
+    for (const w of wheels) nodes.push(w.node);
+    specs.push({ nodes, front, name: b.name });
+  }
+  return specs;
+}
+
+/** Kit: one unit per car node; front = (FL+FR) − (RL+RR) wheel centres. */
+function kitUnits(gltf: THREE.Group): (UnitSpec & { name: string })[] {
+  const root = gltf;
+  root.updateMatrixWorld(true);
+  const cars = findNodes(root, /^car/i).filter((o) => o.children.length > 0);
+  const wheels: { c: THREE.Vector3; pos: string; node: THREE.Object3D }[] = [];
+  root.traverse((o) => {
+    const m = (o.name || '').match(/wheel[_\s.]*(fl|fr|rl|rr)/i);
+    if (!m) return;
+    const b = new THREE.Box3().setFromObject(o);
+    if (b.isEmpty()) return;
+    wheels.push({ c: b.getCenter(new THREE.Vector3()), pos: m[1].toUpperCase(), node: o });
+  });
+  const specs: (UnitSpec & { name: string })[] = [];
+  for (const car of cars) {
+    const cb = new THREE.Box3().setFromObject(car);
+    if (cb.isEmpty()) continue;
+    const cc = cb.getCenter(new THREE.Vector3());
+    const near = wheels.filter((w) => Math.hypot(w.c.x - cc.x, w.c.z - cc.z) < 4);
+    const get = (p: string) => near.find((w) => w.pos === p)?.c ?? null;
+    const fl = get('FL'), fr = get('FR'), rl = get('RL'), rr = get('RR');
+    let front: THREE.Vector3 | null = null;
+    if (fl && fr && rl && rr) {
+      front = fl.add(fr).multiplyScalar(0.5).sub(rl.add(rr).multiplyScalar(0.5)).setY(0);
+      if (front.lengthSq() < 1e-8) front = null; else front.normalize();
+    }
+    specs.push({ nodes: [car], front, name: car.name });
+  }
+  return specs;
+}
+
+/** Singles: gallo / porsche / delorean — whole scene, name-driven front. */
+function singleSpec(gltf: THREE.Group, frontRe: RegExp, rearRe: RegExp, lightbarRe?: RegExp): UnitSpec {
+  const root = gltf;
+  root.updateMatrixWorld(true);
+  const front = centroidOf(findNodes(root, frontRe));
+  const rear = centroidOf(findNodes(root, rearRe));
+  let dir: THREE.Vector3 | null = null;
+  if (front && rear) {
+    dir = front.sub(rear).setY(0);
+    if (dir.lengthSq() < 1e-8) dir = null; else dir.normalize();
+  }
+  const lightbar = lightbarRe ? findNodes(root, lightbarRe)[0] ?? null : null;
+  return { nodes: [root], front: dir, lightbar };
+}
+
+async function loadOne(url: string): Promise<THREE.Group> {
+  const loader = new GLTFLoader();
+  const gltf = await loader.loadAsync(url);
+  return gltf.scene;
+}
+
+/** Boot pass. Never throws: a dead model degrades to "absent", a dead pass
+ *  degrades to null (procedural fleets). */
+export async function loadCarBank(): Promise<CarBank | null> {
+  try {
+    const [pack, kit, gallo, porsche, delorean] = await Promise.all([
+      loadOne('models/cars/generic-pack.glb'),
+      loadOne('models/cars/generic-kit.glb'),
+      loadOne('models/cars/gallo-99.glb'),
+      loadOne('models/cars/porsche-gt3rs.glb'),
+      loadOne('models/cars/delorean-alpha5.glb'),
+    ]);
+
+    const traffic: CarUnit[] = [];
+    const names: string[] = [];
+    const packSpecs = packUnits(pack);
+    for (const s of packSpecs) {
+      if (traffic.length >= 6) break;
+      if (!TRAFFIC_PICK.test(s.name)) continue;
+      traffic.push(buildUnit(s, LEN_TRAFFIC));
+      names.push(s.name);
+    }
+    if (traffic.length < 4) {
+      for (const s of kitUnits(kit)) {
+        if (traffic.length >= 6) break;
+        traffic.push(buildUnit(s, LEN_TRAFFIC));
+        names.push(s.name);
+      }
+    }
+    const rivals: CarUnit[] = [
+      buildUnit(singleSpec(porsche, /wheel[_\s]?front/i, /wheel[_\s]?rear/i), LEN_RIVAL),
+      buildUnit(singleSpec(delorean, /headlight/i, /taillight|brakelight/i), LEN_RIVAL),
+    ];
+    const police = buildUnit(
+      singleSpec(gallo, /headlight/i, /brakelight|reverse/i, /lightbar/i), LEN_POLICE,
+    );
+    bank = { traffic, rivals, police };
+    return bank;
+  } catch {
+    bank = null;
+    return null;
+  }
+}

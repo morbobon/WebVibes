@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { RibbonFrame, TrackSpine } from '../world/track';
 import { mulberry32 } from '../world/terrain';
 import type { TrafficPlayer } from './traffic';
+import { getCarBank, type CarUnit } from '../cars/glbCars';
 
 // TDD §5.2 / §6 — Quick Race AI rivals. Kinematic cars that ride the spline at
 // a curvature-scaled target speed with ±rubber-banding toward the player, so a
@@ -294,15 +295,18 @@ export class RivalFleet {
   private clock = 0;
   /** First racing frame seen → seed the launch reactions (phase 4). */
   private started = false;
-  private readonly paintMat: THREE.MeshPhysicalMaterial;
+  /** Phase 23: GLB rival templates (porsche / delorean) or null = procedural. */
+  private readonly glb: CarUnit[] | null;
+  private readonly glbInsts: THREE.InstancedMesh[][] = [];
+  private paintMat: THREE.MeshPhysicalMaterial | null = null;
   /** One body + glass InstancedMesh per body variant (slot i → i % 3). */
   private readonly bodyInsts: THREE.InstancedMesh[] = [];
   private readonly glassInsts: THREE.InstancedMesh[] = [];
-  private readonly wheelInst: THREE.InstancedMesh;
-  private readonly rimInst: THREE.InstancedMesh;
-  private readonly trimInst: THREE.InstancedMesh;
-  private readonly headInst: THREE.InstancedMesh;
-  private readonly tailInst: THREE.InstancedMesh;
+  private wheelInst: THREE.InstancedMesh | null = null;
+  private rimInst: THREE.InstancedMesh | null = null;
+  private trimInst: THREE.InstancedMesh | null = null;
+  private headInst: THREE.InstancedMesh | null = null;
+  private tailInst: THREE.InstancedMesh | null = null;
   /** Per-car variant + slot index into that variant's instanced meshes. */
   private readonly variantOf: Uint8Array;
   private readonly slotOf: Int32Array;
@@ -325,56 +329,78 @@ export class RivalFleet {
     this.difficulty = difficulty;
     const g = geos();
 
+    // Phase 23: the field draws the operator's GLB rivals (porsche /
+    // delorean) when the car bank loaded — one InstancedMesh per material
+    // bucket per variant, own liveries, static wheels. No bank: the
+    // procedural silhouette variants below (fallback path, untouched).
+    const bankRivals = getCarBank()?.rivals ?? null;
+    this.glb = bankRivals && bankRivals.length > 0 ? bankRivals : null;
+    const nVar = this.glb ? this.glb.length : VARIANTS.length;
+
     // Slot → variant mapping (deterministic: the field never re-shuffles).
     this.variantOf = new Uint8Array(count);
     this.slotOf = new Int32Array(count);
-    const perVariant = new Array<number>(VARIANTS.length).fill(0);
+    const perVariant = new Array<number>(nVar).fill(0);
     for (let i = 0; i < count; i++) {
-      this.variantOf[i] = i % VARIANTS.length;
+      this.variantOf[i] = i % nVar;
       this.slotOf[i] = perVariant[this.variantOf[i]]++;
     }
 
-    // White base + per-instance colour: one paint material per fleet, the
-    // hero's clearcoat language at cheaper spec. Tints capped near-white
-    // (heroModel capNearWhite) so sunlit albedo stays under the bloom rule.
-    this.paintMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff, metalness: 0.6, roughness: 0.3,
-      clearcoat: 0.8, clearcoatRoughness: 0.1, envMapIntensity: 1.0,
-    });
-    this.paintMat.userData.shared = false; // fleet-owned; dispose() owns it
-    VARIANTS.forEach((_, vi) => {
-      const body = new THREE.InstancedMesh(g[vi].body, this.paintMat, perVariant[vi]);
-      const glass = new THREE.InstancedMesh(g[vi].glass, rivalGlassMat, perVariant[vi]);
-      for (const inst of [body, glass]) {
+    if (this.glb) {
+      this.glb.forEach((unit, vi) => {
+        const insts: THREE.InstancedMesh[] = [];
+        for (const e of unit.meshes) {
+          const inst = new THREE.InstancedMesh(e.geo, e.mat, perVariant[vi]);
+          inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          inst.frustumCulled = false; // instances move every frame; bounds go stale
+          insts.push(inst);
+          scene.add(inst);
+        }
+        this.glbInsts.push(insts);
+      });
+    } else {
+      // White base + per-instance colour: one paint material per fleet, the
+      // hero's clearcoat language at cheaper spec. Tints capped near-white
+      // (heroModel capNearWhite) so sunlit albedo stays under the bloom rule.
+      this.paintMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffffff, metalness: 0.6, roughness: 0.3,
+        clearcoat: 0.8, clearcoatRoughness: 0.1, envMapIntensity: 1.0,
+      });
+      this.paintMat.userData.shared = false; // fleet-owned; dispose() owns it
+      VARIANTS.forEach((_, vi) => {
+        const body = new THREE.InstancedMesh(g[vi].body, this.paintMat!, perVariant[vi]);
+        const glass = new THREE.InstancedMesh(g[vi].glass, rivalGlassMat, perVariant[vi]);
+        for (const inst of [body, glass]) {
+          inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          inst.frustumCulled = false; // instances move every frame; bounds go stale
+        }
+        body.castShadow = true;
+        this.bodyInsts.push(body);
+        this.glassInsts.push(glass);
+      });
+      this.wheelInst = new THREE.InstancedMesh(rivalWheelGeo, rivalRubberMat, count * 4);
+      this.rimInst = new THREE.InstancedMesh(rivalRimGeo, rivalRimMat, count * 4);
+      this.trimInst = new THREE.InstancedMesh(rivalTrimGeo, rivalChromeMat, count);
+      this.headInst = new THREE.InstancedMesh(rivalHeadGeo, rivalHeadMat, count);
+      this.tailInst = new THREE.InstancedMesh(rivalTailGeo, rivalTailMat, count);
+      for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst]) {
         inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         inst.frustumCulled = false; // instances move every frame; bounds go stale
       }
-      body.castShadow = true;
-      this.bodyInsts.push(body);
-      this.glassInsts.push(glass);
-    });
-    this.wheelInst = new THREE.InstancedMesh(rivalWheelGeo, rivalRubberMat, count * 4);
-    this.rimInst = new THREE.InstancedMesh(rivalRimGeo, rivalRimMat, count * 4);
-    this.trimInst = new THREE.InstancedMesh(rivalTrimGeo, rivalChromeMat, count);
-    this.headInst = new THREE.InstancedMesh(rivalHeadGeo, rivalHeadMat, count);
-    this.tailInst = new THREE.InstancedMesh(rivalTailGeo, rivalTailMat, count);
-    for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst]) {
-      inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      inst.frustumCulled = false; // instances move every frame; bounds go stale
+      for (let i = 0; i < count; i++) {
+        _col.setHex(RIVAL_COLORS[i % RIVAL_COLORS.length]);
+        const lum = 0.2126 * _col.r + 0.7152 * _col.g + 0.0722 * _col.b;
+        if (lum > 0.55) _col.multiplyScalar(0.55 / lum);
+        this.bodyInsts[this.variantOf[i]].setColorAt(this.slotOf[i], _col);
+      }
+      for (const inst of this.bodyInsts) {
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      }
+      scene.add(
+        ...this.bodyInsts, ...this.glassInsts,
+        this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst,
+      );
     }
-    for (let i = 0; i < count; i++) {
-      _col.setHex(RIVAL_COLORS[i % RIVAL_COLORS.length]);
-      const lum = 0.2126 * _col.r + 0.7152 * _col.g + 0.0722 * _col.b;
-      if (lum > 0.55) _col.multiplyScalar(0.55 / lum);
-      this.bodyInsts[this.variantOf[i]].setColorAt(this.slotOf[i], _col);
-    }
-    for (const inst of this.bodyInsts) {
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    }
-    scene.add(
-      ...this.bodyInsts, ...this.glassInsts,
-      this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst,
-    );
 
     // MOTION contact state (mirrors traffic's civPos/bumpCd allocation).
     this.rivalPos = new Float32Array(count * 3);
@@ -667,11 +693,16 @@ export class RivalFleet {
     _p.set(x, y, z);
     _m.compose(_p, _qBase, _one);
     const v = this.variantOf[idx], slot = this.slotOf[idx];
+    if (this.glb) {
+      // GLB rivals: every material bucket shares the one car matrix.
+      for (const inst of this.glbInsts[v]) inst.setMatrixAt(slot, _m);
+      return;
+    }
     this.bodyInsts[v].setMatrixAt(slot, _m);
     this.glassInsts[v].setMatrixAt(slot, _m);
-    this.trimInst.setMatrixAt(idx, _m);
-    this.headInst.setMatrixAt(idx, _m);
-    this.tailInst.setMatrixAt(idx, _m);
+    this.trimInst!.setMatrixAt(idx, _m);
+    this.headInst!.setMatrixAt(idx, _m);
+    this.tailInst!.setMatrixAt(idx, _m);
 
     _qSpin.setFromAxisAngle(_xAxis, r.wheelSpin);
     _qSpin.premultiply(_qBase); // yaw, then spin about the (yawed) axle
@@ -680,28 +711,37 @@ export class RivalFleet {
       _off.set(wx, 0.33, wz).applyQuaternion(_qBase);
       _p.set(x + _off.x, y + _off.y, z + _off.z);
       _m.compose(_p, _qSpin, _one);
-      this.wheelInst.setMatrixAt(idx * 4 + w, _m);
-      this.rimInst.setMatrixAt(idx * 4 + w, _m);
+      this.wheelInst!.setMatrixAt(idx * 4 + w, _m);
+      this.rimInst!.setMatrixAt(idx * 4 + w, _m);
     }
   }
 
   /** Upload this frame's instance matrices once, after all writes. */
   private flush(): void {
+    for (const insts of this.glbInsts) for (const m of insts) m.instanceMatrix.needsUpdate = true;
     for (const inst of this.bodyInsts) inst.instanceMatrix.needsUpdate = true;
     for (const inst of this.glassInsts) inst.instanceMatrix.needsUpdate = true;
-    this.wheelInst.instanceMatrix.needsUpdate = true;
-    this.rimInst.instanceMatrix.needsUpdate = true;
-    this.trimInst.instanceMatrix.needsUpdate = true;
-    this.headInst.instanceMatrix.needsUpdate = true;
-    this.tailInst.instanceMatrix.needsUpdate = true;
+    if (this.wheelInst) this.wheelInst.instanceMatrix.needsUpdate = true;
+    if (this.rimInst) this.rimInst.instanceMatrix.needsUpdate = true;
+    if (this.trimInst) this.trimInst.instanceMatrix.needsUpdate = true;
+    if (this.headInst) this.headInst.instanceMatrix.needsUpdate = true;
+    if (this.tailInst) this.tailInst.instanceMatrix.needsUpdate = true;
   }
 
   dispose(): void {
-    const all = [...this.bodyInsts, ...this.glassInsts,
-      this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst];
-    this.scene.remove(...all);
-    for (const inst of all) inst.dispose();
-    this.paintMat.dispose(); // fleet-owned; geo + shared materials are module-level
+    for (const insts of this.glbInsts) {
+      for (const inst of insts) { this.scene.remove(inst); inst.dispose(); }
+    }
+    this.glbInsts.length = 0;
+    const all = [...this.bodyInsts, ...this.glassInsts];
+    for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst]) {
+      if (inst) all.push(inst);
+    }
+    if (all.length) {
+      this.scene.remove(...all);
+      for (const inst of all) inst.dispose();
+    }
+    this.paintMat?.dispose(); // fleet-owned; geo + shared materials are module-level
     this.rivals.length = 0;
   }
 }

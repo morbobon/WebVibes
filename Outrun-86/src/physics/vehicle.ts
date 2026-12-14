@@ -375,7 +375,12 @@ export class RapierVehicle {
     // tangent. The visible rail + cuboid chain stay as visual/secondary.
     const smp = this.track.samples[surf.index];
     const lat = (t.x - smp.x) * smp.sx + (t.z - smp.z) * smp.sz;
-    if (Math.abs(lat) - (this.track.roadWidth / 2 - 1) > 0) {
+    // Phase 23: the bound gates on the spine's padded corner mask — rails +
+    // wall only exist at corners now (operator: barriers except at corners),
+    // so the code-side bound must follow the visible geometry. Straights stay
+    // open; the +15 m auto-reset net above still catches a runaway.
+    if (this.track.cornerMask()[surf.index] !== 0
+      && Math.abs(lat) - (this.track.roadWidth / 2 - 1) > 0) {
       const lv = body.linvel();
       const sideV = lv.x * smp.sx + lv.z * smp.sz;
       const tanV = lv.x * smp.tx + lv.z * smp.tz;

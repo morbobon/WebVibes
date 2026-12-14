@@ -4,6 +4,14 @@ import type { PhysicsWorld } from '../physics/world';
 import type { RibbonFrame, TrackSpine } from '../world/track';
 import type { RapierVehicle } from '../physics/vehicle';
 import { applyStrobePalette, buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
+import { getCarBank } from '../cars/glbCars';
+
+// Phase 23 — strobe rig for the GLB cruiser: the gallo-99 model ships its own
+// lightbar mesh, but the pursuit flash rides the director's SHARED red/blue
+// materials (step() flips their emissive on one phase), so the rig is two
+// boxes parked on the model's lightbar offset. Module-shared, teardown-safe.
+const strobeGeo = new THREE.BoxGeometry(0.55, 0.16, 0.24);
+strobeGeo.userData.shared = true;
 
 // TDD §5.2 — police pursuit. Cruisers are KINEMATIC bodies (§5.1: velocity +
 // spin knockback, never full rigid bodies): scripted along the spline, they
@@ -479,6 +487,24 @@ export class PoliceDirector {
     return out.set(t.x, t.y, t.z);
   }
 
+  /** Phase 23 — cruiser visual: the operator's gallo-99 GLB (bank-loaded)
+   *  with the shared strobe rig parked on its lightbar offset, else the
+   *  procedural silhouette. Meshes/geos are bank- or module-shared, so
+   *  removeUnit() keeps its no-dispose contract. */
+  private buildCruiser(): THREE.Group {
+    const unit = getCarBank()?.police ?? null;
+    if (!unit) return buildCruiserMesh(this.mats);
+    const group = new THREE.Group();
+    for (const e of unit.meshes) group.add(new THREE.Mesh(e.geo, e.mat));
+    const lb = unit.lightbar ?? new THREE.Vector3(0, 1.4, 0);
+    const red = new THREE.Mesh(strobeGeo, this.mats.red);
+    red.position.set(lb.x - 0.3, lb.y + 0.12, lb.z);
+    const blue = new THREE.Mesh(strobeGeo, this.mats.blue);
+    blue.position.set(lb.x + 0.3, lb.y + 0.12, lb.z);
+    group.add(red, blue);
+    return group;
+  }
+
   private spawnChase(idx: number): void {
     // Open spines keep the old ±margin clamp (bodies never spawn on the
     // extreme samples); closed spines wrap.
@@ -496,7 +522,7 @@ export class PoliceDirector {
       RAPIER.RigidBodyDesc.kinematicPositionBased()
         .setTranslation(this.spine.samples[clamped].x, 0.55, this.spine.samples[clamped].z),
     );
-    const group = buildCruiserMesh(this.mats);
+    const group = this.buildCruiser();
     this.scene.add(group);
     // Phase 21: lane-slot fan (−1 / 0 / +1) from a monotonic spawn counter.
     const slot = (this.spawnSerial++ % 3) - 1;
@@ -526,7 +552,7 @@ export class PoliceDirector {
           .setTranslation(s.x + s.sx * lat, 0.55, s.z + s.sz * lat),
       );
       this.physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.95, 0.4, 2.1), body);
-      const group = buildCruiserMesh(this.mats);
+      const group = this.buildCruiser();
       this.scene.add(group);
       this.units.push({ body, group, idx, lateral: lat, speed: 0, role: 'block', contactCd: 0, peel: 0, slot: 0 });
     }

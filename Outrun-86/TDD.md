@@ -8,7 +8,7 @@
 | **Engine pin** | Three.js **r187** (`three@0.187.0`), WebGL2 only |
 | **Physics** | `@dimforge/rapier3d-compat` (WASM inlined — no COOP/COEP, no wasm fetch) |
 | **Netcode** | Plain WebSockets (`ws`). **No WebRTC, no STUN/TURN, no rollback, no server sim.** |
-| **Hard budgets** | 60 FPS on a mid-range laptop (GTX 1650 / Iris Xe / M1 class) · GPU ≤ 8 ms @ 1080p · first load < 50 MB (cap raised from 25 MB on 2026-12-14, operator: "increase the dist size") · sim ≤ 3 ms CPU, submit ≤ 3 ms CPU |
+| **Hard budgets** | 60 FPS on a mid-range laptop (GTX 1650 / Iris Xe / M1 class) · GPU ≤ 8 ms @ 1080p · first load < 150 MB (cap raised 25 → 50 → 150 MB on 2026-12-14, operator: "increase the dist size" / phase-23 GLB car fleet) · sim ≤ 3 ms CPU, submit ≤ 3 ms CPU |
 | **Screenshot / index card** | Week-1 prototype screenshot + root `index.html` card live (2026-12-10); refreshed with the title-screen shot at Week 4 and the night-pursuit shot at Week 5. |
 
 **What it is:** a browser 3D street racer with police pursuit — OutRun sunset fantasy meets
@@ -27,7 +27,7 @@ game in a browser, not a mobile-era toy):**
    credits screen). World geometry (track, terrain, skyline) stays procedural: zero payload,
    and it reads fine under the grade pass.
 4. **Budgets are floors, not identities.** Mid-range PC targets (GPU ≤ 8 ms, ≤ 2,000 draw
-   calls, first load < 50 MB). Spend budget on look first; cut only what measurement says
+   calls, first load < 150 MB). Spend budget on look first; cut only what measurement says
    is expensive. The retired ≤ 90 draw-call cap was PS1-era thinking (§3.9 note).
 5. **Fake the invisible, real the visible.** Emissive + bloom + fog instead of SSR /
    cascades / volumetrics stays the plan — but "cheap" must never mean "placeholder".
@@ -73,7 +73,7 @@ flowchart LR
     AUTH["Race authority\ncheckpoints · laps · heat · order\n+ sanity clamps (NO physics)"]
   end
 
-  CDN["Static hosting\nVite build < 50 MB"]
+  CDN["Static hosting\nVite build < 150 MB"]
 
   IN --> LOOP --> PHY --> SIM
   SIM --> RND
@@ -635,7 +635,7 @@ Optional v1.1: upload ghosts to the server for friend leaderboards.
 | **8** | **The Bay, Highland Rally, Nordic Winter Pass** + weather particles + Time Trial ghosts + Drag mode | All 5 tracks + 3 more modes playable |
 | **9** | Championship + meta-save; **C64/Synth Mode** (CRT pass, pixel HUD, chiptune) | All 5 modes + easter egg done |
 | **10** | Perf pass: draw-call/instancing audit, dynamic res, tier table, profile on the target laptop | GPU ≤ 8 ms, steady 60 FPS on mid-range hardware |
-| **11** | Payload pass: BlendSwap hero cars → Draco/KTX2 (< 50 MB first load), audio mix, menus/settings/accessibility | Full menu flow; payload audit green |
+| **11** | Payload pass: BlendSwap hero cars → Draco/KTX2 (< 150 MB first load), audio mix, menus/settings/accessibility | Full menu flow; payload audit green |
 | **12** | Beta soak, bug burn-down, deploy (static host + one small WS box), launch | Public playable; post-launch backlog filed |
 | **13** | Post-launch content: sixth procedural track + credits/attribution screen (manifest-driven) | New track playable sprint→finish; credits list every asset with its declared license |
 | **14** | Reach & soak: touch controls + PWA install, beta soak bug burn-down, launch checklist | Touch-playable on a phone; soak log clean; checklist evidenced |
@@ -657,7 +657,7 @@ Weeks 11–12 remain exactly as specified above.
 4. **BlendSwap license ambiguity** (uploader-declared, unverified) → provenance records in
    `public/manifest.json` + attribution screen; replacement path for every hero asset.
 
-**Launch checklist:** 60 FPS on target laptop · < 50 MB first load · 5 tracks × 5 modes ·
+**Launch checklist:** 60 FPS on target laptop · < 150 MB first load · 5 tracks × 5 modes ·
 4-player MP stable at 150 ms simulated latency · reconnect < 5 s · credits/attribution screen.
 
 ---
@@ -667,7 +667,7 @@ Weeks 11–12 remain exactly as specified above.
 ```text
 Build "OUTRUN // 86": a browser 3D street-racing and police-pursuit game (Vite + TypeScript +
 Three.js r187 + @dimforge/rapier3d-compat + a small Node ws server), 60 FPS on mid-range
-laptops, GPU post-chain under 8 ms, first load under 50 MB. Follow Outrun-86/TDD.md v2.0.
+laptops, GPU post-chain under 8 ms, first load under 150 MB. Follow Outrun-86/TDD.md v2.0.
 
 - Rendering: standard WebGLRenderer + EffectComposer only (MSAA HalfFloat target, ACES
   Filmic tone mapping via OutputPass, UnrealBloomPass with HDR threshold 1.0 so only

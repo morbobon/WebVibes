@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { RibbonFrame, TrackSpine } from '../world/track';
 import type { RapierVehicle } from '../physics/vehicle';
+import { getCarBank, type CarUnit } from '../cars/glbCars';
 
 // TDD §5.2 / Week 6 — civilian traffic + light phases; the ROAD & CIRCUIT
 // batch extends the fleet to OPPOSING FLOW on all six stage circuits. Civvies
@@ -72,6 +73,15 @@ const BUMP_CD = 0.9;                      // s between bumps per civvy
 const BUMP_LAT = 0.9;                     // lateral kick, m/s-equivalent
 const STUN_T = 1.2;                       // s the bumped civvy brakes for
 const CAR_MASS = 1400;                    // kg — the dynamic chassis mass
+// Phase 23 — lane-change avoidance (operator: "make traffic more realistic
+// behaving - e.g. avoid other cars"): a civvy stuck behind a slow leader (or
+// a faster player closing from behind) slides into the adjacent lane when it
+// is clear, drifts back to its home lane once settled. Smooth speeds so the
+// move reads as a lane change, not a teleport; cooldowns keep the flow calm.
+const LC_CD = 3.0;                        // s between lane-change decisions
+const LC_RETURN_T = 6.0;                  // s in a changed lane before homing
+const LC_SPEED = 1.2;                     // m/s lateral drift toward the lane
+const LC_BIAS_DECAY = 0.9;                // 1/s — bump bias bleeds back to centre
 
 /** Lane centre for direction `dir` (+1 = player side, −1 = opposing), lane k.
  *  Derived from roadWidth/lanes: a 4-lane 18 m street → ±2.25 / ±6.75
@@ -95,6 +105,16 @@ interface Civilian {
   cruise: number;
   wheelSpin: number; // rad, baked into wheel instance matrices
   stun: number;      // s of startle-brake left after a player bump (phase 21)
+  // Phase 23 lane state: laneK = the lane the smoothed centre sits in,
+  // laneTarget = where it is drifting to, laneHome = the spawn lane,
+  // lanePos = smoothed lane centre, bias = bump offset that bleeds out.
+  laneK: number;
+  laneHome: number;
+  laneTarget: number;
+  lanePos: number;
+  bias: number;
+  lcCd: number;
+  lcT: number;
 }
 
 /** Per-frame player snapshot for the contact/obstacle logic. main.ts owns the
@@ -304,15 +324,19 @@ export class TrafficFleet {
   private civPos: Float32Array = new Float32Array(0);
   private bumpCd: Float32Array = new Float32Array(0);
 
-  private readonly paintMat: THREE.MeshPhysicalMaterial;
+  /** Phase 23: GLB variant templates from the car bank (null = procedural). */
+  private readonly glb: CarUnit[] | null;
+  /** One InstancedMesh per material bucket per GLB variant. */
+  private readonly glbInsts: THREE.InstancedMesh[][] = [];
+  private paintMat: THREE.MeshPhysicalMaterial | null = null;
   /** One body + glass InstancedMesh per body variant (slot i → i % 3). */
   private readonly bodyInsts: THREE.InstancedMesh[] = [];
   private readonly glassInsts: THREE.InstancedMesh[] = [];
-  private readonly wheelInst: THREE.InstancedMesh;
-  private readonly rimInst: THREE.InstancedMesh;
-  private readonly trimInst: THREE.InstancedMesh;
-  private readonly headInst: THREE.InstancedMesh;
-  private readonly tailInst: THREE.InstancedMesh;
+  private wheelInst: THREE.InstancedMesh | null = null;
+  private rimInst: THREE.InstancedMesh | null = null;
+  private trimInst: THREE.InstancedMesh | null = null;
+  private headInst: THREE.InstancedMesh | null = null;
+  private tailInst: THREE.InstancedMesh | null = null;
   /** Per-car variant + slot index into that variant's instanced meshes. */
   private readonly variantOf: Uint8Array;
   private readonly slotOf: Int32Array;
@@ -330,56 +354,78 @@ export class TrafficFleet {
       THREE.MathUtils.clamp(Math.round(spine.length / COUNT_PER_M), COUNT_MIN, COUNT_MAX);
 
     // ── civvies: instanced meshes for the whole fleet ───────────────────────
+    // Phase 23: with the GLB car bank loaded the fleet draws REAL models —
+    // one InstancedMesh per material bucket per variant (pack/kit picks),
+    // static wheels and baked lamps, no per-instance tint (each GLB car
+    // carries its own livery). Without the bank the procedural silhouette
+    // variants below stay exactly as shipped (fallback path).
+    const bankTraffic = getCarBank()?.traffic ?? null;
+    this.glb = bankTraffic && bankTraffic.length > 0 ? bankTraffic : null;
+    const nVar = this.glb ? this.glb.length : VARIANTS.length;
     // Slot → variant mapping (deterministic: the flow never re-shuffles).
     this.variantOf = new Uint8Array(civvyCount);
     this.slotOf = new Int32Array(civvyCount);
-    const perVariant = new Array<number>(VARIANTS.length).fill(0);
+    const perVariant = new Array<number>(nVar).fill(0);
     for (let i = 0; i < civvyCount; i++) {
-      this.variantOf[i] = i % VARIANTS.length;
+      this.variantOf[i] = i % nVar;
       this.slotOf[i] = perVariant[this.variantOf[i]]++;
     }
 
-    // White base + per-instance colour: one paint material per fleet. Tints
-    // capped near-white (heroModel capNearWhite) so sunlit albedo stays under
-    // the pinned bloom threshold.
-    this.paintMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff, metalness: 0.6, roughness: 0.3,
-      clearcoat: 0.8, clearcoatRoughness: 0.1, envMapIntensity: 1.0,
-    });
-    this.paintMat.userData.shared = false; // fleet-owned; dispose() owns it
-    VARIANTS.forEach((_, vi) => {
-      const body = new THREE.InstancedMesh(variantGeos[vi].body, this.paintMat, perVariant[vi]);
-      const glass = new THREE.InstancedMesh(variantGeos[vi].glass, civGlassMat, perVariant[vi]);
-      for (const inst of [body, glass]) {
+    if (this.glb) {
+      this.glb.forEach((unit, vi) => {
+        const insts: THREE.InstancedMesh[] = [];
+        for (const e of unit.meshes) {
+          const inst = new THREE.InstancedMesh(e.geo, e.mat, perVariant[vi]);
+          inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          inst.frustumCulled = false; // instances move every frame
+          insts.push(inst);
+          scene.add(inst);
+        }
+        this.glbInsts.push(insts);
+      });
+    } else {
+      // White base + per-instance colour: one paint material per fleet. Tints
+      // capped near-white (heroModel capNearWhite) so sunlit albedo stays under
+      // the pinned bloom threshold.
+      this.paintMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffffff, metalness: 0.6, roughness: 0.3,
+        clearcoat: 0.8, clearcoatRoughness: 0.1, envMapIntensity: 1.0,
+      });
+      this.paintMat.userData.shared = false; // fleet-owned; dispose() owns it
+      VARIANTS.forEach((_, vi) => {
+        const body = new THREE.InstancedMesh(variantGeos[vi].body, this.paintMat!, perVariant[vi]);
+        const glass = new THREE.InstancedMesh(variantGeos[vi].glass, civGlassMat, perVariant[vi]);
+        for (const inst of [body, glass]) {
+          inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          inst.frustumCulled = false; // instances move every frame
+        }
+        body.castShadow = true;
+        this.bodyInsts.push(body);
+        this.glassInsts.push(glass);
+      });
+      this.wheelInst = new THREE.InstancedMesh(civWheelGeo, civRubberMat, civvyCount * 4);
+      this.rimInst = new THREE.InstancedMesh(civRimGeo, civRimMat, civvyCount * 4);
+      this.trimInst = new THREE.InstancedMesh(civTrimGeo, civChromeMat, civvyCount);
+      this.headInst = new THREE.InstancedMesh(civHeadGeo, civHeadMat, civvyCount);
+      this.tailInst = new THREE.InstancedMesh(civTailGeo, civTailMat, civvyCount);
+      for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst]) {
         inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         inst.frustumCulled = false; // instances move every frame
       }
-      body.castShadow = true;
-      this.bodyInsts.push(body);
-      this.glassInsts.push(glass);
-    });
-    this.wheelInst = new THREE.InstancedMesh(civWheelGeo, civRubberMat, civvyCount * 4);
-    this.rimInst = new THREE.InstancedMesh(civRimGeo, civRimMat, civvyCount * 4);
-    this.trimInst = new THREE.InstancedMesh(civTrimGeo, civChromeMat, civvyCount);
-    this.headInst = new THREE.InstancedMesh(civHeadGeo, civHeadMat, civvyCount);
-    this.tailInst = new THREE.InstancedMesh(civTailGeo, civTailMat, civvyCount);
-    for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst]) {
-      inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      inst.frustumCulled = false; // instances move every frame
+      for (let i = 0; i < civvyCount; i++) {
+        _col.setHex(CIV_COLORS[i % CIV_COLORS.length]);
+        const lum = 0.2126 * _col.r + 0.7152 * _col.g + 0.0722 * _col.b;
+        if (lum > 0.55) _col.multiplyScalar(0.55 / lum);
+        this.bodyInsts[this.variantOf[i]].setColorAt(this.slotOf[i], _col);
+      }
+      for (const inst of this.bodyInsts) {
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      }
+      scene.add(
+        ...this.bodyInsts, ...this.glassInsts,
+        this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst,
+      );
     }
-    for (let i = 0; i < civvyCount; i++) {
-      _col.setHex(CIV_COLORS[i % CIV_COLORS.length]);
-      const lum = 0.2126 * _col.r + 0.7152 * _col.g + 0.0722 * _col.b;
-      if (lum > 0.55) _col.multiplyScalar(0.55 / lum);
-      this.bodyInsts[this.variantOf[i]].setColorAt(this.slotOf[i], _col);
-    }
-    for (const inst of this.bodyInsts) {
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    }
-    scene.add(
-      ...this.bodyInsts, ...this.glassInsts,
-      this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst,
-    );
 
     // ── intersections (CITY ONLY): static matrices written once per part ────
     if (isCity) {
@@ -420,16 +466,23 @@ export class TrafficFleet {
     // Civvies spread along the track, half each direction, wrapped on the fly.
     this.civPos = new Float32Array(civvyCount * 3);
     this.bumpCd = new Float32Array(civvyCount);
+    // Lanes per direction: the def's lane count split by flow (2 on a 4-lane
+    // street, 1 on the drag strip — the old (i>>1)%2 could park a civvy in a
+    // lane the road does not have).
+    const perDir = Math.max(1, Math.floor(spine.def.lanes / 2));
     for (let i = 0; i < civvyCount; i++) {
       const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
+      const k0 = ((i >> 1) % perDir);
+      const lat = laneOffset(spine.def, dir, k0);
       this.civilians.push({
         s: (i / civvyCount) * spine.length,
-        lateral: laneOffset(spine.def, dir, (i >> 1) % 2),
+        lateral: lat,
         dir,
         speed: 0,
         cruise: THREE.MathUtils.lerp(cruiseMin, cruiseMax, (i * 0.618) % 1),
         wheelSpin: 0,
         stun: 0,
+        laneK: k0, laneHome: k0, laneTarget: k0, lanePos: lat, bias: 0, lcCd: 0, lcT: 0,
       });
       this.place(i);
     }
@@ -494,6 +547,52 @@ export class TrafficFleet {
       }
       // Phase 21: a bumped civvy brakes hard for the stun window (startle).
       if (c.stun > 0) { c.stun -= dt; target = Math.min(target, 0); }
+      // Phase 23 — lane-change avoidance: a slow/stopped leader in-lane or a
+      // faster player closing from behind moves the civvy aside when the
+      // adjacent lane is clear; once settled in the new lane it drifts back
+      // home. Smooth lateral drift (LC_SPEED) reads as a lane change.
+      const perDir = Math.max(1, Math.floor(this.spine.def.lanes / 2));
+      if (c.lcCd > 0) c.lcCd -= dt;
+      c.lcT += dt;
+      let want = false;
+      if (perDir >= 2) {
+        for (const o of this.civilians) {
+          if (o === c || o.dir !== c.dir) continue;
+          const d = c.dir > 0 ? this.gap(c.s, o.s) : this.gap(o.s, c.s);
+          if (d > 0 && d < 9 && Math.abs(o.lateral - c.lateral) < 1.4
+            && o.speed < c.cruise * 0.55) { want = true; break; }
+        }
+        if (!want && player) {
+          // Courtesy: the PLAYER closing on the civvy from BEHIND (the civvy
+          // sits ahead of the player's arc) at a faster speed — the old
+          // obstacle-side sign read this case as a negative gap and never
+          // fired, so slow civvies sat in the overtaking lane.
+          const d = c.dir > 0 ? this.gap(player.arc, c.s) : this.gap(c.s, player.arc);
+          if (d > 0 && d < 12 && Math.abs(player.lateral - c.lateral) < 1.6
+            && player.speed > c.speed + 1.5) want = true;
+        }
+        if (want && c.lcCd <= 0 && c.laneTarget === c.laneK) {
+          for (let step = 1; step < perDir; step++) {
+            const cand = (c.laneK + step) % perDir;
+            if (!this.laneBlocked(c, cand, player)) {
+              c.laneTarget = cand; c.lcCd = LC_CD; c.lcT = 0;
+              break;
+            }
+          }
+        } else if (!want && c.laneTarget !== c.laneHome && c.lcT > LC_RETURN_T) {
+          if (!this.laneBlocked(c, c.laneHome, player)) {
+            c.laneTarget = c.laneHome; c.lcT = 0;
+          }
+        }
+      }
+      // Smoothed lane centre + decaying bump bias = the civvy's lateral.
+      const centre = laneOffset(this.spine.def, c.dir, c.laneTarget);
+      const drift = LC_SPEED * dt;
+      c.lanePos += THREE.MathUtils.clamp(centre - c.lanePos, -drift, drift);
+      if (Math.abs(centre - c.lanePos) < 0.04) { c.lanePos = centre; c.laneK = c.laneTarget; }
+      c.bias *= Math.max(0, 1 - LC_BIAS_DECAY * dt);
+      const half = this.spine.def.roadWidth / 2 - 1.0;
+      c.lateral = THREE.MathUtils.clamp(c.lanePos + c.bias, -half, half);
       c.speed += THREE.MathUtils.clamp(target - c.speed, -14 * dt, 7 * dt);
       c.s += c.dir * c.speed * dt;
       const L = this.spine.length;
@@ -534,11 +633,29 @@ export class TrafficFleet {
       }, true);
       c.speed *= 0.35;   // MOTION: 0.45 → 0.35 — the yield has to read at speed
       c.stun = STUN_T;
-      // Nudge the civvy away from the player's line, kept on the ribbon.
-      const half = this.spine.def.roadWidth / 2 - 1.2;
+      // Nudge the civvy away from the player's line: the phase-23 bias rides
+      // on top of the smoothed lane centre and bleeds out (LC_BIAS_DECAY),
+      // so the shove reads without fighting the lane logic.
       const away = Math.sign(c.lateral - player.lateral) || 1;
-      c.lateral = THREE.MathUtils.clamp(c.lateral + away * 0.45, -half, half);
+      c.bias = THREE.MathUtils.clamp(c.bias + away * 0.45, -1.2, 1.2);
     }
+  }
+
+  /** Phase 23: is lane `k` (for civvy `c`'s direction) clear enough to move
+   *  into? Any same-way civvy beside/around it, or the player sitting in it,
+   *  blocks the change. Zero-alloc plain maths. */
+  private laneBlocked(c: Civilian, k: number, player?: TrafficPlayer): boolean {
+    const lat = laneOffset(this.spine.def, c.dir, k);
+    for (const o of this.civilians) {
+      if (o === c || o.dir !== c.dir) continue;
+      const d = c.dir > 0 ? this.gap(c.s, o.s) : this.gap(o.s, c.s);
+      if (d > -6 && d < 14 && Math.abs(o.lateral - lat) < 1.5) return true;
+    }
+    if (player) {
+      const d = c.dir > 0 ? this.gap(c.s, player.arc) : this.gap(player.arc, c.s);
+      if (d > -4 && d < 14 && Math.abs(player.lateral - lat) < 1.6) return true;
+    }
+    return false;
   }
 
   /** Write civvy #i's instance matrices onto the ribbon at its arc + lane. */
@@ -567,11 +684,17 @@ export class TrafficFleet {
     // Body-space parts share the car matrix: variant body + glass, plus the
     // canonical trim / lamp geos (all variants span the same length).
     const v = this.variantOf[i], slot = this.slotOf[i];
+    if (this.glb) {
+      // GLB variants: every material bucket of the car shares the one car
+      // matrix; wheels are baked into the model (static — no spin insts).
+      for (const inst of this.glbInsts[v]) inst.setMatrixAt(slot, _m);
+      return;
+    }
     this.bodyInsts[v].setMatrixAt(slot, _m);
     this.glassInsts[v].setMatrixAt(slot, _m);
-    this.trimInst.setMatrixAt(i, _m);
-    this.headInst.setMatrixAt(i, _m);
-    this.tailInst.setMatrixAt(i, _m);
+    this.trimInst!.setMatrixAt(i, _m);
+    this.headInst!.setMatrixAt(i, _m);
+    this.tailInst!.setMatrixAt(i, _m);
 
     _qSpin.setFromAxisAngle(_xAxis, c.wheelSpin);
     _qSpin.premultiply(_q); // yaw, then spin about the (yawed) axle
@@ -580,36 +703,49 @@ export class TrafficFleet {
       _off.set(wx, 0.32, wz).applyQuaternion(_q);
       _p.set(x + _off.x, y + _off.y, z + _off.z);
       _m.compose(_p, _qSpin, _one);
-      this.wheelInst.setMatrixAt(i * 4 + w, _m);
-      this.rimInst.setMatrixAt(i * 4 + w, _m);
+      this.wheelInst!.setMatrixAt(i * 4 + w, _m);
+      this.rimInst!.setMatrixAt(i * 4 + w, _m);
     }
   }
 
   private flush(): void {
+    for (const inst of this.glbInsts) for (const m of inst) m.instanceMatrix.needsUpdate = true;
     for (const inst of this.bodyInsts) inst.instanceMatrix.needsUpdate = true;
     for (const inst of this.glassInsts) inst.instanceMatrix.needsUpdate = true;
-    this.wheelInst.instanceMatrix.needsUpdate = true;
-    this.rimInst.instanceMatrix.needsUpdate = true;
-    this.trimInst.instanceMatrix.needsUpdate = true;
-    this.headInst.instanceMatrix.needsUpdate = true;
-    this.tailInst.instanceMatrix.needsUpdate = true;
+    if (this.wheelInst) this.wheelInst.instanceMatrix.needsUpdate = true;
+    if (this.rimInst) this.rimInst.instanceMatrix.needsUpdate = true;
+    if (this.trimInst) this.trimInst.instanceMatrix.needsUpdate = true;
+    if (this.headInst) this.headInst.instanceMatrix.needsUpdate = true;
+    if (this.tailInst) this.tailInst.instanceMatrix.needsUpdate = true;
   }
 
-  /** Instanced draws the fleet contributes: 3 body + 3 glass (per variant) +
-   *  wheels + rims + trim + head + tail always, plus the five light-grid
-   *  meshes on City Lights (empty elsewhere). */
+  /** Instanced draws the fleet contributes: GLB mode = one draw per material
+   *  bucket per variant; procedural mode = 3 body + 3 glass (per variant) +
+   *  wheels + rims + trim + head + tail. Plus the five light-grid meshes on
+   *  City Lights (empty elsewhere). */
   getDrawCount(): number {
-    return 11 + this.lightInsts.length;
+    const carDraws = this.glb
+      ? this.glbInsts.reduce((n, a) => n + a.length, 0)
+      : 11;
+    return carDraws + this.lightInsts.length;
   }
 
   dispose(): void {
-    const all = [...this.bodyInsts, ...this.glassInsts,
-      this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst];
-    this.scene.remove(...all);
-    for (const inst of all) inst.dispose();
+    for (const insts of this.glbInsts) {
+      for (const inst of insts) { this.scene.remove(inst); inst.dispose(); }
+    }
+    this.glbInsts.length = 0;
+    const all = [...this.bodyInsts, ...this.glassInsts];
+    for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst]) {
+      if (inst) all.push(inst);
+    }
+    if (all.length) {
+      this.scene.remove(...all);
+      for (const inst of all) inst.dispose();
+    }
     for (const inst of this.lightInsts) { this.scene.remove(inst); inst.dispose(); }
     this.lightInsts.length = 0;
-    this.paintMat.dispose(); // fleet-owned; geo + shared materials are module-level
+    this.paintMat?.dispose(); // fleet-owned; geo + shared materials are module-level
     this.civilians.length = 0;
     this.lightIdx.length = 0;
   }

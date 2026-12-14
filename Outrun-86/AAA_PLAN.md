@@ -33,7 +33,7 @@ career progression beyond the championship, licensed content, MP scale-up.
 
 ## Hard constraints (unchanged)
 
-Static single-build hosting; ≤ 50 MB first load (cap raised 2026-12-14,
+Static single-build hosting; ≤ 150 MB first load (cap raised 2026-12-14, → 150 in phase 23,
 operator: "increase the dist size"; ~13 MB used with the Poly Haven road
 scan — ~37 MB headroom); 60 FPS on the target laptop; draw-call budget reviewed per phase
 (instancing + LOD discipline stays); zero per-frame allocations in the render
