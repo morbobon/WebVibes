@@ -428,3 +428,37 @@ the memory was correct, and the regression was found and fixed
   nordic, 230 desert — all ≤ 2000; three-track soak (city rain / nordic
   snow / desert dry) 0 page / 0 console errors.
 
+### Tire smoke lit by the live rig + denser plumes + continuous skid ribbons
+### (operator crop 2026-12-14: "smoke same color and brightness regardless of
+### TOD or environment", denser smoke, skid marks dash into gaps) — landed
+
+- **Smoke lighting:** puffs were unlit (`vec4(vTint, a)`), so dusk/night
+  smoke kept its noon grey. RenderKit now stores SkyRig's live sun + hemi
+  lights by reference (`kit.setFxLights`, wired once in main.ts) and per
+  frame derives the view-space sun direction (camera.matrixWorld inverted
+  into a preallocated scratch, `transformDirection`) plus linear sun /
+  ambient colors; the fragment shades a pseudo-normal dome against them
+  (`lit = uAmbient + uSunColor*(0.10 + 0.90*ndl)`). The sun key is
+  Reinhard-scaled (I/(I+1.2)) so a 3.1 noon rig lights the plume without
+  crossing the 1.0 bloom threshold; ambient is the hemi sky/ground mix, so
+  the shaded side never goes black. Desert-day plumes read neutral grey,
+  bay-sunset plumes read warm amber (evidence/vfx/).
+- **Smoke density:** MAX_P 200→320, SMOKE_RATE 55→95, DUST_RATE 42→75,
+  PASSIVE_DUST_K 16→26, SPAWN_CAP 8→12, uOpacity 0.5→0.62, puff sizes ~1.3×.
+- **Skid continuity — three dash causes fixed:** (a) the quad-end alpha dip
+  plus a 0.15 m overlap read as gaps → ends ramp flattened to
+  0.80 + 0.20·smoothstep and SPACING 0.9→0.6 with QUAD_LEN 1.05→1.35 so
+  consecutive quads overlap heavily; (b) a per-quad random noise-UV offset
+  restarted the rubber field at every boundary → noise now samples in world
+  space (`vW = position.xz × uTile`, the aSeed attribute is gone); (c) quads
+  were oriented by car yaw, so drift ribbons zigzagged → quads now follow
+  the wheel's per-step travel direction (perp = (−dirz, dirx)) with a tiny
+  lateral jitter, and a per-quad slip-scaled `strength` multiplies alpha AND
+  width (light slide = faint thin trail, lock-down = wide dark rubber).
+  MAX_QUADS 400→1600, FADE_TIME 20→14. Still one draw call, zero per-frame
+  allocation (strength/pos/alpha Float32Arrays + static uv/index buffers).
+- **Verification:** tsc strict clean; desert-day + bay-sunset drift captures
+  evidence/vfx/ (untracked, vfx convention); three-track soak (city rain /
+  nordic snow / desert dry) 0 page / 0 console errors; full-frame draw audit
+  980 city / 364 nordic / 258 desert — all ≤ 2000.
+

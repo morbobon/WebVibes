@@ -73,6 +73,18 @@ export class RenderKit {
   private readonly haze = new HazeBands();
   private readonly skidmarks = new Skidmarks();
   private readonly smoke = new Smoke();
+  // Realism pass — FX lighting: SkyRig's live sun + hemisphere lights, stored
+  // by reference (kit.setFxLights, called once from main.ts beside
+  // setSunWorld). updateFx derives the view-space sun dir + linear sun /
+  // ambient colors for the smoke shader every frame; the rig mutates the
+  // lights in place on setMood/prewarm, never reallocates (zero-alloc rule).
+  // All scratch objects preallocated.
+  private sunLight: THREE.DirectionalLight | null = null;
+  private hemiLight: THREE.HemisphereLight | null = null;
+  private readonly _sunView = new THREE.Vector3();
+  private readonly _camInv = new THREE.Matrix4();
+  private readonly _sunLin = new THREE.Color();
+  private readonly _ambLin = new THREE.Color();
   // Preallocated FX snapshot: updateFx reads the vehicle getters into this
   // (zero per-frame allocation) and hands it to skidmarks/smoke. The four
   // wheelPos vectors are the contact-point scratch the getters fill.
@@ -266,8 +278,9 @@ export class RenderKit {
    *   • vehicle   — the live RapierVehicle; its FX getters are snapshotted
    *                 into fxSnap (zero allocation — no THREE object churn)
    *   • cameraPos — camera.position (haze bands are camera-following)
-   *   • yaw       — car.renderYaw (the render-pose yaw; orients skid quads)
-   * Ticks in order: flare anchor (phase 21) → gate → haze → skidmarks → smoke.
+   *   • yaw       — car.renderYaw (the render-pose yaw; API-compat for FX)
+   * Ticks in order: flare anchor (phase 21) → gate → FX lighting → haze →
+   * skidmarks → smoke.
    */
   updateFx(dt: number, vehicle: RapierVehicle, cameraPos: THREE.Vector3, yaw: number): void {
     // Flare gate: user switch AND the res-ladder shed state — the pass is the
@@ -315,6 +328,44 @@ export class RenderKit {
     // ride uSpeed01 in the sRGB-domain grade pass.
     this.grade.uniforms.uSpeed01.value =
       THREE.MathUtils.clamp(Math.abs(s.speed) / 70, 0, 1);
+    // Realism pass — FX lighting: view-space sun dir + linear sun/ambient
+    // colors from the live rig, pushed into the smoke shader once per frame.
+    // Operator: "same color and brightness regardless of TOD or environment"
+    // — dusk smoke now warms and dims with the key, night falls to ambient.
+    // Zero allocation: invert/transformDirection/setRGB never allocate and
+    // every scratch object is a preallocated field.
+    if (this.sunLight && this.hemiLight) {
+      this.camera.updateMatrixWorld();
+      this._camInv.copy(this.camera.matrixWorld).invert();
+      // Direction TOWARD the light: sunWorld is the rig's live unit vector
+      // (SkyRig.update mutates it in place); fall back to the light itself
+      // when the flare wiring never ran.
+      if (this.sunWorld && this.sunWorld.lengthSq() > 0) {
+        this._sunView.copy(this.sunWorld);
+      } else {
+        this._sunView.copy(this.sunLight.position)
+          .sub(this.sunLight.target.position);
+      }
+      this._sunView.transformDirection(this._camInv);
+      // Sun key: linear color × Reinhard-scaled intensity (I/(I+1.2)) — a
+      // 3.1 noon rig lights the plume without blowing past the 1.0 bloom
+      // threshold, while hue + relative brightness still track the mood.
+      const sc = this.sunLight.color;
+      const si = this.sunLight.intensity;
+      const kk = si / (si + 1.2);
+      this._sunLin.setRGB(sc.r * kk, sc.g * kk, sc.b * kk);
+      // Ambient floor: sky/ground hemisphere mix — the shaded side of a puff
+      // never goes black, and night smoke drops to a dim blue.
+      const hc = this.hemiLight.color;
+      const gc = this.hemiLight.groundColor;
+      const hi = this.hemiLight.intensity;
+      this._ambLin.setRGB(
+        (hc.r + gc.r) * 0.5 * hi,
+        (hc.g + gc.g) * 0.5 * hi,
+        (hc.b + gc.b) * 0.5 * hi,
+      );
+      this.smoke.setLighting(this._sunView, this._sunLin, this._ambLin);
+    }
     this.haze.update(dt, cameraPos);
     this.skidmarks.update(dt, s);
     this.smoke.update(dt, s);
@@ -333,6 +384,14 @@ export class RenderKit {
    *  sky.sunWorld vector; stored by reference (SkyRig mutates it in place,
    *  never reallocates — zero-alloc house rule). */
   setSunWorld(v: THREE.Vector3): void { this.sunWorld = v; }
+
+  /** Realism pass — FX lighting: store SkyRig's live sun + hemisphere lights
+   *  by reference (main.ts calls once, beside kit.setSunWorld). updateFx
+   *  reads their live color/intensity every frame to light the smoke. */
+  setFxLights(sun: THREE.DirectionalLight, hemi: THREE.HemisphereLight): void {
+    this.sunLight = sun;
+    this.hemiLight = hemi;
+  }
 
   /** Wipe every skid mark (track swap / respawn hook). Allocation-free. */
   clearSkidmarks(): void { this.skidmarks.clear(); }

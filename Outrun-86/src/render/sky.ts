@@ -413,7 +413,9 @@ export class SkyRig {
   private readonly fill: THREE.DirectionalLight; // phase 8: shadowless rim/fill
   private readonly scene: THREE.Scene;
   private readonly renderer: THREE.WebGLRenderer;
-  private readonly hemi: THREE.HemisphereLight;
+  // Realism pass — FX lighting: RenderKit lights the smoke puffs with the
+  // rig's live hemisphere (kit.setFxLights, wired once in main.ts).
+  readonly hemi: THREE.HemisphereLight;
   private readonly domeMat: THREE.ShaderMaterial;
   private readonly dome: THREE.Mesh;
   private readonly addon: Sky;

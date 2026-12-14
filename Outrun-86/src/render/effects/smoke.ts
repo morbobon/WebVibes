@@ -2,13 +2,20 @@ import * as THREE from 'three';
 
 // Realism pass — ATMOSPHERE & FX batch: pooled tire smoke + surface dust.
 //
-// ONE InstancedMesh draw of MAX_P=200 billboard quads (weather.ts pooling
+// ONE InstancedMesh draw of MAX_P=320 billboard quads (weather.ts pooling
 // pattern: identity instance matrices, all placement in the shader). CPU owns
 // a small physics-free pool — velocity + buoyancy + drag + sin-turbulence off
-// a shared uTime uniform — integrating ~200 particles is trivial; every typed
+// a shared uTime uniform — integrating ~320 particles is trivial; every typed
 // array is preallocated in the constructor, so update() and spawn() are
 // zero-allocation. Dead particles collapse (aSize = 0 → zero-area quad) and
 // the whole mesh hides when the pool is empty.
+//
+// LIGHTING (operator: "smoke stays the same color and brightness regardless
+// of TOD or environment"): puffs are NOT unlit. RenderKit feeds the rig's
+// live sun direction (view space) + sun/hemi colors every frame via
+// setLighting(); the fragment shades a pseudo-normal against them, so dusk
+// smoke warms and dims with the key light and night smoke falls to ambient.
+// Surface tint still modulates per particle (dust vs tire smoke).
 //
 // WHAT SPAWNS (RenderKit.updateFx feeds the state from the vehicle FX
 // getters — see renderer.ts):
@@ -53,11 +60,11 @@ export interface SmokeState {
   wheelGround: readonly boolean[];
 }
 
-const MAX_P = 200;
-const SMOKE_RATE = 55;     // particles/s at burnout = 1 on gripping surface
-const DUST_RATE = 42;      // particles/s at burnout = 1 on loose surface
-const PASSIVE_DUST_K = 16; // passive kick scale (per 45 m/s)
-const SPAWN_CAP = 8;       // per frame — hitch guard on long frames
+const MAX_P = 320;
+const SMOKE_RATE = 95;     // particles/s at burnout = 1 on gripping surface
+const DUST_RATE = 75;      // particles/s at burnout = 1 on loose surface
+const PASSIVE_DUST_K = 26; // passive kick scale (per 45 m/s)
+const SPAWN_CAP = 12;      // per frame — hitch guard on long frames
 
 // Surface tints (linear-ish values for the linear HDR chain — OutputPass
 // tone-maps). Loose surfaces kick dust; the rest get white-gray smoke.
@@ -85,6 +92,7 @@ varying float vAlpha;
 varying vec2 vUv;
 varying vec3 vTint;
 varying float vSeed;
+varying vec3 vN;
 void main() {
   float t = clamp(aAge / max(aLife, 0.001), 0.0, 1.0);
   float size = aSize * (0.6 + t * 2.4);            // rises + expands
@@ -97,16 +105,23 @@ void main() {
   vTint = aTint;
   vUv = uv;
   vSeed = aSeed;
+  // Pseudo-normal for the puff dome (view space): center faces the camera,
+  // edges tilt away — gives the plume a shaded volume instead of a flat card.
+  vN = normalize(vec3(position.xy * 1.7, 0.8));
 }
 `;
 
 const SMOKE_FRAG = /* glsl */ `
 uniform float uOpacity;
 uniform float uTime;
+uniform vec3 uSunDirView;
+uniform vec3 uSunColor;
+uniform vec3 uAmbient;
 varying float vAlpha;
 varying vec2 vUv;
 varying vec3 vTint;
 varying float vSeed;
+varying vec3 vN;
 void main() {
   vec2 c = vUv * 2.0 - 1.0;
   float soft = 1.0 - smoothstep(0.30, 1.0, length(c));
@@ -115,7 +130,12 @@ void main() {
   float wisp = 0.72 + 0.28 * sin(vSeed * 31.7 + vUv.x * 7.3 + vUv.y * 5.1 + uTime * 1.7);
   float a = vAlpha * soft * wisp * uOpacity;
   if (a < 0.004) discard;
-  gl_FragColor = vec4(vTint, a);
+  // Light the puff with the live rig: ambient floor + sun key across the
+  // pseudo-normal, so the plume inherits TOD color/brightness (operator:
+  // "same color and brightness regardless of TOD or environment").
+  float ndl = max(dot(vN, uSunDirView), 0.0);
+  vec3 lit = uAmbient + uSunColor * (0.10 + 0.90 * ndl);
+  gl_FragColor = vec4(vTint * lit, a);
 }
 `;
 
@@ -197,7 +217,10 @@ export class Smoke {
     this.mat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
-        uOpacity: { value: 0.5 },
+        uOpacity: { value: 0.62 },
+        uSunDirView: { value: new THREE.Vector3(0, 1, 0) },
+        uSunColor: { value: new THREE.Color(1, 1, 1) },
+        uAmbient: { value: new THREE.Color(0.45, 0.47, 0.52) },
       },
       vertexShader: SMOKE_VERT,
       fragmentShader: SMOKE_FRAG,
@@ -221,6 +244,16 @@ export class Smoke {
 
   install(scene: THREE.Scene): void {
     scene.add(this.mesh);
+  }
+
+  /** Feed the live rig lighting (RenderKit calls per frame, zero allocation):
+   *  sun direction already in view space + sun/hemi colors as linear values. */
+  setLighting(sunDirView: THREE.Vector3, sunColor: THREE.Color,
+    ambientColor: THREE.Color): void {
+    const u = this.mat.uniforms;
+    (u.uSunDirView.value as THREE.Vector3).copy(sunDirView);
+    (u.uSunColor.value as THREE.Color).copy(sunColor);
+    (u.uAmbient.value as THREE.Color).copy(ambientColor);
   }
 
   /**
@@ -249,7 +282,7 @@ export class Smoke {
       this.tintA[i * 3] = DEFAULT_TINT[0];
       this.tintA[i * 3 + 1] = DEFAULT_TINT[1];
       this.tintA[i * 3 + 2] = DEFAULT_TINT[2];
-      this.writeSpawn(i, x, y, z, 0.4 + r * 0.4, rnd() * 100);
+      this.writeSpawn(i, x, y, z, 0.55 + r * 0.5, rnd() * 100);
     }
     if (count > 0) this.markStaticSpawnAttrs();
     this.mesh.visible = true;
@@ -365,7 +398,7 @@ export class Smoke {
     this.drag[i] = dust ? 1.9 + r3 * 0.5 : 1.4 + r3 * 0.4;
     const base = TINTS[state.surface] ?? DEFAULT_TINT;
     const jitter = 0.88 + r1 * 0.24;
-    const size = dust ? 0.30 + r2 * 0.35 : 0.45 + r2 * 0.5;
+    const size = dust ? 0.38 + r2 * 0.42 : 0.60 + r2 * 0.65;
     // Jittered tint written straight into the instance array (allocation-free).
     this.tintA[i * 3] = base[0] * jitter;
     this.tintA[i * 3 + 1] = base[1] * jitter;

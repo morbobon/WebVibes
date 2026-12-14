@@ -3,30 +3,38 @@ import { valueNoise2D, fbm, mulberry32 } from '../textures';
 
 // Realism pass — ATMOSPHERE & FX batch: pooled skid marks.
 //
-// One BufferGeometry / ONE draw call: a FIFO ring of MAX_QUADS=400 independent
-// quads lying on the road (contact-point y + 0.015, oriented by vehicle yaw).
+// One BufferGeometry / ONE draw call: a FIFO ring of MAX_QUADS=1600 independent
+// quads lying on the road (contact-point y + 0.015), oriented along the wheel's
+// TRAVEL direction — not the car yaw. A drifting wheel scrubs across its tread
+// while the body points elsewhere; yaw-oriented quads zigzag the ribbon.
 // Spawned per wheel ONLY while that wheel is slipping: rear wheels on
 // max(|longitudinal|, |lateral|) slip ≥ SLIP_THRESH (vehicle.getWheelSlip /
 // getWheelLatSlip — the traction-layer normalized slips) OR handbrake at speed;
 // front wheels on handbrake at speed only. The lateral term is what lays a
 // power-drift ribbon: a sliding rear keeps its wheels rolling (|lon| ≈ 0) but
 // scrubs across its tread (|lat| large). Spacing is distance-based (SPACING m
-// of wheel travel per quad, QUAD_LEN > SPACING so consecutive quads overlap and
-// read as one ribbon).
+// of wheel travel per quad, QUAD_LEN >> SPACING so consecutive quads overlap
+// heavily and read as one continuous ribbon — the old 0.15 m overlap plus an
+// alpha dip at each quad end read as dashes in operator crops). Per-quad
+// strength (slip magnitude at spawn) scales alpha AND width: a light slide
+// leaves a faint thin trail, a full lock-down lays wide dark rubber.
 //
 // Marks fade out over FADE_TIME s via a per-quad alpha attribute; dead quads
 // collapse to a point (zero-area, no fill cost). Everything is preallocated:
-// four Float32Arrays + two static buffers, zero per-frame allocation, zero
+// pos/alpha/strength Float32Arrays + static uv/index buffers, zero per-frame
 // per-frame THREE object creation (weather.ts pooling pattern).
 //
 // Soft edges: a tileable fbm noise texture baked ONCE at load from
 // textures.ts valueNoise2D/fbm (module-level shared, userData.shared — chunk
-// teardown must never dispose it), sampled with a per-quad random UV offset so
-// recycled marks never shimmer; width-wise smoothstep fade on the quad edge.
+// teardown must never dispose it). Noise is sampled in WORLD space (xz), not
+// per-quad UV: adjacent quads then share one continuous rubber field instead
+// of restarting a random offset at every quad boundary (the per-quad seed was
+// the other half of the dash look); width-wise smoothstep fade on the edge.
 //
-// COST: +1 draw call (400 quads = 800 tris, alpha-blended, mostly degenerate
-// when idle). Fill: marks cover a thin road strip — negligible (~0.05 ms worst
-// case, zero when liveCount = 0: the mesh hides).
+// COST: +1 draw call (1600 quads = 3200 tris, alpha-blended, mostly degenerate
+// when idle). Fill: marks cover a thin road strip — negligible (~0.1 ms worst
+// case, zero when liveCount = 0: the mesh hides). The bigger pool keeps a long
+// drift alive for the full fade (400 cycled away in ~2 s of four-wheel slide).
 //
 // INTEGRATOR CONTRACT (main.ts): nothing direct — RenderKit owns the instance,
 // calls install(scene) at construction and update(dt, state) inside
@@ -51,15 +59,19 @@ export interface SkidState {
   wheelGround: readonly boolean[];
   /** Handbrake held this frame. */
   handbrake: boolean;
-  /** Vehicle render yaw (rad) — orients the quads. */
+  /**
+   * Vehicle render yaw (rad). No longer used for quad orientation — quads
+   * follow wheel travel now (drift ribbons must not zigzag). Kept for API
+   * compatibility; update() may ignore it.
+   */
   yaw: number;
 }
 
-const MAX_QUADS = 400;
-const SPACING = 0.9;        // m of wheel travel per spawned quad
-const QUAD_LEN = 1.05;      // m — overlaps SPACING so the ribbon is continuous
-const WIDTH = 0.3;          // m — tyre contact patch + smear
-const FADE_TIME = 20;       // s to full fade
+const MAX_QUADS = 1600;
+const SPACING = 0.6;        // m of wheel travel per spawned quad
+const QUAD_LEN = 1.35;      // m — overlaps SPACING so the ribbon is continuous
+const WIDTH = 0.3;          // m — tyre contact patch + smear (× slip width mul)
+const FADE_TIME = 14;       // s to full fade
 const SLIP_THRESH = 0.35;   // |slip| that lays rubber (traction-layer scale)
 const MIN_SPEED = 5;        // m/s — handbrake marks need real motion
 const LIFT = 0.015;         // m above the contact point (road surface)
@@ -98,14 +110,13 @@ function getSkidNoise(): THREE.DataTexture {
 const SKID_VERT = /* glsl */ `
 attribute float aAlpha;
 attribute vec2 aUv;
-attribute vec2 aSeed;
 varying float vA;
 varying vec2 vUv;
-varying vec2 vSeed;
+varying vec2 vW;
 void main() {
   vA = aAlpha;
   vUv = aUv;
-  vSeed = aSeed;
+  vW = vec2(position.x, position.z); // world xz: one continuous rubber field
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
@@ -117,13 +128,15 @@ uniform float uOpacity;
 uniform vec2 uTile;
 varying float vA;
 varying vec2 vUv;
-varying vec2 vSeed;
+varying vec2 vW;
 void main() {
-  float n = texture2D(uNoise, vUv * uTile + vSeed).r;
-  // v = across the tyre (soft sides), u = along travel (gentle ends; the
-  // QUAD_LEN > SPACING overlap hides the seam between consecutive quads).
+  // World-space sampling: adjacent quads share one seamless rubber field
+  // (the old per-quad UV offset restarted the noise at every boundary).
+  float n = texture2D(uNoise, vW * uTile).r;
+  // v = across the tyre (soft sides); the u ends stay near-flat so the heavy
+  // QUAD_LEN/SPACING overlap blends quads without an alpha dip between them.
   float sides = smoothstep(0.0, 0.30, vUv.y) * (1.0 - smoothstep(0.70, 1.0, vUv.y));
-  float ends = 0.6 + 0.4 * smoothstep(0.0, 0.06, vUv.x) * (1.0 - smoothstep(0.94, 1.0, vUv.x));
+  float ends = 0.80 + 0.20 * smoothstep(0.0, 0.05, vUv.x) * (1.0 - smoothstep(0.95, 1.0, vUv.x));
   float a = vA * uOpacity * (0.55 + 0.45 * n) * sides * ends;
   if (a < 0.004) discard;
   gl_FragColor = vec4(uColor, a);
@@ -145,6 +158,7 @@ export class Skidmarks {
 
   // Per-quad CPU state (all preallocated; zero per-frame allocation).
   private readonly age = new Float32Array(MAX_QUADS); // ≥ FADE_TIME = dead
+  private readonly strength = new Float32Array(MAX_QUADS); // slip-scaled alpha
   private readonly wheelLastX = new Float32Array(4);
   private readonly wheelLastZ = new Float32Array(4);
   private readonly wheelHasLast = new Uint8Array(4);
@@ -152,13 +166,11 @@ export class Skidmarks {
   private liveCount = 0;
   private dirty = false; // attribute upload pending
 
-  // Attribute arrays (positions/alpha/seed are dynamic; uv is static).
+  // Attribute arrays (positions/alpha are dynamic; uv is static).
   private readonly pos = new Float32Array(MAX_QUADS * 4 * 3);
   private readonly alpha = new Float32Array(MAX_QUADS * 4);
-  private readonly seed = new Float32Array(MAX_QUADS * 4 * 2);
   private readonly posAttr: THREE.BufferAttribute;
   private readonly alphaAttr: THREE.BufferAttribute;
-  private readonly seedAttr: THREE.BufferAttribute;
 
   constructor() {
     for (let i = 0; i < MAX_QUADS; i++) this.age[i] = FADE_TIME; // start dead
@@ -181,12 +193,9 @@ export class Skidmarks {
     this.posAttr.setUsage(THREE.DynamicDrawUsage);
     this.alphaAttr = new THREE.BufferAttribute(this.alpha, 1);
     this.alphaAttr.setUsage(THREE.DynamicDrawUsage);
-    this.seedAttr = new THREE.BufferAttribute(this.seed, 2);
-    this.seedAttr.setUsage(THREE.DynamicDrawUsage);
     this.geo.setAttribute('position', this.posAttr);
     this.geo.setAttribute('aAlpha', this.alphaAttr);
     this.geo.setAttribute('aUv', new THREE.BufferAttribute(uv, 2));
-    this.geo.setAttribute('aSeed', this.seedAttr);
     this.geo.setIndex(new THREE.BufferAttribute(index, 1));
     // All quads start collapsed (degenerate) at the origin.
     this.geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
@@ -255,7 +264,7 @@ export class Skidmarks {
         continue;
       }
       this.age[q] = na;
-      const alpha = 1 - na / FADE_TIME;
+      const alpha = this.strength[q] * (1 - na / FADE_TIME);
       const v4 = q * 4;
       this.alpha[v4] = alpha; this.alpha[v4 + 1] = alpha;
       this.alpha[v4 + 2] = alpha; this.alpha[v4 + 3] = alpha;
@@ -267,10 +276,6 @@ export class Skidmarks {
     const hb = state.handbrake;
     const spd = Math.abs(state.speed);
     const hbSpeed = hb && spd >= MIN_SPEED;
-    const fx = -Math.sin(state.yaw); // forward (renderYaw convention: f = (−sin, −cos))
-    const fz = -Math.cos(state.yaw);
-    const px = -fz;                  // perpendicular (width) axis
-    const pz = fx;
 
     for (let i = 0; i < 4; i++) {
       const rear = i >= 2;
@@ -295,15 +300,22 @@ export class Skidmarks {
         this.wheelHasLast[i] = 1;
         lx = p.x; lz = p.z;
       }
+      const slipMag = Math.min(1, slip / 1.4);
+      const strength = 0.45 + 0.55 * slipMag;
+      const widthMul = 0.8 + 0.5 * slipMag;
       let guard = 0;
       let dx = p.x - lx;
       let dz = p.z - lz;
       let dist = Math.sqrt(dx * dx + dz * dz);
       while (dist >= SPACING && guard < MAX_SPAWNS_PER_FRAME) {
-        const inv = SPACING / dist;
-        lx += dx * inv;
-        lz += dz * inv;
-        this.spawn(lx, p.y + LIFT, lz, fx, fz, px, pz);
+        // Orient each quad along the wheel's travel over this step, not the
+        // car yaw: on a drift the contact patch scrubs across its tread while
+        // the body points elsewhere, and yaw-oriented quads zigzag.
+        const dirx = dx / dist;
+        const dirz = dz / dist;
+        lx += dx * (SPACING / dist);
+        lz += dz * (SPACING / dist);
+        this.spawn(lx, p.y + LIFT, lz, dirx, dirz, strength, widthMul);
         this.dirty = true;
         guard++;
         dx = p.x - lx;
@@ -319,36 +331,41 @@ export class Skidmarks {
     if (this.dirty) {
       this.posAttr.needsUpdate = true;
       this.alphaAttr.needsUpdate = true;
-      this.seedAttr.needsUpdate = true;
     }
   }
 
-  /** Lay one quad at (x, z) on the road, oriented along (fx, fz)/(px, pz). */
+  /**
+   * Lay one quad at (x, z), oriented along the wheel's travel direction
+   * (dirx, dirz); the lateral axis is the perpendicular (-dirz, dirx).
+   * `strength` scales alpha, `widthMul` scales quad width — both slip-driven.
+   */
   private spawn(x: number, y: number, z: number,
-    fx: number, fz: number, px: number, pz: number): void {
+    dirx: number, dirz: number, strength: number, widthMul: number): void {
     const q = this.cursor;
     this.cursor = (this.cursor + 1) % MAX_QUADS;
     this.age[q] = 0;
+    this.strength[q] = strength;
+
+    // Tiny deterministic lateral jitter so adjacent tyre lines don't read as
+    // one perfectly uniform band (decorative, never gameplay).
+    const jx = (rnd() - 0.5) * 0.08;
+    const jz = (rnd() - 0.5) * 0.08;
+    const px = -dirz; // lateral axis (perp of travel)
+    const pz = dirx;
 
     const hl = QUAD_LEN * 0.5;
-    const hw = WIDTH * 0.5;
+    const hw = WIDTH * widthMul * 0.5;
     const v4 = q * 4;
     const p3 = v4 * 3;
-    // Per-quad noise offset (same for all 4 corners): no shimmer on recycle.
-    const su = rnd();
-    const sv = rnd();
-    const s8 = v4 * 2;
     // Unrolled sign table (module-level CORNER_SF/CORNER_SP) — spawn stays
     // allocation-free.
     for (let c = 0; c < 4; c++) {
       const sf = hl * CORNER_SF[c];
       const sp = hw * CORNER_SP[c];
-      this.pos[p3 + c * 3] = x + fx * sf + px * sp;
+      this.pos[p3 + c * 3] = x + jx + dirx * sf + px * sp;
       this.pos[p3 + c * 3 + 1] = y;
-      this.pos[p3 + c * 3 + 2] = z + fz * sf + pz * sp;
-      this.alpha[v4 + c] = 1;
-      this.seed[s8 + c * 2] = su;
-      this.seed[s8 + c * 2 + 1] = sv;
+      this.pos[p3 + c * 3 + 2] = z + jz + dirz * sf + pz * sp;
+      this.alpha[v4 + c] = strength;
     }
   }
 

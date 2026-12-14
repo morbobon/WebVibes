@@ -298,6 +298,10 @@ async function boot(): Promise<void> {
   const sky = new SkyRig(scene, kit.renderer);
   sky.prewarm('night'); // bake both envs behind the loading screen
   sky.prewarm('sunset');
+  // Realism pass — FX lighting: hand RenderKit the rig's live lights by
+  // reference (one-time wiring; updateFx reads color/intensity every frame
+  // so the smoke plume inherits TOD color + brightness).
+  kit.setFxLights(sky.sun, sky.hemi);
 
   const vehicle = new RapierVehicle(physics, spine);
   const car = new Car(scene, vehicle);
