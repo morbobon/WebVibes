@@ -192,7 +192,8 @@ async function boot(): Promise<void> {
   let reflectGate = 0;       // flatness verdict for the current spine
   let reflectRange = 0;
   let reflectSpine: TrackSpine | null = null;
-  let ssrStrength = 0.85;     // phase 17 adopted default (audit: parity ms,
+  let ssrStrength = 0.35;     // operator batch: 0.85 read as a mirror sheet on
+                              // the flat city spine; 0.35 keeps wet glints
                               // -114 draws vs the mirror pass at same position)
   const computeReflect = (): void => {
     if (reflectSpine === spine) return;
@@ -208,7 +209,7 @@ async function boot(): Promise<void> {
     // The spine centreline is flat on every track (elevation lives in the
     // terrain beside the road), so the mirror plane is safe everywhere; the
     // per-frame slick-surface test below decides when the pass actually runs.
-    reflectGate = reflectRange < 0.75 ? 0.85 : 0;
+    reflectGate = reflectRange < 0.75 ? 0.5 : 0; // operator: mirror read toned
   };
 
   // Live document title: the hardcoded "— The Mountains" in index.html fed
@@ -984,12 +985,14 @@ async function boot(): Promise<void> {
       }
 
       // Phase 14: mirrored half-res reflection pass before the composer.
-      // Runs only where the road under the car is slick (wet/ice) — the only
-      // surfaces whose material samples the mirror RT — ramped so the wet/dry
-      // boundary on the bay fades instead of popping.
+      // Runs only where the road under the car is wet — the only surface
+      // whose material samples the mirror RT / SSR taps (ice lost the kit in
+      // the 2026-12-14 gloss crop: a dry frozen lake must not wear a rain
+      // film) — ramped so the wet/dry boundary on the bay fades instead of
+      // popping.
       computeReflect();
       const surfHere = spine.surfaceAt(car.renderPos.x, car.renderPos.z, vehicle.sampleIndex).surface;
-      const slick = surfHere === 'wet' || surfHere === 'ice';
+      const slick = surfHere === 'wet';
       // Phase 17: SSR replaces the mirror pass while active — one reflective
       // source on the ribbon, not two. Res-ladder shed falls SSR back to the
       // exact planar mirror.

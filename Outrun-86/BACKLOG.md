@@ -100,3 +100,16 @@ priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
     low-sun moods, which undercuts the lifted highland palette and the
     L-system conifer read. One-line albedo lift + re-shoot the nordic/
     mountains moods when a palette batch is open; no geometry or draw cost.
+16. **Shoulder apron + tree-line band reads flat/unlit at raking light**
+    (operator crop 2026-12-14, dusk dome mood): the terrain shoulder between
+    the ribbon edge and the tree line reads as one flat bright wedge —
+    (a) the corridor flatten keeps the apron dead-flat at road height and
+    its family tint is much brighter than the round-7 darkened asphalt, so
+    the ribbon seam is a hard straight bright/dark cut; macroPatch (±20%,
+    12-120 m) and famDet detail go sub-pixel at distance, so the wedge
+    reads as uniform paint; (b) the tree line silhouettes (near-black
+    conifer/canopy albedo, backlog #15, backlit against the blown horizon)
+    with no ambient lift; (c) the horizon haze band washes the tree line
+    into white. Fix direction: blend/berm the ribbon→terrain seam, a
+    distance-aware detail boost (or screen-space noise) on the apron,
+    vegetation albedo/ambient lift with #15, taper the haze band start.

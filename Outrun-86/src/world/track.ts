@@ -502,8 +502,15 @@ function makeRoadTexture(surf: SurfaceId, roadWidth: number): THREE.CanvasTextur
 // the visible ribbon. ROAD & CIRCUIT BATCH: the cache key is now
 // `${surf}|${roadWidth}` — the ribbon width drives the marking geometry, so
 // every width gets its own baked strip + material.
+// Operator batch (city crop): wet 0.55 read as a glass sheet — the ribbon
+// mirrored the skyline and smeared the headlight bars to white. 0.7 keeps a
+// damp sheen without the mirror read.
+// Operator crop (nordic, frozen section): "why are surfaces glossy when it's
+// not raining?" — ice at 0.3 plus the wet-road mirror kit read as rain-slick
+// on a dry lake; snow 0.85 grazing-sheened wet too. Ice keeps a frozen
+// sheen at 0.5 (and loses the mirror kit below); snow 0.9.
 const SURFACE_ROUGH: Record<SurfaceId, number> = {
-  asphalt: 0.95, wet: 0.55, gravel: 0.98, dirt: 0.98, snow: 0.85, ice: 0.3,
+  asphalt: 0.95, wet: 0.7, gravel: 0.98, dirt: 0.98, snow: 0.9, ice: 0.5,
 };
 const surfaceTexs = new Map<string, THREE.CanvasTexture>();
 const surfaceMats = new Map<string, THREE.MeshStandardMaterial>();
@@ -610,7 +617,6 @@ function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMat
     // Phase 22: the asphalt family swaps to the Poly Haven scan's normal +
     // roughness (tiled at P metres); the procedural normal stays as the
     // fallback and for snow/ice/dirt/gravel.
-    const slick = surf === 'wet' || surf === 'ice';
     m = new THREE.MeshStandardMaterial({
       map: t, roughness: SURFACE_ROUGH[surf],
       normalMap: photo && roadPhoto.normal
@@ -625,7 +631,12 @@ function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMat
     if (photo && roadPhoto.rough) {
       m.roughnessMap = clonePhotoTile(roadPhoto.rough, roadWidth);
     }
-    if (slick) {
+    // Operator crop (nordic frozen section, 2026-12-14): "why are surfaces
+    // glossy when it's not raining?" — the mirror/SSR/puddle kit was gated on
+    // wet OR ice, so the dry frozen lake wore a rain-slick water film on top
+    // of ice's own gloss. The kit is RAIN-only now; ice keeps its sheen from
+    // roughness alone (0.5), snow from 0.9.
+    if (surf === 'wet') {
       if (!reflectUniforms.tPuddle.value) reflectUniforms.tPuddle.value = getPuddleMask();
       // Phase 14: mirror-plan reflection mix (see reflectUniforms above).
       // Mixed before tonemapping so both sides of the mix are linear HDR:
@@ -660,18 +671,22 @@ uniform vec2 uResolution;`)
       float pmA = texture2D(tPuddle, vWPos.xz * uPuddleScales.x).r;
       float pmB = texture2D(tPuddle, vWPos.xz * uPuddleScales.y + 0.37).r;
       float puddle = clamp(pmA * 0.72 + pmB * 0.38, 0.0, 1.0);
-      roughnessFactor *= mix(1.0, 0.45, puddle);`)
+      roughnessFactor *= mix(1.0, 0.62, puddle);`)
           .replace('#include <tonemapping_fragment>', `
       vec3 vdir = normalize(cameraPosition - vWPos);
-      float fres = pow(1.0 - clamp(vdir.y, 0.0, 1.0), 2.0);
-      float fade = 1.0 - clamp(distance(vWPos, cameraPosition) / 80.0, 0.0, 1.0);
-      // Operator 2026-12-14: reflection toned 20% overall (0.8) AND broken up
-      // spatially — damp patches (puddle→0) reflect at 30% of the old uniform
-      // strength while puddle films keep the full (toned) mix.
-      float wetVar = 0.8 * mix(0.3, 1.0, puddle);
+      // Operator batch ("reduce the unrealistic mirror-like appearance"): the
+      // old pow-2 fresnel + 0.3 base put the mirror mix near full at every
+      // shallow angle — the ribbon mirrored the skyline and smeared the
+      // headlight bars into white sheets. Sharper falloff, lower base,
+      // shorter fade, and a luminance clamp so a bright reflected source
+      // streaks instead of blowing out.
+      float fres = pow(1.0 - clamp(vdir.y, 0.0, 1.0), 3.2);
+      float fade = 1.0 - clamp(distance(vWPos, cameraPosition) / 55.0, 0.0, 1.0);
+      float wetVar = 0.45 * mix(0.3, 1.0, puddle);
       if (uReflectStrength > 0.001) {
         vec3 refl = texture2D(tReflect, gl_FragCoord.xy / uResolution).rgb;
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, uReflectStrength * fade * (0.3 + 0.7 * fres) * wetVar);
+        refl = min(refl, vec3(1.6)); // clamp: no white smear off bright taps
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, uReflectStrength * fade * (0.15 + 0.85 * fres) * wetVar);
       }
       if (uSsrStrength > 0.001) {
         // 2×2 diffusion: raw SSR hits are sharper than a microfacet water
@@ -684,7 +699,7 @@ uniform vec2 uResolution;`)
         vec4 s2 = texture2D(tSsr, base + vec2(-so.x, so.y));
         vec4 s3 = texture2D(tSsr, base + vec2(so.x, so.y));
         vec4 ssr = (s0 + s1 + s2 + s3) * 0.25;
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, ssr.rgb, uSsrStrength * fade * (0.3 + 0.7 * fres) * ssr.a * wetVar);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, min(ssr.rgb, vec3(1.6)), uSsrStrength * fade * (0.15 + 0.85 * fres) * ssr.a * wetVar);
       }
       #include <tonemapping_fragment>`);
       };

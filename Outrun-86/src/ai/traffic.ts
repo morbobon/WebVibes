@@ -747,7 +747,7 @@ export class TrafficFleet {
         // Open spines have no wrap: if "behind" would clip the start mouth
         // (early race, ctr < 438), flip the slot forward instead — clamping
         // would stack the whole wave on arc 0, the very bug we just fixed.
-        const back = closed
+        let back = closed
           ? ((behind % L) + L) % L
           : behind >= 0 ? behind : Math.min(L - 10, ctr + 60 + jitter);
         // Re-home the lane state with the body: a recycled civvy kept its OLD
@@ -756,7 +756,27 @@ export class TrafficFleet {
         // road it was just rescued from.
         c.laneK = c.laneHome; c.laneTarget = c.laneHome; c.lcCd = 0; c.lcT = 0;
         c.lanePos = laneOffset(this.spine.def, c.dir, c.laneHome);
+        // Occupancy guard (operator crop 2026-12-14: two civvies materialising
+        // INSIDE each other mid-lane — the solver then ejects one across the
+        // centre line): mass recycles (chunk-ring window shifts at load /
+        // teleport) dropped the wave onto arcs where survivors already sat.
+        // Walk the drop point back until its lane is clear; the fresh
+        // c.s/c.lateral written below let same-frame recycles see each other.
+        for (let guard = 0; guard < 8; guard++) {
+          let occupied = false;
+          for (let j = 0; j < this.civilians.length; j++) {
+            const o = this.civilians[j];
+            if (j === i) continue;
+            if (Math.abs(this.gap(back, o.s)) < 9
+              && Math.abs(c.lanePos - o.lateral) < 2.6) { occupied = true; break; }
+          }
+          if (!occupied) break;
+          back -= 12;
+          if (closed) back = ((back % L) + L) % L;
+          else if (back < 0) back = Math.min(L - 10, ctr + 60 + jitter);
+        }
         c.veh.placeAt(back, c.lanePos, c.dir === -1);
+        c.s = back; c.lateral = c.lanePos;
         // Seed the hint at the PLACEMENT arc (was 0): a recycle into the
         // hairpin zone would otherwise project from a hint 2 km away and
         // re-lock the wrong branch on the very next frame.

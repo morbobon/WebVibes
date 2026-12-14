@@ -158,6 +158,10 @@ uniform vec3 uAuroraColor;
 uniform float uStarAmount;
 uniform float uAuroraAmount;
 uniform vec2 uAuroraDir; // sector the curtain favours (xz, normalised)
+uniform vec3 uSunDir;    // key-light direction (the visible sun/moon)
+uniform vec3 uSunTint;
+uniform float uSunCore;  // disc angular radius
+uniform float uSunGlow;  // disc+halo peak (stays under the bloom threshold)
 varying vec3 vDir;
 
 float hash21(vec2 p) {
@@ -230,6 +234,15 @@ void main() {
   float rays = 0.55 + 0.45 * sin(atan(dir.z, dir.x) * 40.0 + f * 6.0);
   color += uAuroraColor * uAuroraAmount * band * north * f * rays;
 
+  // Operator batch ("where is the light source? it should be by the sun"):
+  // dome moods now SHOW their key light — a tight disc plus a soft glow at
+  // uSunDir — so every lit surface has a visible source in the sky. Peaks are
+  // tuned under the pinned 1.0 bloom threshold: no sun-sheet regression.
+  float sd = distance(dir, uSunDir);
+  float sunDisc = 1.0 - smoothstep(uSunCore * 0.55, uSunCore, sd);
+  float sunHalo = exp(-sd * sd * 18.0);
+  color += uSunTint * (sunDisc * uSunGlow * 0.85 + sunHalo * uSunGlow * 0.35);
+
   gl_FragColor = vec4(color, 1.0); // linear; OutputPass tone-maps at the end
 }
 `;
@@ -250,8 +263,38 @@ export function createNightDomeMaterial(): THREE.ShaderMaterial {
       uStarAmount: { value: 1.0 },
       uAuroraAmount: { value: 0.45 },
       uAuroraDir: { value: new THREE.Vector2(0, -1) },
+      uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+      uSunTint: { value: new THREE.Color(0xffffff) },
+      uSunCore: { value: 0.05 },
+      uSunGlow: { value: 0.4 },
     },
   });
+}
+
+/** Per-mood dome sun: disc radius + glow peak (night = pale moon, overcast =
+ *  broad diffuse glow, day = warm disc). Peaks ×1.2 (disc+halo) stay under
+ *  the pinned 1.0 bloom threshold against each mood's sky base. */
+const DOME_SUN: Record<MoodId, { core: number; glow: number }> = {
+  night: { core: 0.035, glow: 0.5 },
+  sunset: { core: 0, glow: 0 }, // addon sky owns its sun
+  overcast: { core: 0.1, glow: 0.3 },
+  twilight: { core: 0.05, glow: 0.4 },
+  day: { core: 0.03, glow: 0.55 },
+};
+
+const _domeSun = new THREE.Vector3();
+
+/** Push the mood's key-light direction + size into the dome sun uniforms.
+ *  Called beside applyDomeUniforms in prewarm AND setMood so the PMREM bake
+ *  and the visible sky agree. */
+function setDomeSun(mat: THREE.ShaderMaterial, id: MoodId): void {
+  const mood = MOODS[id];
+  sunDir(mood.sun.elevationDeg, mood.sun.azimuthDeg, _domeSun);
+  (mat.uniforms.uSunDir.value as THREE.Vector3).copy(_domeSun);
+  (mat.uniforms.uSunTint.value as THREE.Color).setHex(mood.sun.color);
+  const s = DOME_SUN[id];
+  mat.uniforms.uSunCore.value = s.core;
+  mat.uniforms.uSunGlow.value = s.glow;
 }
 
 /** Push a mood's dome palette into the shared shader uniforms. */
@@ -354,6 +397,7 @@ export class SkyRig {
       envScene.add(s);
     } else if (mood.dome) {
       applyDomeUniforms(this.domeMat, mood.dome);
+      setDomeSun(this.domeMat, id); // the baked env must see the same sun
       envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), this.domeMat));
     }
     const rt = this.pmrem.fromScene(envScene, 0, 0.1, 2000);
@@ -385,7 +429,10 @@ export class SkyRig {
 
     this.dome.visible = mood.sky === 'dome';
     this.addon.visible = mood.sky === 'addon';
-    if (mood.dome) applyDomeUniforms(this.domeMat, mood.dome);
+    if (mood.dome) {
+      applyDomeUniforms(this.domeMat, mood.dome);
+      setDomeSun(this.domeMat, id); // visible sky and PMREM bake agree
+    }
     if (mood.addon) this.applyAddon(this.addon, mood.addon);
 
     this.scene.environment = this.envCache.get(id) ?? null;
