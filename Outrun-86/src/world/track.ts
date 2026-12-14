@@ -1049,7 +1049,14 @@ export function buildRoadChunk(
   // Closed circuits carry the start/finish strip ONCE, at the seam (samples
   // 0..3 live in chunk 0) — the tail chunk must NOT repeat it, or the finish
   // line would be painted twice at the loop's end.
-  if (!def.closed && chunkIndex === spine.chunkCount - 1) addStrip(spine.samples.length - 4, spine.samples.length - 1);
+  // Open sprints: the line sits at runLength (drag's ribbon runs on past it as
+  // runoff, operator 2026-12-14) or, without the knob, at the last sample.
+  // Default path is byte-identical to the old last-sample formula: endArc =
+  // spine.length → endIdx = samples.length − 1.
+  const endArc = def.runLength ?? spine.length;
+  const endIdx = Math.min(spine.samples.length - 1, Math.round(endArc / def.sampleSpacing));
+  const endChunk = Math.min(spine.chunkCount - 1, Math.floor(endIdx / spine.samplesPerChunk()));
+  if (!def.closed && chunkIndex === endChunk) addStrip(endIdx - 4, endIdx);
 
   return { group, colliders };
 }

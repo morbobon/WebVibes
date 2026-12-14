@@ -38,10 +38,11 @@
 // 2,000-draw cap (evidence/phase25-veg/NOTES.md).
 //
 // ── Integrator wiring (this module NEVER self-schedules) ─────────────────────
-// 1. BUILD — inside the ChunkBuilder (main.ts), for every non-drag track:
-//      const veg = def.id === 'drag' ? null : buildVegetationChunk(def, sp, chunkIndex);
+// 1. BUILD — inside the ChunkBuilder (main.ts), for EVERY track (drag joined
+//    2026-12-14, operator: "add some vegetation and fog or whatever"):
+//      const veg = buildVegetationChunk(def, sp, chunkIndex);
 //      ... group.add(road.group, terrain.group, props.group);
-//      if (veg) group.add(veg);
+//      group.add(veg);
 //    buildVegetationChunk returns ONE THREE.Group holding the scatter as
 //    InstancedMeshes: grass/bush/rock one each + ONE far-silhouette mesh +
 //    1 contact-decal mesh + tree variant meshes (PHASE 20: each species×band
@@ -158,6 +159,9 @@ const FAR_FLAT: Record<string, number> = {
   nordic: 98.724,     // 201,597 / 2,064, ×1.0108
   city: 58.356,       // 136,899 / 2,580, ×1.0998
   desert: 0.5054,     // 2,606 / 5,160 (conifer density ≈ 0 out here anyway)
+  drag: 14,           // sparse industrial fringe: silhouettes on the widened
+                      // 110 m band + runoff, not a forest wall (operator
+                      // 2026-12-14: "add some vegetation and fog or whatever")
 };
 const FAR_RATE_FALLBACK = 46; // zone-proportional multiplier, unknown tracks
 const FAR_SINK = 0.3;      // m — deeper sink than LOD0: hides rim jitter +
@@ -755,7 +759,7 @@ function buildCandidates(
 ): Candidate[] {
   const out: Candidate[] = [];
   const len = spine.samples.length;
-  const latMin = def.corridorHalf + 4.2;
+  const latMin = def.vegInnerLat ?? def.corridorHalf + 4.2;
   const latMax = def.terrainHalfWidth - 3;
   if (latMax <= latMin) return out;
   const alongM = (i1 - i0) * def.sampleSpacing;

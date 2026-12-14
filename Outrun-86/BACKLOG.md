@@ -352,3 +352,40 @@ the memory was correct, and the regression was found and fixed
   four heads + four unused visor variants) and the construction pack's cm
   scale; warehouse orientation (dock faces the road) is a operator-eye call.
 
+### Drag world expansion — runoff spine + vegetation + horizon haze (operator
+### 2026-12-14: "end of the strip is the end of the world - make it larger in
+### all directions and add some vegetation and fog or whatever etc.") — landed
+
+- **Runoff spine, pinned race:** DRAG_STRIP points now [[0,0],[450,0],[950,0]]
+  — the ribbon runs 500 m past the finish line as runoff (ends short of the
+  phase-7 skirt disc at r=1000 so the ribbon never pokes into the valley-wall
+  band). New optional `runLength` TrackDef field pins the RACE at 450:
+  dragRace `finishArc` and the checker strip both read it (track.ts finish
+  strip lands in the chunk containing runLength; default path byte-identical
+  to the old last-sample formula). Traffic/police stay excluded on drag.
+- **Wider band + vegetation:** terrainHalfWidth 40 → 110; the vegetation bank
+  now runs on drag too (main.ts gate lifted) with a sparse FAR_FLAT drag rate
+  (14/cell — silhouettes, not a forest wall) and new `vegInnerLat` (48) so
+  trees never grow through the strip-dressing buildings' footprint.
+- **Horizon haze:** the phase-7 skirt pair (disc + valley wall) stays fog:false
+  (a full fog wash read as a beach/void band back then) but now rides a
+  distance-gated mix toward the mood fog colour (impostors.addSkirtHaze,
+  smoothstep 320→980 m; setSkirtMood re-grades the uniform per mood) — near
+  skirt keeps its grade, far skirt dissolves into the horizon instead of
+  cutting to black at night.
+- **Verification:** tsc clean; finishArc probe = 444 with gridArc 40; freeze
+  captures: checker pinned at 444 with runoff running on, horizon closes in
+  fog colour from every direction (finish-pinned / runoff-wide / lateral-veg /
+  behind-start); seven-track soak 0 page / 0 console errors; vegetation
+  instances 32,701 across 4 drag chunks. Evidence: evidence/stripworld/
+  (untracked, phase25-veg convention).
+- **Environment flag (operator report 2026-12-14: traffic/opponents "lagging /
+  glitching, out of sync"):** traced to a TRANSIENT machine-level GPU
+  starvation window, not a code regression — a trivial single-draw WebGL page
+  measured 1.3 fps and VRAM sat at 15.2/16.3 GB (GPU compute 4% while frames
+  arrived at ~1 Hz = memory-stalled presents), and the same build measured
+  60.2 fps with no code change once the window passed (sim clock then ticks
+  1:1 with wall clock). At ~1 fps every agent steps ~once per second, which
+  is exactly the desync look. 60 FPS re-measure stays hardware-dependent
+  while VRAM is pressured (BACKLOG #5); traffic/rival code paths untouched.
+

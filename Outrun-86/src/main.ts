@@ -15,7 +15,7 @@ import { buildDragPropsChunk, loadStripProps } from './world/stripProps';
 import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
 import { updateOcean } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
-import { addRidgeImpostor, ridgeSetMood, setSkirtMood } from './render/effects/impostors';
+import { addRidgeImpostor, ridgeSetMood, setSkirtMood, addSkirtHaze } from './render/effects/impostors';
 import { SkyRig, type MoodId } from './render/sky';
 import { RenderKit } from './render/renderer';
 import { ChaseCam } from './render/cameraRig';
@@ -125,7 +125,10 @@ async function boot(): Promise<void> {
     // Phase 18 — instanced vegetation (grass/trees/bushes/rocks), zone-banded
     // with a seam-safe crossfade; ≤6 instanced draws/chunk. Wind sway is one
     // shared-uniform float write in updateWind (zero per-frame allocations).
-    if (def.id !== 'drag') group.add(buildVegetationChunk(def, sp, chunkIndex));
+    // Drag joined the vegetation bank 2026-12-14 (operator: "add some
+    // vegetation and fog or whatever" — the widened 110 m band carries a
+    // sparse meadow fringe + far silhouettes along the runoff).
+    group.add(buildVegetationChunk(def, sp, chunkIndex));
     // (Round 6: the layer-1 enable here used to gate car beams — three.js has
     // no per-object light layers, it only drops lights whose layers miss the
     // camera's, so the gate silently killed the cones. Beams ride layer 0;
@@ -217,6 +220,12 @@ async function boot(): Promise<void> {
     new THREE.MeshStandardMaterial({ color: 0x46412f, roughness: 1, fog: false }),
   );
   scene.add(wall);
+  // Operator 2026-12-14 (drag finish crop: "end of the strip is the end of the
+  // world"): the phase-7 pair stays fog:false (a full fog wash read as a
+  // beach/void band back then), but they now ride a distance-gated haze that
+  // setSkirtMood re-grades per mood — near skirt keeps its tone, far skirt
+  // dissolves into the fog colour so the horizon closes at night too.
+  addSkirtHaze(plain, wall);
   const weather = new WeatherSystem(scene);
 
   // Phase 14: planar reflection gate — flat wet roads only (city, bay coast).

@@ -53,6 +53,21 @@ export interface TrackDef {
    * strip). Respawns clamp to this index for the same reason.
    */
   spawnIndex: number;
+  /**
+   * Arc (m) at which an open sprint track's RACE ends (finish line, result
+   * clock). Omitted → the last sample is the line. The drag strip carries the
+   * ribbon past this as runoff (operator 2026-12-14: "end of the strip is the
+   * end of the world - make it larger in all directions") — the line stays
+   * pinned mid-spine while road, terrain and dressing run on into the fog.
+   */
+  runLength?: number;
+  /**
+   * Inner lateral bound of the vegetation lattice (m either side of the
+   * spline). Default corridorHalf + 4.2. The drag strip lifts it past its
+   * roadside-dressing footprint (buildings centre ~30 m, outer edge ~45 m) so
+   * trees never grow through walls (operator 2026-12-14 vegetation pass).
+   */
+  vegInnerLat?: number;
   roadWidth: number;
   terrainHalfWidth: number; // m either side of the spline the terrain strip covers
   corridorHalf: number;    // m — terrain flattened to road height inside (= roadWidth/2 + 2.5)
@@ -295,19 +310,29 @@ export const DESERT: TrackDef = {
 // Week 8 — Drag Race: a flat 450 m straight (≈400 m running from the grid).
 // Not offered in the title track selector — drag is a mode with its own
 // strip. Stays point-to-point (`closed: false`), 2 lanes, no laps.
+// Operator 2026-12-14 (finish-line crop): "end of the strip is the end of the
+// world - make it larger in all directions and add some vegetation and fog or
+// whatever etc." → the ribbon runs 500 m past the pinned finish line as runoff
+// (runLength keeps the RACE at 450; the end stops short of the phase-7 skirt
+// disc at r=1000 so the ribbon never pokes into the valley-wall band), the
+// terrain band widens 40 → 110 m so the
+// vegetation system has room on both sides, and the skirt disc/wall ride a
+// distance haze (impostors.addSkirtHaze) so the horizon closes in fog colour.
 export const DRAG_STRIP: TrackDef = {
   id: 'drag',
   name: 'DRAG STRIP',
   seed: 8606,
   mood: 'night',
-  points: [[0, 0], [450, 0]],
+  points: [[0, 0], [450, 0], [950, 0]],
   sampleSpacing: 2,
   chunkLength: 256,
   spawnIndex: 20,
   closed: false,  // point-to-point sprint strip — no laps
+  runLength: 450, // race + finish line at 450; the ribbon runs on as runoff
+  vegInnerLat: 48, // clear of the strip-dressing buildings' outer footprint
   lanes: 2,
   roadWidth: 12,
-  terrainHalfWidth: 40,
+  terrainHalfWidth: 110,
   corridorHalf: 14,
   bankK: 0,
   maxBank: 0,

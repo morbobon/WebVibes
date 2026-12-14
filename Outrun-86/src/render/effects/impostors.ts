@@ -95,6 +95,41 @@ export function addRidgeImpostor(scene: THREE.Scene, radius = 1100): THREE.Mesh 
 }
 
 /**
+ * Distance-gated aerial haze for the phase-7 skirt pair (disc + valley wall).
+ * Operator 2026-12-14 (drag finish crop: "end of the strip is the end of the
+ * world - make it larger in all directions and add some vegetation and fog or
+ * whatever etc."): at night the fog:false skirt read as a black void beyond
+ * the terrain strip. Phase-7 lesson honoured — NO full-distance fog wash (that
+ * read as a beach/void band); instead a smoothstep-gated mix toward the mood's
+ * fog colour that only engages past 320 m, so the near skirt keeps its mood
+ * grade and the far skirt dissolves into the horizon instead of cutting to
+ * black. setSkirtMood re-grades uHaze with every mood change.
+ */
+const skirtHazeUniforms: THREE.Color[] = [];
+export function addSkirtHaze(plain: THREE.Mesh, wall: THREE.Mesh): void {
+  const haze = new THREE.Color(0x131b2e); // night default; setSkirtMood owns it
+  skirtHazeUniforms.push(haze);
+  for (const m of [plain, wall]) {
+    const mat = m.material as THREE.MeshStandardMaterial;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uHazeColor = { value: haze };
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform vec3 uHazeColor;')
+        .replace(
+          '#include <tonemapping_fragment>',
+          `
+  {
+    float dH = length(vViewPosition);
+    float hH = smoothstep(320.0, 980.0, dH);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, uHazeColor, hH);
+  }
+  #include <tonemapping_fragment>`,
+        );
+    };
+  }
+}
+
+/**
  * Mood-grade the ground skirt disc + valley-wall ring (main.ts phase-7 pair).
  * Operator backdrop crop 2026-12-14 (desert): both were a STATIC dark olive
  * with fog off, so beyond the terrain strip the horizon band stayed mud-dark
@@ -117,6 +152,8 @@ export function setSkirtMood(
   const w = ground.clone().lerp(fog, 0.55).multiplyScalar(0.85);
   (plain.material as THREE.MeshStandardMaterial).color.copy(disc);
   (wall.material as THREE.MeshStandardMaterial).color.copy(w);
+  // The haze uniform rides the same fog colour (addSkirtHaze's far-band mix).
+  for (const u of skirtHazeUniforms) u.copy(fog);
 }
 
 /** Re-grade the ridge haze to a mood's horizon colour (cached per mood). */

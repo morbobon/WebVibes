@@ -103,7 +103,10 @@ export class DragRace {
     this.scene = scene;
     this.spine = spine;
     this.vehicle = vehicle;
-    this.finishArc = spine.length - FINISH_MARGIN;
+    // runLength pins the race to the 450 m surface: the drag spine now carries
+    // 700 m of runoff past the line (operator 2026-12-14, "end of the strip is
+    // the end of the world"), and the result clock must not chase it.
+    this.finishArc = (spine.def.runLength ?? spine.length) - FINISH_MARGIN;
     this.gridArc = spine.samples[spine.def.spawnIndex].s;
     const g = aiAssets();
     const mat = new THREE.MeshStandardMaterial({ color: 0x2e86de, metalness: 0.5, roughness: 0.35 });
