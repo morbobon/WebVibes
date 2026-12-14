@@ -524,8 +524,12 @@ varying vec2 vUv;
 varying float vR;
 void main() {
   float span = uOuter - uInner;
-  // Radial band profile: fade in over the inner third, out over the outer 45%.
-  float band = smoothstep(uInner, uInner + span * 0.35, vR)
+  // Radial band profile: fade in over the inner 55%, out over the outer 45%.
+  // BACKLOG #16(c): the old 35% fade-in reached peak alpha right across the
+  // tree-line distance band and washed the tree line into white against a
+  // blown horizon; the longer ramp keeps the depth cue but lets the foliage
+  // keep its contrast.
+  float band = smoothstep(uInner, uInner + span * 0.55, vR)
              * (1.0 - smoothstep(uOuter - span * 0.45, uOuter, vR));
   vec2 nuv = vUv * uRepeat + uTime * uDrift;
   float n = texture2D(uNoise, nuv).r;

@@ -223,6 +223,24 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
   // lamp complaint family). Clamp once per unit; idempotent on shared mats.
   for (const e of entries) {
     const m = e.mat as THREE.MeshStandardMaterial;
+    // Operator crop 2026-12-14 (nordic/sunset): "the cars too dark" — the bank
+    // ships near-black metallic liveries that silhouette against a bright
+    // ribbon under low-sun moods. Response floor at load (idempotent, zero
+    // per-frame cost): envMapIntensity ≥ 1.3 so the IBL bake carries the body
+    // at dusk/night, and metallic paint below lum 0.06 is lifted toward a
+    // readable dark grey. Tires (metalness ~0) and glass keep their look;
+    // emissive caps below stay untouched.
+    if (m.isMeshStandardMaterial) {
+      if ((m.envMapIntensity ?? 1) < 1.3) m.envMapIntensity = 1.3;
+      if (m.metalness >= 0.3) {
+        const lum = 0.2126 * m.color.r + 0.7152 * m.color.g + 0.0722 * m.color.b;
+        if (lum < 0.06) {
+          m.color.setRGB(
+            m.color.r * 0.4 + 0.06, m.color.g * 0.4 + 0.06, m.color.b * 0.4 + 0.06,
+          );
+        }
+      }
+    }
     if (!m.emissive) continue;
     const spread = Math.max(m.emissive.r, m.emissive.g, m.emissive.b)
       - Math.min(m.emissive.r, m.emissive.g, m.emissive.b);

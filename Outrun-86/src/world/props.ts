@@ -35,7 +35,11 @@ function getRockGeometry(): THREE.BufferGeometry {
   return rockGeo;
 }
 
-const pineMat = new THREE.MeshStandardMaterial({ color: 0x1d3323, roughness: 1 });
+// BACKLOG #15 (phase 21 follow-up): #1d3323 (lum ≈12%) read near-black under
+// the low-sun moods and undercut the lifted highland palette + the L-system
+// conifer read. Lifted to lum ≈20% — still dark enough to silhouette against
+// a blown horizon without becoming a black cutout (operator crop #16).
+const pineMat = new THREE.MeshStandardMaterial({ color: 0x2e4d36, roughness: 1 });
 const rockMat = new THREE.MeshStandardMaterial({ color: 0x4a4d52, roughness: 1 });
 pineMat.userData.shared = true;
 rockMat.userData.shared = true;

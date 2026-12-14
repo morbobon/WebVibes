@@ -267,6 +267,22 @@ export class HandlingLab {
           const smp = spine.samples[Math.min(idx, spine.samples.length - 1)];
           const lat = (tr.x - smp.x) * smp.sx + (tr.z - smp.z) * smp.sz;
 
+          // BACKLOG #11: on an OPEN spine (drag strip) the open-loop sweep
+          // leaves the 12 m ribbon at pace and can run past the last built
+          // sample into the void (free-fall + reset event — lab hygiene, not
+          // gameplay: drag races end at the strip). End the stage at the
+          // boundary instead, with a 15 m margin so the chassis never
+          // overhangs the last chunk.
+          if (!spine.def.closed
+            && idx >= spine.samples.length - 1 - Math.round(15 / spine.def.sampleSpacing)) {
+            events.push({
+              kind: 'stripEnd', t: +total.toFixed(2), v: +vLong.toFixed(1),
+              extra: { idx, lat: +lat.toFixed(2) },
+            });
+            prevVy = lv.y; prevX = tr.x; prevZ = tr.z;
+            break;
+          }
+
           samples.push({
             t: +total.toFixed(3), v: +vLong.toFixed(2), vLat: +vLat.toFixed(2),
             yaw: +av.y.toFixed(3), beta: +beta.toFixed(3), latG: +latG.toFixed(3),

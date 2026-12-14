@@ -608,7 +608,16 @@ export function buildTerrainChunk(
     r = THREE.MathUtils.lerp(r, kr, steep);
     g = THREE.MathUtils.lerp(g, kg, steep);
     b = THREE.MathUtils.lerp(b, kb, steep);
-    colors.push(r * k * grime, g * k * 0.99 * grime, b * k * 0.95 * grime);
+    // BACKLOG #16(a): seam fringe — the ribbon edge is a hard bright/dark cut
+    // (round-7 darkened asphalt vs the brighter family-tint apron). Darken
+    // the first grid rows outside the ribbon toward the road tone so the
+    // seam reads as shoulder grime instead of a straight luminance cliff.
+    const seam = 1 - 0.34 * (1 - THREE.MathUtils.smoothstep(
+      Math.abs(lat), def.roadWidth / 2, def.roadWidth / 2 + 7,
+    ));
+    colors.push(
+      r * k * grime * seam, g * k * 0.99 * grime * seam, b * k * 0.95 * grime * seam,
+    );
   };
 
   const famsArr: number[] = [];
@@ -698,12 +707,15 @@ export function buildTerrainChunk(
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
 attribute vec4 aFamW;
-varying vec4 vFamW;`)
+varying vec4 vFamW;
+varying vec3 vWPos;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
-vFamW = aFamW;`);
+vFamW = aFamW;
+vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
 varying vec4 vFamW;
+varying vec3 vWPos;
 uniform sampler2D tFamDet0;
 uniform sampler2D tFamDet1;
 uniform sampler2D tFamDet2;
@@ -721,6 +733,14 @@ uniform float uFamNrmScale;`)
   famDet += texture2D(tFamDet2, vMapUv) * vFamW.b;
   famDet += texture2D(tFamDet3, vMapUv) * vFamW.a;
   diffuseColor.rgb *= clamp(famDet.rgb, 0.45, 1.0);
+  // BACKLOG #16(a): distance-aware mottle — macroPatch (±20%, 12-120 m) and
+  // the family detail go sub-pixel at road distance, so the shoulder apron
+  // reads as one flat wedge of paint. A per-pixel hash mottle ramps in past
+  // 60 m (0 at the camera, ±5% at 150 m) breaks the flat paint without
+  // touching the near-field texture work. Zero allocations, one hash.
+  float md = distance(vWPos, cameraPosition);
+  float mottle = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+  diffuseColor.rgb *= 1.0 + mottle * clamp((md - 60.0) / 90.0, 0.0, 1.0) * 0.10;
 }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 {

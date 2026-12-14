@@ -316,9 +316,11 @@ const ROAD_BASE: Record<SurfaceId, string> = {
   dirt: '#6d563e',
   // Operator batch (Nordic crop): the old snow/ice albedos glowed like light
   // boxes under the twilight rig — the ribbon read brighter than the sky.
-  // Darkened ~35%: still reads as packed snow / frozen ice in every mood.
-  snow: '#98a4b2',
-  ice: '#849cad',
+  // Darkened ~35%, then another ~12% (operator crop 2026-12-14, sunset title
+  // framing: "road too bright" — the ribbon was still the brightest thing in
+  // frame while the cars silhouette). Still reads as packed snow / frozen ice.
+  snow: '#8793a1',
+  ice: '#76879a',
 };
 // Phase 22: Poly Haven asphalt_02 (CC0; library record polyhaven/asphalt_02 at
 // C:\git\Assets\materials\asphalt_02) — real scanned grain under the asphalt
@@ -439,10 +441,13 @@ function makeRoadTexture(surf: SurfaceId, roadWidth: number): THREE.CanvasTextur
     g.fillStyle = grad;
     g.fillRect(px0 - pr, py - pr, pr * 2, pr * 2);
   }
-  // aggregate speckle; snow/ice get light grains, asphalt-family dark ones
+  // aggregate speckle; snow/ice get light grains, asphalt-family dark ones.
+  // Operator crop 2026-12-14: the snow grain read as a bright dot grid on the
+  // ribbon — lifted alpha 0.16 → 0.09 and the grain range down so the snow
+  // base colour carries the read.
   for (let i = 0; i < 2600; i++) {
-    const v = Math.round(light ? 200 + Math.random() * 55 : 55 + Math.random() * 70);
-    const a = light ? 0.16 : 0.2;
+    const v = Math.round(light ? 165 + Math.random() * 45 : 55 + Math.random() * 70);
+    const a = light ? 0.09 : 0.2;
     g.fillStyle = light ? `rgba(${v},${v + 4},${v + 8},${a})` : `rgba(${v},${v + 5},${v + 12},${a})`;
     g.fillRect(Math.random() * 256, Math.random() * 512, 2, 2);
   }
