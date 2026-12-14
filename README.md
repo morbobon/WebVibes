@@ -395,7 +395,7 @@ wherever no relay answers.
 ```text
 Build "OUTRUN // 86": a browser 3D street-racing and police-pursuit game (Vite + TypeScript +
 Three.js r187 + @dimforge/rapier3d-compat + a small Node ws server), 60 FPS on mid-range
-laptops, GPU post-chain under 8 ms, first load under 25 MB. Follow Outrun-86/TDD.md v2.0.
+laptops, GPU post-chain under 8 ms, first load under 50 MB. Follow Outrun-86/TDD.md v2.0.
 
 - Rendering: standard WebGLRenderer + EffectComposer only (MSAA HalfFloat target, ACES
   Filmic tone mapping via OutputPass, UnrealBloomPass with HDR threshold 1.0 so only

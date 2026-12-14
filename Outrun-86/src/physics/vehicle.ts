@@ -28,6 +28,29 @@ export const KNOBS = {
   driftBeta1: 0.17,   // rad (~10°): reduction starts blending back
   driftBeta2: 0.52,   // rad (~30°): rear μ fully restored — spin governor
   hbRampK: 3,         // 1/s: handbrake pull-in ramp (~0.33 s to full effect)
+  // Power-slide drift induction — no handbrake needed. Operator: "the car
+  // would and should be drifting when turned a lot at high speeds." The old
+  // slip model was longitudinal-only, so hard steering at speed understeered /
+  // planted instead of sliding. Same self-limiting shape as hbMul: rear
+  // frictionSlip is cut toward this floor as β climbs past driftBeta1 and is
+  // fully restored by driftBeta2, so a big slide stays catchable (countersteer
+  // + throttle) instead of spinning out. speedFactor ramps the effect in over
+  // 10→30 m/s so parking-lot manoeuvres are untouched. Lab: 0.55 left rear |lat|
+  // slip at 0.31 (under the 0.35 skid gate, no ribbon) and burnout at 0.04; 0.4
+  // breaks traction into a sustained slide (β peaks 1.43 rad, rear |lat| 4.0,
+  // burnout 0.47) that counter-steer + throttle still catches (β settles ≈ −0.2,
+  // no spin reset).
+  powerSlideMul: 0.4,
+  // Kinematic guardrail scrape rate, PER SECOND. Operator: "even touching the
+  // barrier will sent the car flying because of insane friction." The old code
+  // multiplied tangent speed by 0.88 EVERY step (60 Hz) — ~12%/step, i.e. all
+  // speed gone in a 1 m scrape — and the resulting solver fight read as a
+  // launch. Now tangent keeps (1 − scrapeK·dt) per step, so over t seconds of
+  // contact it decays like e^(−scrapeK·t): a human-rate scrape, not a wall.
+  // Lab (drag strip, 40 m/s entry, 1 s tangential ride in the rail band): 0.25
+  // retains 0.84 of entry speed (≥ 0.70 floor), 0 flips / 0 launches / con ≥ 2.
+  // The 2.2 first-guess retained only 0.15 (e^−2.2 ≈ 0.11) — still a wall.
+  scrapeK: 0.25,
   maxSteer: 0.5,       // rad at a standstill
   steerSpeedK: 0.075,  // steering falloff with speed (understeer feel)
   // AAA phase 1 — real tire band. frictionSlip 8 measured μ_eff ≈ 4–7 g (lab
@@ -94,6 +117,13 @@ export class RapierVehicle {
   // plain finite difference is wrap-free) vs the contact-patch speed along
   // the wheel's rolling direction. <0 = sliding/locked, >0 = spinning.
   private readonly wheelSlip = new Float32Array(4);
+  // Per-wheel normalized LATERAL slip at the contact patch (FEEL batch): the
+  // wheel-frame sideways velocity — incl. the ω × r term so yaw at the wheel
+  // offsets doesn't fake slide — divided by max(|vLong|, 3). A drifting rear
+  // lays rubber sideways while its wheels keep rolling, so the longitudinal
+  // slip stays ~0 and skidmarks/smoke stayed silent mid-drift; this is the
+  // signal that says "the tyre is sliding across its tread." Same −4..4 clamp.
+  private readonly wheelLatSlip = new Float32Array(4);
   private readonly prevWheelRot = new Float32Array(4);
   private readonly cpScratch = { x: 0, y: 0, z: 0 }; // wheelContactPoint target (zero-alloc)
   private hbHeld = false;  // isHandbrake() snapshot of the last sim step
@@ -167,6 +197,18 @@ export class RapierVehicle {
    */
   getWheelSlip(i: number): number {
     return i >= 0 && i < 4 ? this.wheelSlip[i] : 0;
+  }
+
+  /**
+   * Normalized lateral slip of wheel i (0..3 = FL, FR, RL, RR): contact-patch
+   * velocity along the wheel's axle (sideways), incl. the ω × r term, over
+   * max(|vLong|, 3). Sign = slide direction across the tread. A power-drifting
+   * rear shows a big |lat| while its longitudinal slip stays ~0 (wheels still
+   * rolling) — skidmarks gate on max(|lon|, |lat|) ≥ 0.35 so a high-speed
+   * lateral slide lays rubber.
+   */
+  getWheelLatSlip(i: number): number {
+    return i >= 0 && i < 4 ? this.wheelLatSlip[i] : 0;
   }
 
   /** Sustained-slip intensity 0..1 (lock slides + low-traction throttle
@@ -251,13 +293,25 @@ export class RapierVehicle {
       (betaAbs - KNOBS.driftBeta1) / (KNOBS.driftBeta2 - KNOBS.driftBeta1), 0, 1,
     );
     const hbMul = 1 - (1 - KNOBS.handbrakeSlipMul) * this.hbRamp * (1 - betaLim);
+    // Power-slide drift induction (non-handbrake rear cut) — same self-limiting
+    // shape as hbMul. speedFactor ramps the effect in over 10→30 m/s so slow
+    // manoeuvres are untouched; (1 − betaLim) restores rear grip as β climbs
+    // past driftBeta1 and is fully back by driftBeta2, so a big slide stays
+    // catchable (countersteer + throttle) instead of spinning out. Without this
+    // the slip model was longitudinal-only and hard steering at speed planted /
+    // understeered — operator: "the car would and should be drifting when
+    // turned a lot at high speeds."
+    const speedFactor = THREE.MathUtils.clamp((speed - 10) / 20, 0, 1);
+    const slideMul = 1 - (1 - KNOBS.powerSlideMul) * speedFactor * (1 - betaLim);
 
     for (let i = 0; i < 4; i++) {
       const rear = i >= 2;
       this.controller.setWheelSteering(i, rear ? 0 : steerAngle);
       this.controller.setWheelEngineForce(i, rear ? drive : 0);
       this.controller.setWheelBrake(i, rear && c.handbrake ? KNOBS.handbrakeForce : brake);
-      const slipMul = (rear && c.handbrake ? hbMul : 1)
+      // Rear: handbrake mul while pulling it, else the power-slide cut; spikes
+      // always bite the driven axle. Fronts keep full grip (they steer, not drift).
+      const slipMul = (rear ? (c.handbrake ? hbMul : slideMul) : 1)
         * (rear && spike ? 0.3 : 1);
       this.controller.setWheelFrictionSlip(i, KNOBS.baseSlip * SURFACE_FRICTION[this.wheelSurface[i]] * slipMul);
     }
@@ -326,22 +380,31 @@ export class RapierVehicle {
       const sideV = lv.x * smp.sx + lv.z * smp.sz;
       const tanV = lv.x * smp.tx + lv.z * smp.tz;
       const sideNew = Math.sign(lat) * sideV > 0 ? -0.12 * sideV : sideV;
-      this.lvScratch.x = smp.tx * tanV * 0.88 + smp.sx * sideNew;
+      // Rate-based scrub (KNOBS.scrapeK), not a per-step multiplier: the old
+      // ×0.88/step bled ~12% of the tangent EVERY frame, so a 1 m scrape inside
+      // the rail scrubbed all speed and the solver fight read as a launch —
+      // operator: "insane friction ... sent the car flying." As a per-second
+      // rate the tangent only decays e^(−scrapeK·t), a human-rate scrape. The
+      // outward-only side bounce (−0.12·sideV) and the lateral clamp are kept.
+      const tanKeep = 1 - Math.min(1, KNOBS.scrapeK * dt);
+      this.lvScratch.x = smp.tx * tanV * tanKeep + smp.sx * sideNew;
       this.lvScratch.y = lv.y;
-      this.lvScratch.z = smp.tz * tanV * 0.88 + smp.sz * sideNew;
+      this.lvScratch.z = smp.tz * tanV * tanKeep + smp.sz * sideNew;
       body.setLinvel(this.lvScratch, true);
     }
 
     const av = body.angvel();
 
     // ── FX-batch telemetry (read-only; zero physics behavior change) ───────
-    // Per-wheel normalized longitudinal slip = (wheel surface speed − contact-
-    // patch speed along the rolling direction) / max(|v|, 3). Surface speed
-    // comes from Rapier's integrated wheelRotation (finite difference — the
-    // value accumulates unbounded, probe-verified, so no wrap handling); the
-    // patch speed adds the ω × r term so yaw at the wheel offsets doesn't
-    // fake slip. NOTE: if the auto-reset above fired this frame, t/forward/
-    // cp are one step stale — a single-frame slip blip the FX layer smooths.
+    // Per-wheel normalized LONGITUDINAL slip = (wheel surface speed − contact-
+    // patch speed along the rolling direction) / max(|v|, 3), and per-wheel
+    // normalized LATERAL slip = contact-patch sideways (axle-direction) speed /
+    // the same denominator. Surface speed comes from Rapier's integrated
+    // wheelRotation (finite difference — the value accumulates unbounded,
+    // probe-verified, so no wrap handling); the patch speed adds the ω × r term
+    // so yaw at the wheel offsets doesn't fake slip. NOTE: if the auto-reset
+    // above fired this frame, t/forward/cp are one step stale — a single-frame
+    // slip blip the FX layer smooths.
     {
       const plv = body.linvel();
       // Post-step right axis (tmpQuat holds the post-step rotation).
@@ -374,9 +437,17 @@ export class RapierVehicle {
         const rdy = this.forward.y * cd - this.rightVec.y * sd;
         const rdz = this.forward.z * cd - this.rightVec.z * sd;
         const vLong = vx * rdx + vy * rdy + vz * rdz;
-        this.wheelSlip[i] = THREE.MathUtils.clamp(
-          (surfSpeed - vLong) / Math.max(Math.abs(vLong), 3), -4, 4,
-        );
+        // Wheel-frame LATERAL (axle) direction: right rotated by the same steer
+        // delta, i.e. the rolling direction turned −90° in the horizontal plane.
+        // Perpendicular to (rdx,rdy,rdz) by construction, so vLatW is pure
+        // sideways slide across the tread (the ω × r term is already in vx/vy/vz).
+        const ltx = this.rightVec.x * cd + this.forward.x * sd;
+        const lty = this.rightVec.y * cd + this.forward.y * sd;
+        const ltz = this.rightVec.z * cd + this.forward.z * sd;
+        const vLatW = vx * ltx + vy * lty + vz * ltz;
+        const denom = Math.max(Math.abs(vLong), 3);
+        this.wheelSlip[i] = THREE.MathUtils.clamp((surfSpeed - vLong) / denom, -4, 4);
+        this.wheelLatSlip[i] = THREE.MathUtils.clamp(vLatW / denom, -4, 4);
       }
       // Burnout = sustained-slip intensity: lock slides (rear |slip| over the
       // skid threshold) OR throttle-on-low-traction deficit — the arcade
@@ -384,9 +455,15 @@ export class RapierVehicle {
       // deficit Rapier's near-rolling wheel integration would never show.
       const lockRear = Math.max(Math.abs(this.wheelSlip[2]), Math.abs(this.wheelSlip[3]));
       const lockI = THREE.MathUtils.clamp((lockRear - 0.35) / 1.1, 0, 1);
+      // Lateral slide (power drift) feeds the smoke alongside the lock term: a
+      // drifting rear lays rubber sideways while its wheels keep rolling, so
+      // lockI stays ~0 and the tyre stayed silent mid-drift. Rear max |lat|;
+      // threshold sits just under the skid gate so smoke leads the ribbon.
+      const latRear = Math.max(Math.abs(this.wheelLatSlip[2]), Math.abs(this.wheelLatSlip[3]));
+      const latI = THREE.MathUtils.clamp((latRear - 0.20) / 0.65, 0, 1);
       const spin = Math.max(0, c.throttle)
         * THREE.MathUtils.clamp((0.8 - traction) / 0.55, 0, 1);
-      const target = Math.max(lockI, spin);
+      const target = Math.max(lockI, spin, latI);
       this.burnout += (target - this.burnout) * Math.min(1, dt * 3); // ~0.33 s EMA
     }
 
@@ -429,6 +506,7 @@ export class RapierVehicle {
     // baselines and zero slip/burnout so the respawn leaves no spike behind.
     this.burnout = 0;
     this.wheelSlip.fill(0);
+    this.wheelLatSlip.fill(0);
     for (let i = 0; i < 4; i++) {
       this.prevWheelRot[i] = this.controller.wheelRotation(i) ?? 0;
     }

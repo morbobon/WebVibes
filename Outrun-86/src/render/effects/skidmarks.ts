@@ -6,10 +6,13 @@ import { valueNoise2D, fbm, mulberry32 } from '../textures';
 // One BufferGeometry / ONE draw call: a FIFO ring of MAX_QUADS=400 independent
 // quads lying on the road (contact-point y + 0.015, oriented by vehicle yaw).
 // Spawned per wheel ONLY while that wheel is slipping: rear wheels on
-// |longitudinal slip| ≥ SLIP_THRESH (vehicle.getWheelSlip — the traction-layer
-// normalized slip) OR handbrake at speed; front wheels on handbrake at speed
-// only. Spacing is distance-based (SPACING m of wheel travel per quad, QUAD_LEN
-// > SPACING so consecutive quads overlap and read as one ribbon).
+// max(|longitudinal|, |lateral|) slip ≥ SLIP_THRESH (vehicle.getWheelSlip /
+// getWheelLatSlip — the traction-layer normalized slips) OR handbrake at speed;
+// front wheels on handbrake at speed only. The lateral term is what lays a
+// power-drift ribbon: a sliding rear keeps its wheels rolling (|lon| ≈ 0) but
+// scrubs across its tread (|lat| large). Spacing is distance-based (SPACING m
+// of wheel travel per quad, QUAD_LEN > SPACING so consecutive quads overlap and
+// read as one ribbon).
 //
 // Marks fade out over FADE_TIME s via a per-quad alpha attribute; dead quads
 // collapse to a point (zero-area, no fill cost). Everything is preallocated:
@@ -40,6 +43,8 @@ export interface SkidState {
   speed: number;
   /** Per-wheel normalized longitudinal slip, 0..3 = FL, FR, RL, RR. */
   wheelSlip: readonly number[];
+  /** Per-wheel normalized lateral slip (FEEL batch) — same indexing/scale. */
+  wheelLatSlip: readonly number[];
   /** Per-wheel world contact points (valid where wheelGround is true). */
   wheelPos: readonly THREE.Vector3[];
   /** Per-wheel ground contact (ray hit) this frame. */
@@ -269,7 +274,16 @@ export class Skidmarks {
 
     for (let i = 0; i < 4; i++) {
       const rear = i >= 2;
-      const slip = Math.abs(state.wheelSlip[i]);
+      // FEEL batch: gate on max(|longitudinal|, |lateral|) slip, not lon only.
+      // A high-speed power-drift lays the rear tyres ACROSS their tread while
+      // they keep rolling, so |lon| stayed under the threshold and the drift
+      // laid no rubber ("the car would and should be drifting when turned a lot
+      // at high speeds causing skidmarks"). |lat| ≥ SLIP_THRESH now lays the
+      // ribbon too; the longitudinal / handbrake behaviour is unchanged (max()
+      // subsumes the old |lon| ≥ SLIP_THRESH test) and pool sizing is identical.
+      const slip = Math.max(
+        Math.abs(state.wheelSlip[i]), Math.abs(state.wheelLatSlip[i]),
+      );
       const active = state.wheelGround[i] === true &&
         (rear ? (slip >= SLIP_THRESH || hbSpeed) : hbSpeed);
       if (!active) { this.wheelHasLast[i] = 0; continue; }

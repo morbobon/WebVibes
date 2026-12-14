@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { TrackSpine } from '../world/track';
+import type { RibbonFrame, TrackSpine } from '../world/track';
 import type { RapierVehicle } from '../physics/vehicle';
 
 // TDD §5.2 / Week 6 — civilian traffic + light phases; the ROAD & CIRCUIT
@@ -59,10 +59,18 @@ const COUNT_MIN = 12, COUNT_MAX = 24;
 // centre distance that reads as a bump, per-civvy cooldown, lateral impulse
 // scale (m/s × mass — gentler than the police PIT's 1.8), startle-brake
 // duration. CAR_MASS matches the police PIT constant (same chassis).
-const BUMP_DIST = 3.0;                    // m between car centres (4.4 × 1.8 shells)
+// MOTION batch (operator: "all traffic and opponents are moving in a very
+// unnatural fashion, and drive through everything including the players
+// car"): the old 3.0 m gate sat INSIDE the 4.4 m car length — the shells
+// interpenetrated before the bump ever fired, which read as ghosting. 4.0 m
+// fires at first shell contact; the kick rises 0.5 → 0.9 m/s-equivalent so
+// the response is visible, the yield scrub 0.45 → 0.35 and the startle
+// window 0.9 → 1.2 s so the brake reads. Impulse stays y: 0 — never
+// vertical (the operator's "car jump" complaint is about pops, not bumps).
+const BUMP_DIST = 4.0;                    // m between car centres
 const BUMP_CD = 0.9;                      // s between bumps per civvy
-const BUMP_LAT = 0.5;                     // lateral kick, m/s-equivalent
-const STUN_T = 0.9;                       // s the bumped civvy brakes for
+const BUMP_LAT = 0.9;                     // lateral kick, m/s-equivalent
+const STUN_T = 1.2;                       // s the bumped civvy brakes for
 const CAR_MASS = 1400;                    // kg — the dynamic chassis mass
 
 /** Lane centre for direction `dir` (+1 = player side, −1 = opposing), lane k.
@@ -269,6 +277,9 @@ const _one = new THREE.Vector3(1, 1, 1);
 const _up = new THREE.Vector3(0, 1, 0);
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _col = new THREE.Color();
+// MOTION batch: continuous ribbon frame scratch — spine.sampleAt() writes
+// into it (zero-alloc contract: no per-frame RibbonFrame allocation).
+const _frame: RibbonFrame = { x: 0, z: 0, tx: 0, tz: 0, sx: 0, sz: 0, bank: 0 };
 const WHEEL_OFFSETS: readonly (readonly [number, number])[] =
   [[-0.82, -1.3], [0.82, -1.3], [-0.82, 1.3], [0.82, 1.3]];
 const IDENTITY_Q = new THREE.Quaternion();
@@ -521,7 +532,7 @@ export class TrafficFleet {
         y: 0,
         z: lv.z * -0.05 + nz * BUMP_LAT * CAR_MASS,
       }, true);
-      c.speed *= 0.45;
+      c.speed *= 0.35;   // MOTION: 0.45 → 0.35 — the yield has to read at speed
       c.stun = STUN_T;
       // Nudge the civvy away from the player's line, kept on the ribbon.
       const half = this.spine.def.roadWidth / 2 - 1.2;
@@ -533,20 +544,23 @@ export class TrafficFleet {
   /** Write civvy #i's instance matrices onto the ribbon at its arc + lane. */
   private place(i: number): void {
     const c = this.civilians[i];
-    // Closed spines duplicate the seam sample (n ≡ 0), so clamping to
-    // samples.length − 1 lands on the seam copy — positionally sample 0.
-    const idx = THREE.MathUtils.clamp(Math.round(c.s / this.spine.def.sampleSpacing), 0, this.spine.samples.length - 1);
-    const s = this.spine.samples[idx];
-    const x = s.x + s.sx * c.lateral;
-    const z = s.z + s.sz * c.lateral;
-    const y = 0.02 + Math.sin(s.bank) * c.lateral;
+    // MOTION fix (operator: "stop motion and jumping/jagged/glitching choppy
+    // movements"): the old Math.round(c.s / spacing) lookup snapped every
+    // civvy to an integer sample each frame — at 12–30 m/s on 2 m samples
+    // that's a 0.2–0.5 m hop per frame. sampleAt() linearly interpolates the
+    // enclosing samples (closed spines wrap across the seam internally, open
+    // spines clamp), so placement is continuous in s.
+    this.spine.sampleAt(c.s, _frame);
+    const x = _frame.x + _frame.sx * c.lateral;
+    const z = _frame.z + _frame.sz * c.lateral;
+    const y = 0.02 + Math.sin(_frame.bank) * c.lateral;
     // Phase 21: the contact pass reads world positions from here (no
     // re-derivation); place() runs for every civvy every frame.
     this.civPos[i * 3] = x;
     this.civPos[i * 3 + 1] = y;
     this.civPos[i * 3 + 2] = z;
     // Face the direction of travel: +s civvies read −tangent, opposing read +tangent.
-    _q.setFromAxisAngle(_up, c.dir > 0 ? Math.atan2(-s.tx, -s.tz) : Math.atan2(s.tx, s.tz));
+    _q.setFromAxisAngle(_up, c.dir > 0 ? Math.atan2(-_frame.tx, -_frame.tz) : Math.atan2(_frame.tx, _frame.tz));
 
     _p.set(x, y, z);
     _m.compose(_p, _q, _one);

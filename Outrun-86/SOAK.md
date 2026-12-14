@@ -1256,6 +1256,93 @@ floating lenses / buried-and-floating wheels / dead lamps; after: title
 park 3/4, per-side wheels, nose lights-on, night city drive, day wheel
 close-up).
 
+## Phase 22 — realism pass: smooth AI + contacts, guardrail/drift feel, paint
+## selection, photo road (2026-12-14, operator: "all traffic and opponents are
+## moving in a very unnatural fashion, and drive through everything including
+## the players car … stop motion and jumping/jagged/glitching choppy
+## movements … police are often bumping into the player from behind making the
+## car jump … touching the barrier will sent the car flying because of insane
+## friction … the car would and should be drifting when turned a lot at high
+## speeds causing skidmarks … let's add color selection to the car" + the
+## polyhaven.com/textures link)
+
+Three parallel batches (disjoint files) plus integrator wiring:
+
+1. **Motion** (`ai/traffic.ts`, `ai/rivals.ts`, `ai/police.ts`,
+   `modes/quickRace.ts`): the integer-sample snaps (`Math.round(s / spacing)`,
+   `arcToIndex`, `wrapIdx(Math.round(idx))`) were the stop-motion — measured
+   old max per-frame hop **2.161 m (mountains) / 2.056 m (city)** on identical
+   trajectories. All three fleets now read continuous interpolated ribbon
+   frames from the new `TrackSpine.sampleAt()` contract (zero-alloc scratch):
+   hop/expected ratio **1.094 / 1.067** (residual is lane-offset curve
+   geometry, smooth, not quantisation). Ghosting: rivals had NO contact code —
+   new contact pass (world-distance gate 3.6 m, per-rival cooldown 1.2 s,
+   rival speed ×0.6 + 0.45 m lateral nudge clamped to the ribbon; player kick
+   through a registered closure, impulse y: 0). Traffic bump gate 3.0 → 4.0 m
+   (the old gate sat INSIDE the 4.4 m car length), BUMP_LAT 0.5 → 0.9, civvy
+   yield ×0.35, stun 1.2 s. Police pop: chase units keep their kinematic body
+   (unitPos reads it) but LOSE their collider — a kinematic teleport onto the
+   dynamic chassis ejected it 0.965-2.938 m/s vertically; roadblocks became
+   `RigidBodyDesc.fixed()` so frontal contact is a stable static hit (vy 0.490
+   at 25 m/s, no pass-through). Post-fix 24 s pursuit: max |linvel.y| 0.163
+   m/s (limit 3), PIT still fires 4× at heat ≥ 3.
+2. **Feel** (`physics/vehicle.ts`, `render/effects/skidmarks.ts`,
+   `render/renderer.ts`): the guardrail scrub multiplied tangent speed ×0.88
+   EVERY 60 Hz step (~12 %/step — all speed gone inside a ~1 m scrape, and
+   the solver fight read as a launch) → rate-based `1 − min(1, scrapeK·dt)`
+   with `scrapeK 0.25`: a 1 s rail ride at 40 m/s retains **0.836** of entry
+   speed, no flip, maxY 0. Power-slide: rear grip now eases with slip angle β
+   outside the handbrake (`slideMul = 1 − (1−0.4)·speedFactor·(1−betaLim)`,
+   self-limiting through driftBeta1/2 so it stays catchable): β peak **1.431**
+   under hard steering at 38 m/s, settles ≈ −0.2 with countersteer (no
+   spin-out). Per-wheel lateral-slip telemetry (`wheelLatSlip` +
+   `getWheelLatSlip`); the skid gate is now max(|lon|, |lat|) ≥ 0.35, so a
+   high-speed lateral slide lays ribbon + smoke. Handbrake drift unchanged
+   (β 1.542 → recovers 0.084).
+3. **Paint** (`cars/heroModel.ts`, `cars/controller.ts`, `ui/titleScreen.ts`,
+   `ui/pauseMenu.ts` + main.ts hunks): `PAINT_SWATCHES` (12 curated colours),
+   `HeroLivery.setPaint` mutates paint slots in place under capNearWhite,
+   `Car.setPaintColor`/`paintHex` facade, swatch strips on BOTH menus with the
+   selection ring synced through the L livery cycle. 24/25 headless checks
+   (the one fail is a synthetic-key harness limitation, control-tested);
+   live: chip click repaints c1121f → 1e5ad0; bianco/argento stay under the
+   pinned bloom cap. Persistence skipped: save.ts is a typed schema with no
+   meta bag (adding one is out of scope).
+4. **Photo road** (`world/track.ts` + main.ts boot + `public/textures/`):
+   Poly Haven asphalt_02 (CC0; library record `polyhaven/asphalt_02` in
+   C:\git\Assets) — the 2k diffuse bakes into the marking-strip base (wet
+   darkens the same scan), 1k nor_gl/rough ride as tiled maps at 6 m/tile;
+   3 s boot cap with the procedural base as offline fallback. Dist 8.2 →
+   12.81 MB; first-load budget raised 25 → 50 MB (operator: "increase the
+   dist size") across TDD/README/LAUNCH_CHECKLIST/AAA_PLAN + payloadAudit.
+5. **Integrator fixes**: `sampleAt` wrapped at the nominal nu×spacing while
+   the fleets wrap `s` at `spine.length` — a once-per-lap seam jump of
+   0.617/0.590 m (finding F1); it now wraps/divides by the TRUE arc step with
+   a new `TrackSpine.arcStep` getter, and police idx↔arc conversions aligned
+   to it (seam jump re-measured **0.000 m** on both tracks). `qr.update`
+   gained the 4th arg (player snapshot) in the main loop so rival contact
+   fires in-game.
+
+Verification: tsc strict clean; the MOTION headless suite re-run on the
+integrated tree (continuity + contacts + police pops above); FEEL synchronous
+probe traces above; six-track quickRace soak (fresh page load per track,
+synchronous 1500 steps @ dt 1/60, `ring.update` interleaved, `loadTrack`
+awaited): **0 console errors, 0 NaN, 0 exceptions** across
+mountains/city/desert/bay/nordic/highland; draw audit on the single-composer-
+frame recipe (autoReset=false + manual reset): mountains 486 / city 614 /
+nordic 474 ≤ 2,000; payload audit 12.81 MB / 50 MB GREEN. Evidence in
+`evidence/phase22/` — before: title without the paint strip over flat
+procedural asphalt; after: paint strip + photo asphalt, guardrail scrape
+stable at the rail, power-slide smoke, handbrake drift, in-game repaints,
+plus the headless probe output.
+
+Harness caveats filed from this phase: the in-app browser's software GL
+throttles rAF to ~0.25× sim speed, so real-time driving footage is invalid
+here — synchronous stepping stays the soak/probe pattern (phase 6 onward).
+`__outrun.loadTrack` is async and guarded outside the title: an unawaited or
+mid-race call races chunk streaming and leaves stale car/race state (it
+produced a phantom chassis-y 0.08 city trace; fresh loads rest at 0.56-0.75).
+
 ## Known caveats (filed in BACKLOG.md)
 
 - Software GL on this box: the GPU-timer readout quantises (2.25 ms steps)

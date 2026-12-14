@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { TrackSpine, ChunkRing, buildRoadChunk, reflectUniforms } from './world/track';
+import { TrackSpine, ChunkRing, buildRoadChunk, reflectUniforms, loadRoadSurfaceAssets } from './world/track';
 import type { ChunkBuilder } from './world/track';
 import { TRACKS, type TrackDef } from './world/trackDef';
 import { buildTerrainChunk, fbm, heightAt } from './world/terrain';
@@ -63,6 +63,14 @@ async function boot(): Promise<void> {
   await Promise.race([
     loadWorldProps(),
     new Promise((r) => setTimeout(r, 3500)),
+  ]);
+  // Phase 22: Poly Haven road scan (operator: "make it realistic" + the
+  // polyhaven.com/textures link). Same cap discipline as the props pass — the
+  // title must never wait on the texture set; on timeout the procedural base
+  // stays in place.
+  await Promise.race([
+    loadRoadSurfaceAssets(),
+    new Promise((r) => setTimeout(r, 3000)),
   ]);
 
   const scene = new THREE.Scene();
@@ -488,6 +496,10 @@ async function boot(): Promise<void> {
     },
     getTier: () => saveData.tier,
     setTier: (tier) => { saveData = patchSave({ tier }); applyTier(tier); },
+    // Paint selection (operator: "let's add color selection to the car"):
+    // the pause strip reads the car's body color and repaints it in place.
+    getPaintHex: () => car.paintHex,
+    setPaint: (hex) => car.setPaintColor(hex),
     onResume: () => { paused = false; pauseMenu.hide(); },
     onRestart: () => { paused = false; pauseMenu.hide(); startMode(activeModeId); },
     onQuit: () => { paused = false; pauseMenu.hide(); backToTitle(); },
@@ -499,7 +511,9 @@ async function boot(): Promise<void> {
     if (e.code === 'Digit9') { setC64(!saveData.c64); return; } // §3.8 easter egg
     // Phase 21: cycle the hero livery (rosso → gunmetal → bianco). Restyle is
     // an on-demand material mutation — never per-frame, never a GLB reload.
-    if (e.code === 'KeyL') { car.cycleLivery(); return; }
+    // Paint selection ("let's add color selection to the car"): the scheme
+    // paint doubles as a swatch, so re-ring the menu strips after the cycle.
+    if (e.code === 'KeyL') { car.cycleLivery(); syncPaintRings(); return; }
     if (e.code === 'KeyM') {
       // Phase 18: cycle the chiptune song registry (theme ↔ MSS cover …).
       const next = SONG_IDS[(SONG_IDS.indexOf(saveData.settings.song) + 1) % SONG_IDS.length];
@@ -582,6 +596,14 @@ async function boot(): Promise<void> {
   // opened from the title (C key or the CREDITS link).
   const credits = new Credits();
   const title = new TitleScreen(scene, camera, startMode, loadTrack, () => { void credits.open(); });
+  // Paint selection (operator: "let's add color selection to the car"): both
+  // menus' swatch strips read/write the car's body color. Deliberately NOT
+  // persisted: save.ts is a typed schema with no generic key/value meta bag
+  // (and stays out of this batch's scope), so the pick lives for the session.
+  title.setPaintControls(() => car.paintHex, (hex) => car.setPaintColor(hex));
+  /** L cycles the scheme while a menu is open: re-ring both strips (the
+   *  scheme paint doubles as a swatch, so the ring lands on it). */
+  const syncPaintRings = (): void => { title.refreshPaint(); pauseMenu.refreshPaint(); };
   // The title ignores input while the pause menu OR credits covers it (qlex
   // audit #3: Enter would otherwise launch a race behind the open menu).
   const syncTitleBlocked = (): void => { title.blocked = paused || credits.isOpen; };
@@ -652,6 +674,13 @@ async function boot(): Promise<void> {
       // branches used to duplicate it; traffic contact needs it in all modes).
       const t = vehicle.chassis.translation();
       playerPos.set(t.x, t.y, t.z);
+      // Phase 22: fill the contact snapshot BEFORE the mode branch — rivals
+      // (qr) now read it too, and a frame-stale arc/lateral would gate their
+      // contact pass a sample behind the car.
+      const sm = spine.samples[vehicle.sampleIndex];
+      trafficPlayer.arc = sm.s;
+      trafficPlayer.lateral = (playerPos.x - sm.x) * sm.sx + (playerPos.z - sm.z) * sm.sz;
+      trafficPlayer.speed = vehicle.forwardSpeed;
       if (mw) {
         const s = spine.surfaceAt(t.x, t.z, vehicle.sampleIndex);
         mw.update(dt, {
@@ -662,20 +691,14 @@ async function boot(): Promise<void> {
           throttle: input.throttle,
         });
       } else if (qr) {
-        qr.update(dt, playerArc(), vehicle.forwardSpeed);
+        // Phase 22: 4th arg = the fresh player snapshot; rivals' contact pass
+        // (MOTION batch) gates on world distance from trafficPlayer.pos.
+        qr.update(dt, playerArc(), vehicle.forwardSpeed, trafficPlayer);
       } else if (tt && mode === 'drive') {
         tt.update(dt, playerArc(), playerPos, car.renderYaw, vehicle.forwardSpeed);
       }
       if (drag) drag.update(dt, playerArc());
-      if (traffic) {
-        // Phase 21: signed lateral on the same basis police.signedLateral
-        // uses (surfaceAt only reports |offset|); arc from the sample table.
-        const sm = spine.samples[vehicle.sampleIndex];
-        trafficPlayer.arc = sm.s;
-        trafficPlayer.lateral = (playerPos.x - sm.x) * sm.sx + (playerPos.z - sm.z) * sm.sz;
-        trafficPlayer.speed = vehicle.forwardSpeed;
-        traffic.update(dt, trafficPlayer);
-      }
+      if (traffic) traffic.update(dt, trafficPlayer);
       // Week 7 — 20 Hz snapshot relay off the fixed sim clock (TDD §6): the
       // accumulator keeps the send rate steady through frame hitches.
       if (mp) {

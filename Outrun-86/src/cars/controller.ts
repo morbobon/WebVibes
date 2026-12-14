@@ -156,6 +156,13 @@ export class Car {
   // cycleLivery / hero bind) — never in the render loop. ────────────────────
   private liveryId: HeroLiveryId = 'rosso';
   private heroLivery: HeroLivery | null = null;
+  /** Free color selection (operator: "let's add color selection to the car"):
+   *  the raw picked hex — the value the menu rings match against
+   *  PAINT_SWATCHES (capNearWhite only shapes the rendered albedo, so the
+   *  ring must compare the pick, not the capped result). setLivery resets it
+   *  to the scheme paint; setPaintColor overrides the body color on top of
+   *  the dressed scheme (accent/rim untouched). */
+  private paintHexValue = LIVERY_SPECS.rosso.paint.color;
   /** §3.3 hero paint (procedural fallback shell): clearcoat over metallic
    *  base with a subtle grain roughnessMap — the PMREM sky (cars/
    *  environment.ts) bakes into the clearcoat layer, which is the whole
@@ -459,6 +466,12 @@ export class Car {
       for (const m of this.heroHide) m.visible = false;
       this.heroLivery = hero.livery;
       this.heroLivery.set(this.liveryId); // respect the current livery gate
+      // A swatch pick made before the GLB bound (the title strip is live from
+      // frame 1, the hero load is async) overrides the scheme body color —
+      // re-apply it on bind so the pick survives the swap.
+      if (this.paintHexValue !== LIVERY_SPECS[this.liveryId].paint.color) {
+        this.heroLivery.setPaint(this.paintHexValue);
+      }
       for (const m of hero.body) { m.castShadow = true; this.shell.add(m); }
       if (hero.extras) {
         this.heroExtras = hero.extras;
@@ -528,6 +541,11 @@ export class Car {
   setLivery(id: HeroLiveryId): void {
     this.liveryId = id;
     const spec = LIVERY_SPECS[id];
+    // The scheme owns the body color again: a free pick ("let's add color
+    // selection to the car") is overridden by the next scheme change, and
+    // cycleLivery lands on the scheme paint — which doubles as a swatch, so
+    // the menu rings stay truthful without a special case.
+    this.paintHexValue = spec.paint.color;
     this.heroLivery?.set(id);
     // Rim tint: one shared material across procedural rims + GLB rim split;
     // the brake-heat emissive stays owned by applyRenderPose.
@@ -559,4 +577,26 @@ export class Car {
     this.setLivery(next);
     return next;
   }
+
+  /**
+   * Free color selection (operator: "let's add color selection to the car"):
+   * overrides the BODY color on top of the dressed scheme — accent + rim
+   * keep their scheme dressing. Routes to the bound hero's in-place
+   * mutation; the procedural fallback takes the capped color while the GLB
+   * is unbound (or unavailable). On-demand only (menu click), zero per-frame
+   * allocation, no GLB reload.
+   */
+  setPaintColor(hex: number): void {
+    this.paintHexValue = hex;
+    if (this.heroLivery) {
+      this.heroLivery.setPaint(hex);
+    } else {
+      this.fallbackPaintMat.color.set(hex);
+      capNearWhite(this.fallbackPaintMat.color); // same cap as the hero slots
+    }
+  }
+
+  /** The selected body color hex (raw pick — menu rings match this against
+   *  PAINT_SWATCHES; a scheme cycle resets it to that scheme's paint). */
+  get paintHex(): number { return this.paintHexValue; }
 }

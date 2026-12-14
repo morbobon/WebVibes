@@ -33,8 +33,9 @@ career progression beyond the championship, licensed content, MP scale-up.
 
 ## Hard constraints (unchanged)
 
-Static single-build hosting; ≤ 25 MB first load (5.0 MB used — ~20 MB
-headroom); 60 FPS on the target laptop; draw-call budget reviewed per phase
+Static single-build hosting; ≤ 50 MB first load (cap raised 2026-12-14,
+operator: "increase the dist size"; ~13 MB used with the Poly Haven road
+scan — ~37 MB headroom); 60 FPS on the target laptop; draw-call budget reviewed per phase
 (instancing + LOD discipline stays); zero per-frame allocations in the render
 path; strict TS; every non-original asset carries its uploader-declared
 license in-game (`public/manifest.json` + credits screen).

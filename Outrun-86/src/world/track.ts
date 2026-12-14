@@ -15,6 +15,26 @@ export interface SpineSample {
 export interface ColliderSpec {
   geo: THREE.BufferGeometry;
   surface: SurfaceId;
+  /** Optional Rapier friction / restitution overrides for this collider.
+   *  The edge-wall trimesh rides these (0.08 / 0): Rapier's default friction
+   *  on the wall chain made a speed-side scrape grab and trip the chassis
+   *  ("insane friction ... sent the car flying", operator 2026-12-13). */
+  friction?: number;
+  restitution?: number;
+}
+
+/** Continuous ribbon frame at an arc length — the AI fleets place with this
+ *  instead of rounding s to a sample index. Integer-snapped sampling made
+ *  every civvy / cruiser / rival hop a whole sample per frame ("stop motion
+ *  and jumping/jagged/glitching choppy movements", operator 2026-12-13).
+ *  sampleAt() linearly interpolates the enclosing samples (closed spines
+ *  wrap across the seam) and renormalises the tangent/side pair, so frames
+ *  stay unit-length between samples. */
+export interface RibbonFrame {
+  x: number; z: number;       // ribbon centreline
+  tx: number; tz: number;     // unit tangent (XZ)
+  sx: number; sz: number;     // unit side (XZ, left normal of travel)
+  bank: number;               // superelevation, rad
 }
 
 export interface ChunkAssets {
@@ -123,6 +143,17 @@ export class TrackSpine {
 
   get roadWidth(): number { return this.def.roadWidth; }
 
+  /** TRUE arc length per sample interval. Samples are emitted at uniform arc
+   *  t = i/nSeg over the real curve length, and nSeg = round(length /
+   *  sampleSpacing), so the actual interval drifts from def.sampleSpacing by
+   *  up to half a sample over a lap (mountains: 2.00034 m vs 2.0). Callers
+   *  converting sample index ↔ arc length MUST use this, not the nominal
+   *  spacing — the mismatch reads as a once-per-lap seam jump (MOTION batch
+   *  finding F1). */
+  get arcStep(): number {
+    return this.length / (this.def.closed ? this.uniqueCount : this.samples.length - 1);
+  }
+
   /** Nearest sample index, moving-hint window with full-scan fallback.
    *  Closed spines wrap the hint window modulo the unique count (a car just
    *  past the seam still finds its nearest sample across it). */
@@ -178,6 +209,46 @@ export class TrackSpine {
     }
     return Math.min(this.chunkCount - 1, Math.floor(i / per));
   }
+
+  /** Continuous ribbon frame at arc length `s`, written into `out` (zero-alloc
+   *  contract: callers pass a module-level scratch). Closed spines wrap `s`
+   *  modulo the loop length and interpolate across the seam (sample nu ≡ 0);
+   *  open spines clamp to the sampled span. Tangent/side are renormalised so
+   *  the frame stays unit between samples. This is the ONLY place AI motion
+   *  should read ribbon geometry from — rounding to a sample index hops a
+   *  whole sample per frame at speed and reads as stop-motion. */
+  sampleAt(s: number, out: RibbonFrame): void {
+    const n = this.samples.length;
+    const nu = this.uniqueCount;
+    // F1 fix: wrap and divide by the TRUE arc step/length, not the nominal
+    // sampleSpacing. The fleets wrap s at spine.length; wrapping here at
+    // nu*sampleSpacing (which drifts from length by up to ~0.6 m per lap)
+    // teleported them back to the lap start once per lap at the seam.
+    const step = this.arcStep;
+    let fi: number;
+    if (this.def.closed) {
+      const L = this.length;
+      fi = (((s % L) + L) % L) / step;   // [0, nu)
+    } else {
+      fi = THREE.MathUtils.clamp(s / step, 0, n - 1 - 1e-6);
+    }
+    const i0 = this.def.closed
+      ? Math.floor(fi) % nu
+      : Math.min(Math.floor(fi), n - 2);
+    const i1 = this.def.closed ? (i0 + 1) % nu : i0 + 1;
+    const f = fi - Math.floor(fi);
+    const a = this.samples[i0], b = this.samples[i1];
+    out.x = a.x + (b.x - a.x) * f;
+    out.z = a.z + (b.z - a.z) * f;
+    let tx = a.tx + (b.tx - a.tx) * f;
+    let tz = a.tz + (b.tz - a.tz) * f;
+    const tl = Math.hypot(tx, tz) || 1;
+    tx /= tl; tz /= tl;
+    out.tx = tx; out.tz = tz;
+    // side = (tz, −tx), same handedness as the samples (left normal of travel)
+    out.sx = tz; out.sz = -tx;
+    out.bank = a.bank + (b.bank - a.bank) * f;
+  }
   samplesPerChunk(): number {
     return Math.round(this.def.chunkLength / this.def.sampleSpacing);
   }
@@ -196,6 +267,64 @@ const ROAD_BASE: Record<SurfaceId, string> = {
   snow: '#c9d3dd',    // packed snow
   ice: '#a9c8da',     // frozen-lake blue
 };
+// Phase 22: Poly Haven asphalt_02 (CC0; library record polyhaven/asphalt_02 at
+// C:\git\Assets\materials\asphalt_02) — real scanned grain under the asphalt
+// family. The 2k diffuse is BAKED into the marking strip at bake time so the
+// ribbon keeps a single albedo map (markings included); the 1k normal/rough
+// ride as tiled maps with their own UV transforms (P = 6 m per photo tile).
+// The loader never throws: any fetch failure leaves the procedural base in
+// place (house robustness rule — first load must not die offline).
+const roadPhoto = {
+  diff: null as HTMLImageElement | null,
+  normal: null as THREE.Texture | null,
+  rough: null as THREE.Texture | null,
+  gen: 0, // bumped when the set settles: texture/material caches re-bake
+};
+const ROAD_PHOTO_M = 6; // metres of scan per photo tile
+
+function loadImage(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(url));
+    img.src = url;
+  });
+}
+function loadTexture(url: string): Promise<THREE.Texture> {
+  return new Promise((resolve, reject) => {
+    new THREE.TextureLoader().load(url, (t) => resolve(t), undefined,
+      () => reject(new Error(url)));
+  });
+}
+/** Awaitable at boot (main.ts): photo base on, procedural fallback off-line. */
+export async function loadRoadSurfaceAssets(): Promise<void> {
+  const base = 'textures/asphalt_02/';
+  try {
+    const [diff, normal, rough] = await Promise.all([
+      loadImage(base + 'asphalt_02_diff_2k.jpg'),
+      loadTexture(base + 'asphalt_02_nor_gl_1k.jpg'),
+      loadTexture(base + 'asphalt_02_rough_1k.jpg'),
+    ]);
+    for (const t of [normal, rough]) {
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.colorSpace = THREE.NoColorSpace;
+      t.anisotropy = 8;
+    }
+    roadPhoto.diff = diff;
+    roadPhoto.normal = normal;
+    roadPhoto.rough = rough;
+    roadPhoto.gen++;
+  } catch { /* offline / missing file: the procedural base stays */ }
+}
+/** Per-material clone of a photo map: the ribbon UV spans roadWidth across and
+ *  24 m down, so the P-metre photo tile needs a width-dependent repeat. */
+function clonePhotoTile(src: THREE.Texture, roadWidth: number): THREE.Texture {
+  const c = src.clone();
+  c.repeat.set(roadWidth / ROAD_PHOTO_M, 24 / ROAD_PHOTO_M);
+  c.needsUpdate = true;
+  return c;
+}
+
 /**
  * Tiled procedural road strip per surface, scaled to the ribbon width:
  * pxPerM = 256/roadWidth maps metres into the 256-px-wide drawing space, so
@@ -225,6 +354,20 @@ function makeRoadTexture(surf: SurfaceId, roadWidth: number): THREE.CanvasTextur
   g.scale(2, 2);
   g.fillStyle = ROAD_BASE[surf];
   g.fillRect(0, 0, 256, 512);
+  // Phase 22: photo base for the asphalt family — the scan tiled at P metres
+  // per tile in drawing space (u and v keep the strip's metric mapping, so the
+  // grain stays isotropic in world); wet darkens the same scan for the
+  // rain-slick read instead of shipping a second albedo.
+  if (roadPhoto.diff && (surf === 'asphalt' || surf === 'wet')) {
+    const w = ROAD_PHOTO_M * pxPerM, h = ROAD_PHOTO_M * vpxPerM;
+    for (let ty = -h; ty < 512; ty += h) {
+      for (let tx = -w; tx < 256; tx += w) g.drawImage(roadPhoto.diff, tx, ty, w, h);
+    }
+    if (surf === 'wet') {
+      g.fillStyle = 'rgba(8, 10, 14, 0.38)';
+      g.fillRect(0, 0, 256, 512);
+    }
+  }
   const light = surf === 'snow' || surf === 'ice';
   // large-scale patch variation (repaved panels, sun fade)
   for (let i = 0; i < 26; i++) {
@@ -324,20 +467,31 @@ export const reflectUniforms = {
   uResolution: { value: new THREE.Vector2(1, 1) },
 };
 function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMaterial {
-  const key = `${surf}|${roadWidth}`;
+  // gen in the key: a bake that landed before the photo set settled re-bakes
+  // once after (the strip carries the photo base now).
+  const photo = roadPhoto.gen > 0 && (surf === 'asphalt' || surf === 'wet');
+  const key = `${surf}|${roadWidth}|${roadPhoto.gen}`;
   let m = surfaceMats.get(key);
   if (!m) {
     let t = surfaceTexs.get(key);
     if (!t) { t = makeRoadTexture(surf, roadWidth); surfaceTexs.set(key, t); }
     // Phase 8: tiled normal map gives the strip aggregate relief under the
     // key light (flat matte plastic was part of the "junior dev" read).
+    // Phase 22: the asphalt family swaps to the Poly Haven scan's normal +
+    // roughness (tiled at P metres); the procedural normal stays as the
+    // fallback and for snow/ice/dirt/gravel.
     const slick = surf === 'wet' || surf === 'ice';
     m = new THREE.MeshStandardMaterial({
       map: t, roughness: SURFACE_ROUGH[surf],
-      normalMap: makeTileableNormalMap(SURFACE_SEED[surf], 256, 1.1),
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalMap: photo && roadPhoto.normal
+        ? clonePhotoTile(roadPhoto.normal, roadWidth)
+        : makeTileableNormalMap(SURFACE_SEED[surf], 256, 1.1),
+      normalScale: new THREE.Vector2(photo ? 0.8 : 0.55, photo ? 0.8 : 0.55),
       envMapIntensity: surf === 'wet' ? 1.15 : 1,
     });
+    if (photo && roadPhoto.rough) {
+      m.roughnessMap = clonePhotoTile(roadPhoto.rough, roadWidth);
+    }
     if (slick) {
       // Phase 14: mirror-plan reflection mix (see reflectUniforms above).
       // Mixed before tonemapping so both sides of the mix are linear HDR:
@@ -528,7 +682,10 @@ export function buildRoadChunk(
   const wallGeo = new THREE.BufferGeometry();
   wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
   wallGeo.setIndex(wallIdx);
-  colliders.push({ geo: wallGeo, surface: 'asphalt' });
+  // Low friction / zero restitution (operator: touching the barrier at speed
+  // "sent the car flying because of insane friction"): the wall must slide the
+  // chassis along its face, not grab and trip it.
+  colliders.push({ geo: wallGeo, surface: 'asphalt', friction: 0.08, restitution: 0 });
 
   // start / finish strips
   const stripMat = new THREE.MeshStandardMaterial({ color: 0xd8dce4, roughness: 0.8 });

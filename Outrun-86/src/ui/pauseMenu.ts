@@ -6,6 +6,7 @@
 // QUIT TO TITLE. DOM-event-driven only — the render loop never touches it.
 
 import type { SettingsSave, TierPref } from '../game/save';
+import { PAINT_SWATCHES } from '../cars/heroModel';
 import { SONGS, SONG_IDS, type SongId } from '../audio/songs';
 
 export interface PauseMenuHooks {
@@ -13,6 +14,11 @@ export interface PauseMenuHooks {
   setSettings(patch: Partial<SettingsSave>): void;
   getTier(): TierPref;
   setTier(tier: TierPref): void;
+  /** Paint swatch strip (operator: "let's add color selection to the car"):
+   *  getPaintHex rings the car's current swatch on open; setPaint repaints
+   *  the body color in place (scheme accent/rim untouched). */
+  getPaintHex(): number;
+  setPaint(hex: number): void;
   onResume(): void;
   onRestart(): void;
   onQuit(): void;
@@ -27,6 +33,9 @@ export class PauseMenu {
   private readonly checks: Record<CheckKey, HTMLInputElement>;
   private readonly tierSel: HTMLSelectElement;
   private readonly songSel: HTMLSelectElement;
+  /** Paint swatch strip (operator: "let's add color selection to the car"):
+   *  one chip per PAINT_SWATCHES entry; the .sel ring follows car.paintHex. */
+  private readonly paintChips: { el: HTMLButtonElement; hex: number }[] = [];
   private isOpen = false;
 
   constructor(private readonly hooks: PauseMenuHooks) {
@@ -48,8 +57,30 @@ export class PauseMenu {
           <div class="set-row"><label>REDUCED MOTION</label><input type="checkbox" data-s="reducedMotion"></div>
           <div class="set-row"><label>COLORBLIND STROBES</label><input type="checkbox" data-s="colorblind"></div>
           <div class="set-row"><label>QUALITY</label><select data-s="tier"><option value="auto">AUTO</option><option value="low">LOW</option><option value="medium">MEDIUM</option><option value="high">HIGH</option></select></div>
+          <div class="paint-row"><label>PAINT</label><span class="paint-row-chips" data-paint></span></div>
         </div>
       </div>`;
+    // Swatch chip styles ride in a scoped <style> block next to the DOM that
+    // builds them: index.html owns the panel chrome and stays untouched, so
+    // the paint strip carries its own CSS in the house language (#8b94a7 row
+    // label, #3a4152 chip border, #59ffc2 hover + selection ring/glow; font
+    // and letter-spacing inherited from .pause-panel). The row is a block
+    // (label over chips) because the .set-row grid's 1fr column is too narrow
+    // for twelve 16 px chips on one line.
+    const css = document.createElement('style');
+    css.textContent = `
+      .pause-panel .paint-row { margin: 6px 0; }
+      .pause-panel .paint-row label { color: #8b94a7; }
+      .pause-panel .paint-row-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+      .pause-panel .paint-chip {
+        width: 16px; height: 16px; padding: 0; cursor: pointer;
+        border: 1px solid #3a4152; border-radius: 3px;
+      }
+      .pause-panel .paint-chip:hover { border-color: #59ffc2; }
+      .pause-panel .paint-chip.sel {
+        border-color: #59ffc2; box-shadow: 0 0 8px rgba(89, 255, 194, 0.45);
+      }`;
+    document.head.appendChild(css);
     document.body.appendChild(this.root);
 
     this.sliders = {
@@ -95,6 +126,25 @@ export class PauseMenu {
     bind('resume', () => this.hooks.onResume());
     bind('restart', () => this.hooks.onRestart());
     bind('quit', () => this.hooks.onQuit());
+
+    // PAINT strip (operator: "let's add color selection to the car"): plain
+    // 'click' activation — the panel has no window-level tap handler, and
+    // buttons give Enter/Space for free like the RESUME row above.
+    const row = this.root.querySelector('[data-paint]')!;
+    for (const sw of PAINT_SWATCHES) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'paint-chip';
+      chip.style.background = `#${sw.hex.toString(16).padStart(6, '0')}`;
+      chip.title = sw.name.toUpperCase();
+      chip.setAttribute('aria-label', `paint ${sw.name}`);
+      chip.addEventListener('click', () => {
+        this.hooks.setPaint(sw.hex);
+        this.refreshPaint();
+      });
+      row.appendChild(chip);
+      this.paintChips.push({ el: chip, hex: sw.hex });
+    }
   }
 
   private out(key: SliderKey): HTMLElement {
@@ -121,6 +171,14 @@ export class PauseMenu {
     this.checks.colorblind.checked = s.colorblind;
     this.tierSel.value = this.hooks.getTier();
     this.songSel.value = s.song;
+    this.refreshPaint();
+  }
+
+  /** Re-ring the swatch strip from the car's current paint color
+   *  (show() via sync(), plus main.ts's L scheme cycle while open). */
+  refreshPaint(): void {
+    const hex = this.hooks.getPaintHex();
+    for (const { el, hex: h } of this.paintChips) el.classList.toggle('sel', h === hex);
   }
 
   show(): void {

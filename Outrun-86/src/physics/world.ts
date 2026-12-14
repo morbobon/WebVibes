@@ -35,7 +35,13 @@ export class PhysicsWorld {
     for (const spec of specs) {
       const positions = spec.geo.getAttribute('position').array as Float32Array;
       const indices = new Uint32Array(spec.geo.getIndex()!.array as ArrayLike<number>);
-      const collider = this.world.createCollider(RAPIER.ColliderDesc.trimesh(positions, indices));
+      const desc = RAPIER.ColliderDesc.trimesh(positions, indices);
+      // Spec overrides (edge walls ride low friction / zero restitution so a
+      // speed-side scrape slides instead of grabbing and tripping the car —
+      // operator: "insane friction ... sent the car flying").
+      if (spec.friction !== undefined) desc.setFriction(spec.friction);
+      if (spec.restitution !== undefined) desc.setRestitution(spec.restitution);
+      const collider = this.world.createCollider(desc);
       this.surfaceByCollider.set(collider.handle, spec.surface);
       out.push(collider);
     }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { applyStrobePalette, buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
+import { PAINT_SWATCHES } from '../cars/heroModel';
 import { MODES, type ModeId } from '../modes/registry';
 import { TRACKS } from '../world/trackDef';
 
@@ -30,6 +31,11 @@ export class TitleScreen {
   private trackIndex = 0;
   /** Host-dependent mode filter — e.g. an unreachable MP relay hides its entry. */
   private modeOk: (id: ModeId) => boolean = () => true;
+  /** Paint swatch strip (operator: "let's add color selection to the car"):
+   *  one chip per PAINT_SWATCHES entry; the .sel ring follows car.paintHex. */
+  private readonly paintChips: { el: HTMLButtonElement; hex: number }[] = [];
+  private getPaintHex: (() => number) | null = null;
+  private setPaintHex: ((hex: number) => void) | null = null;
   private readonly overlay: HTMLElement;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
@@ -53,10 +59,31 @@ export class TitleScreen {
       <div class="title-sel">
         <div class="sel-row"><span class="sel-label">MODE</span><span class="arrow" data-act="m-1">&#9666;</span><span class="sel-val" id="mode-name"></span><span class="arrow" data-act="m1">&#9656;</span></div>
         <div class="sel-row"><span class="sel-label">TRACK</span><span class="arrow" data-act="t-1">&#9666;</span><span class="sel-val" id="track-name"></span><span class="arrow" data-act="t1">&#9656;</span></div>
+        <div class="sel-row"><span class="sel-label">PAINT</span><span class="title-paint-row" data-paint></span></div>
       </div>
       <div class="title-hint" id="mode-hint"></div>
       <div class="title-prompt">A/D mode &nbsp;·&nbsp; W/S track &nbsp;·&nbsp; ENTER</div>
       <div class="title-credits" data-act="credits">CREDITS &nbsp;·&nbsp; C</div>`;
+    // Swatch chip styles ride in a scoped <style> block next to the DOM that
+    // builds them: index.html owns the menu chrome and stays untouched, so
+    // the paint strip carries its own CSS in the house language (#3a4152 chip
+    // border, #59ffc2 hover + selection ring/glow; font/size inherited from
+    // .title-overlay).
+    const css = document.createElement('style');
+    css.textContent = `
+      .title-overlay .title-paint-row {
+        display: inline-flex; flex-wrap: wrap; gap: 5px; vertical-align: middle;
+        margin-left: 8px; pointer-events: auto; /* overlay itself is pointer-events: none */
+      }
+      .title-overlay .paint-chip {
+        width: 16px; height: 16px; padding: 0; cursor: pointer;
+        border: 1px solid #3a4152; border-radius: 3px;
+      }
+      .title-overlay .paint-chip:hover { border-color: #59ffc2; }
+      .title-overlay .paint-chip.sel {
+        border-color: #59ffc2; box-shadow: 0 0 8px rgba(89, 255, 194, 0.45);
+      }`;
+    document.head.appendChild(css);
     document.body.appendChild(this.overlay);
 
     window.addEventListener('keydown', this.onKey);
@@ -69,13 +96,60 @@ export class TitleScreen {
     bind('t-1', () => this.cycleTrack(-1));
     bind('t1', () => this.cycleTrack(1));
     bind('credits', () => this.onCredits?.());
+
+    // PAINT strip (operator: "let's add color selection to the car"): one
+    // chip per PAINT_SWATCHES entry. pointerdown only swallows the tap (the
+    // overlay's window-level pointerdown starts a race); selection rides
+    // 'click' so Enter/Space on a focused chip behaves like every other
+    // button in the UI.
+    const row = this.overlay.querySelector('[data-paint]')!;
+    for (const sw of PAINT_SWATCHES) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'paint-chip';
+      chip.style.background = `#${sw.hex.toString(16).padStart(6, '0')}`;
+      chip.title = sw.name.toUpperCase();
+      chip.setAttribute('aria-label', `paint ${sw.name}`);
+      chip.addEventListener('pointerdown', (e) => e.stopPropagation());
+      chip.addEventListener('click', () => this.pick(sw.hex));
+      row.appendChild(chip);
+      this.paintChips.push({ el: chip, hex: sw.hex });
+    }
   }
 
   /** Week 11 accessibility: CVD-safe strobe hues on the title cruisers too. */
   setStrobePalette(colorblind: boolean): void { applyStrobePalette(this.mats, colorblind); }
 
+  /**
+   * Paint swatch wiring (operator: "let's add color selection to the car"):
+   * getHex reads the car's body color (the ring syncs on open and after the
+   * L scheme cycle), setHex fires when a chip is activated. main.ts calls
+   * this once at boot.
+   */
+  setPaintControls(getHex: () => number, setHex: (hex: number) => void): void {
+    this.getPaintHex = getHex;
+    this.setPaintHex = setHex;
+    this.refreshPaint();
+  }
+
+  /** Re-read the car's color and re-ring the chips (enter() + main.ts L key). */
+  refreshPaint(): void {
+    if (!this.getPaintHex) return;
+    const hex = this.getPaintHex();
+    for (const { el, hex: h } of this.paintChips) el.classList.toggle('sel', h === hex);
+  }
+
+  private pick(hex: number): void {
+    this.setPaintHex?.(hex);
+    this.refreshPaint();
+  }
+
   private readonly onKey = (e: KeyboardEvent): void => {
     if (!this.active || this.blocked || this.reactivated()) return;
+    // The PAINT chips are real buttons: Space/Enter on a focused chip picks
+    // the color — the window-level launch keys must not double-fire on it.
+    if ((e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter')
+      && e.target instanceof HTMLButtonElement && e.target.classList.contains('paint-chip')) return;
     switch (e.code) {
       case 'Enter': case 'NumpadEnter': case 'Space': this.begin(); break;
       case 'KeyA': case 'ArrowLeft': this.cycleMode(-1); e.preventDefault(); break;
@@ -179,6 +253,7 @@ export class TitleScreen {
     this.elapsed = 0;
     this.overlay.classList.add('show');
     this.refresh();
+    this.refreshPaint(); // ring the car's current color the moment the menu is up
     this.buildScene(carPos, carYaw);
   }
 

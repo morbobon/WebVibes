@@ -84,6 +84,9 @@ export class RenderKit {
     handbrake: false,
     yaw: 0,
     wheelSlip: [0, 0, 0, 0],
+    // Per-wheel normalized LATERAL slip (FEEL batch) — mirrors wheelSlip so a
+    // high-speed sideways slide lays rubber even while the wheels keep rolling.
+    wheelLatSlip: [0, 0, 0, 0],
     wheelPos: [
       new THREE.Vector3(), new THREE.Vector3(),
       new THREE.Vector3(), new THREE.Vector3(),
@@ -271,6 +274,7 @@ export class RenderKit {
     for (let i = 0; i < 4; i++) {
       const sl = vehicle.getWheelSlip(i);
       s.wheelSlip[i] = sl;
+      s.wheelLatSlip[i] = vehicle.getWheelLatSlip(i);
       const a = Math.abs(sl);
       if (a > maxSlip) maxSlip = a;
       s.wheelGround[i] = vehicle.getWheelContact(i, s.wheelPos[i]);

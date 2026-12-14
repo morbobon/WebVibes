@@ -208,6 +208,29 @@ export const LIVERY_SPECS: Record<HeroLiveryId, LiverySpec> = {
   },
 };
 
+// ── free color selection (operator: "let's add color selection to the car") ─
+// Twelve curated body colors spanning the OutRun palette. The three livery
+// scheme paints stay reachable (rosso / gunmetal / bianco double as swatches,
+// so the menu ring lands on them after an L cycle); a free pick mutates the
+// paint slots ON TOP of the dressed scheme — accent + rim keep their scheme
+// dressing. Hexes feed both menus' swatch strips; capNearWhite (the same cap
+// every livery paint takes) keeps sunlit bianco/argento under the pinned 1.0
+// bloom threshold.
+export const PAINT_SWATCHES: readonly { name: string; hex: number }[] = [
+  { name: 'rosso', hex: 0xc1121f },
+  { name: 'arancio', hex: 0xd9640a },
+  { name: 'giallo', hex: 0xe8b708 },
+  { name: 'verde', hex: 0x1f7a3e },
+  { name: 'petrolio', hex: 0x0f5c66 },
+  { name: 'azzurro', hex: 0x1e5ad0 },
+  { name: 'viola', hex: 0x5b2a86 },
+  { name: 'rosa', hex: 0xc2478e },
+  { name: 'argento', hex: 0xb9c0c7 },
+  { name: 'bianco', hex: 0xf1f4f8 },
+  { name: 'gunmetal', hex: 0x3a3e44 },
+  { name: 'nero', hex: 0x101216 },
+];
+
 // ── carbon weave map (module-shared; built on first gunmetal apply) ────────
 // Plain-weave fake: per cell, alternating warp/weft strands drawn as dark →
 // light → dark gradients, so the 2×2 checker reads as over-under fibre at
@@ -262,7 +285,17 @@ export interface HeroLivery {
   readonly id: HeroLiveryId;
   set(id: HeroLiveryId): void;
   cycle(): HeroLiveryId;
+  /** Free body color (operator: "let's add color selection to the car"):
+   *  mutates the paint slot colors in place under capNearWhite — accent +
+   *  rim keep their scheme dressing. On-demand call only (menu click),
+   *  never per-frame. */
+  setPaint(hex: number): void;
 }
+
+// Module scratch Color for setPaint: the pick is a menu click, but the
+// mutation still stays allocation-free (copy into each paint slot, no new
+// Color per material — same discipline as the per-frame zero-alloc rule).
+const paintScratch = new THREE.Color();
 
 function makeHeroLivery(
   paintMats: THREE.MeshPhysicalMaterial[],
@@ -300,6 +333,11 @@ function makeHeroLivery(
       const next = HERO_LIVERY_ORDER[(i + 1) % HERO_LIVERY_ORDER.length];
       apply(next);
       return next;
+    },
+    setPaint(hex: number): void {
+      paintScratch.set(hex);
+      capNearWhite(paintScratch); // bianco/argento stay under the bloom cap
+      for (const m of paintMats) m.color.copy(paintScratch);
     },
   };
 }

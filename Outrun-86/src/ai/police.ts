@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from '../physics/world';
-import type { TrackSpine } from '../world/track';
+import type { RibbonFrame, TrackSpine } from '../world/track';
 import type { RapierVehicle } from '../physics/vehicle';
 import { applyStrobePalette, buildCruiserMesh, createCruiserMats, type CruiserMats } from '../cars/cruiserMesh';
 
@@ -10,6 +10,16 @@ import { applyStrobePalette, buildCruiserMesh, createCruiserMats, type CruiserMa
 // shove the dynamic player chassis on contact. The HeatDirector runs 1–5:
 // chase → tighter pursuit → pit attempts → roadblocks → spike strips, with
 // escape (evade 10 s at heat 1) and busted (pinned at standstill) as ends.
+//
+// MOTION batch (operator: "police are often bumping into the player from
+// behind making the car jump"): chase units keep their kinematic body (the
+// unitPos translation reads) but LOSE the collider — a kinematic-position
+// body teleported onto the dynamic chassis ejects it violently, which is the
+// rear-end "car jump". The scripted PIT impulse (lateral + yaw, y: 0) is the
+// only chase-unit contact left. Roadblocks become FIXED statics so frontal
+// contact is a stable hit instead of another teleport pop. Placement reads
+// the continuous ribbon frame (sampleAt), not a rounded sample index — the
+// "stop motion and jumping/jagged/glitching choppy movements" fix.
 //
 // ROAD & CIRCUIT batch: on closed circuits every index path wraps modulo the
 // unique sample count — spawn offsets, the 400 m cull, the rubber-band gap,
@@ -194,7 +204,10 @@ export class PoliceDirector {
 
   update(dt: number, p: PlayerState): void {
     if (!this.running || this.result) return;
-    const spacing = this.spine.def.sampleSpacing;
+    // F1 fix: idx is a TRUE sample index — advance/distance maths use the true
+    // arc step (arcStep), not the nominal spacing, so idx ↔ arc conversions
+    // land exactly on samples instead of drifting up to ~0.6 m per lap.
+    const spacing = this.spine.arcStep;
     this.pursuitT += dt;
 
     // ── HeatDirector (§5.2) ───────────────────────────────────────────
@@ -301,7 +314,10 @@ export class PoliceDirector {
 
   /** Chase unit: intercept lateral, rubber-banded speed, pit at heat ≥ 3. */
   private stepChase(u: Unit, dt: number, p: PlayerState): void {
-    const spacing = this.spine.def.sampleSpacing;
+    // F1 fix: idx is a TRUE sample index — advance/distance maths use the true
+    // arc step (arcStep), not the nominal spacing, so idx ↔ arc conversions
+    // land exactly on samples instead of drifting up to ~0.6 m per lap.
+    const spacing = this.spine.arcStep;
     const gap = this.idxGap(u.idx, p.idx); // + = player ahead (wrapped on loops)
     const half = this.spine.def.roadWidth / 2 - 1;
     const sLat = this.signedLateral(p); // surfaceAt is |·|; pit needs the sign
@@ -430,19 +446,32 @@ export class PoliceDirector {
   }
 
   private placeUnit(u: Unit): void {
-    // Closed spines wrap (the ring has no ends); open spines clamp.
-    const idx = this.wrapIdx(Math.round(u.idx));
-    const s = this.spine.samples[idx];
-    const x = s.x + s.sx * u.lateral;
-    const z = s.z + s.sz * u.lateral;
-    u.body.setNextKinematicTranslation({ x, y: 0.55, z });
+    // MOTION fix (operator: "stop motion and jumping/jagged/glitching choppy
+    // movements"): the old wrapIdx(Math.round(u.idx)) snapped every cruiser
+    // to an integer sample each frame — at pursuit speed that's a whole-
+    // sample hop per frame. sampleAt() interpolates the enclosing samples
+    // continuously (closed spines wrap across the seam, open spines clamp
+    // internally), so wrapIdx stays only for spawn / idxGap logic.
+    // F1 fix: idx → arc via the TRUE arcStep (nominal spacing drifts up to
+    // ~0.6 m per lap and would offset units from their own idx semantics).
+    this.spine.sampleAt(u.idx * this.spine.arcStep, _frame);
+    const x = _frame.x + _frame.sx * u.lateral;
+    const z = _frame.z + _frame.sz * u.lateral;
+    // MOTION: only chase units are kinematic bodies any more (roadblocks are
+    // FIXED statics — setNextKinematicTranslation on them would be a no-op;
+    // the role gate keeps the intent explicit). Scratch vector: the old
+    // { x, y, z } literal allocated per unit per frame.
+    if (u.role === 'chase') {
+      _kine.x = x; _kine.y = 0.55; _kine.z = z;
+      u.body.setNextKinematicTranslation(_kine);
+    }
     u.group.position.set(x, 0, z);
     // Phase 21: roadblock units face the ONCOMING player (−tangent, the same
     // yaw convention opposing traffic uses) — a wall parked facing away reads
     // as a traffic jam, not a barricade.
     u.group.rotation.y = u.role === 'block'
-      ? Math.atan2(s.tx, s.tz)
-      : Math.atan2(-s.tx, -s.tz);
+      ? Math.atan2(_frame.tx, _frame.tz)
+      : Math.atan2(-_frame.tx, -_frame.tz);
   }
 
   private unitPos(u: Unit, out: THREE.Vector3): THREE.Vector3 {
@@ -456,12 +485,16 @@ export class PoliceDirector {
     const clamped = this.spine.def.closed
       ? this.wrapIdx(idx)
       : THREE.MathUtils.clamp(idx, 4, this.spine.samples.length - 5);
+    // MOTION fix (operator: "police are often bumping into the player from
+    // behind making the car jump"): the chase body stays KINEMATIC (unitPos
+    // reads its translation every frame) but LOSES its collider — a
+    // kinematic-position body teleported onto the dynamic chassis ejects it
+    // violently (Rapier's penetration correction), which is exactly the
+    // rear-end "car jump". The scripted PIT impulse in stepChase (lateral +
+    // yaw torque, y: 0) is the only chase-unit contact left.
     const body = this.physics.world.createRigidBody(
       RAPIER.RigidBodyDesc.kinematicPositionBased()
         .setTranslation(this.spine.samples[clamped].x, 0.55, this.spine.samples[clamped].z),
-    );
-    this.physics.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(0.95, 0.4, 2.1), body,
     );
     const group = buildCruiserMesh(this.mats);
     this.scene.add(group);
@@ -483,8 +516,13 @@ export class PoliceDirector {
       const lat = frac * half;
       const idx = spot;
       const s = this.spine.samples[idx];
+      // MOTION fix: FIXED, not kinematic — a kinematic wall teleports onto
+      // the chassis and pops it (same "car jump" root cause as the chase
+      // units); a static cuboid is a stable hit the dynamic chassis bounces
+      // off. The collider stays so frontal contact is real ("drive through
+      // everything" ends: the wall holds).
       const body = this.physics.world.createRigidBody(
-        RAPIER.RigidBodyDesc.kinematicPositionBased()
+        RAPIER.RigidBodyDesc.fixed()
           .setTranslation(s.x + s.sx * lat, 0.55, s.z + s.sz * lat),
       );
       this.physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.95, 0.4, 2.1), body);
@@ -531,3 +569,8 @@ export class PoliceDirector {
 
 const tmpV = new THREE.Vector3();
 const tmpQ = new THREE.Quaternion();
+// MOTION batch: continuous ribbon frame scratch — sampleAt() writes into it
+// (zero-alloc contract), and the kinematic-translation target scratch keeps
+// placeUnit's per-unit setNextKinematicTranslation allocation-free.
+const _frame: RibbonFrame = { x: 0, z: 0, tx: 0, tz: 0, sx: 0, sz: 0, bank: 0 };
+const _kine = { x: 0, y: 0.55, z: 0 };
