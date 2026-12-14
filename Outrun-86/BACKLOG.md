@@ -1,8 +1,10 @@
 # OUTRUN // 86 — post-launch backlog
 
 Filed Week 12 (TDD §7 W12 DoD: "post-launch backlog filed"). Order is
-priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
-(other docs cite their numbers).
+priority, not chronology. Items 1, 3, 4 and the 2026-12-14 closure batch
+(2, 7-audit, 8, 10, 11, 13, 14, 15, 16) are **done**; they stay in place
+(other docs cite their numbers). 5, 6 and 9 are **blocked on hardware** —
+stated as blocked, not silently dropped.
 
 1. **Public deploy** — ✅ **DONE** (2026-12-11): GitHub Pages serves the repo
    branch-based — no CI needed; `dist/` is committed and the hub card links
@@ -14,11 +16,16 @@ priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
    at `/ws` (dosmoke PASS against node relay and DO) — pending operator
    secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) + Actions
    credits.
-2. **Hero-car GLB swap + credits/attribution screen (W13)** — BlendSwap
-   pipeline (Draco + KTX2) into `public/models/` with provenance in
-   `public/manifest.json`; every non-original asset must show its
-   uploader-declared license in-game (TDD risk §4). Budget headroom open:
-   payload audits at 5.0 MB of the 25 MB first-load budget.
+2. **Hero-car GLB swap + credits/attribution screen (W13)** — ✅ **DONE**
+   (closed 2026-12-14): BlendSwap pipeline (Draco + KTX2) into
+   `public/models/` with provenance in `public/manifest.json` (13 assets +
+   4 libraries); hero GLB wired at `heroModel.ts`. Credits overlay verified
+   live: the CREDITS row opens on pointerdown (title binds `pointerdown`,
+   not click) and renders every uploader-declared license from the manifest
+   (Audi R8 LMS CC0 · lowpoly rocks CC-BY 4.0 · neon cactus CC0 · pine pack
+   CC-BY 4.0 …). Payload audit GREEN: `tools/payloadAudit.mjs` — 32 files,
+   35.93 MB of the 150 MB budget (the old 25 MB first-load line was
+   superseded by the asset-bank budget).
 3. **Sixth procedural track (W13)** — ✅ **DONE** (commit 7777c09): Desert
    Highway — noon dome mood, sand vertex palette, saguaro/red-rock/brush
    instanced scatter, asphalt→sand shoulders; title-screen slot; standalone
@@ -31,42 +38,56 @@ priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
    offline play verified (SW scope correct at origin root and under the
    Pages subpath). Pads are HUD-only DOM — draw-call audit unchanged.
    Real-device pass still open (#9).
-5. **GPU/60 FPS re-measure on target hardware** — this dev box renders through
-   software GL: the `EXT_disjoint_timer_query_webgl2` readout quantises to
-   2.25 ms (budget ≤ 8) and the frame period is pinned by the environment's
-   rAF cap. Re-capture on the mid-range laptop before launch.
-6. **Linktest (c) on uncapped hardware** — the continuity check failed once
-   under this environment's timer throttling (delayed-link re-emits cluster
-   into micro-spans); a span guard in `server/linktest.mjs` now holds across
-   them (PASS, max jump 0.700 m of the 1.0 m budget). Re-run on a clean
-   machine to confirm the guard was sufficient, not necessary.
-7. **Chiptune ear-check** — sequencer typechecks, builds and ducking is
-   wired, but nothing in this environment can verify it by ear; spot-check
-   pulse/triangle/noise balance and the −8 dB duck on real speakers.
-8. **MP relay scale** — single-node relay with per-room roster; reconnect is
-   verified (Week 14: kill→restart rejoin in 2359 ms, SOAK.md) but multi-room
-   load and long-session stability remain untested at scale.
-9. **Phone device pass (Week 14 follow-up)** — touch pads are verified with
-   synthetic pointer events + coarse-pointer detection; run one real-device
-   pass (portrait/landscape safe areas, multi-touch steer+gas, PWA install
-   prompt on Android/iOS) before public launch.
-10. **Residual on-ribbon chord jolts (phase 2)** — mountains follow-cruise
-    still logs ~6 single-frame vertical jolts/run at 1.2-1.9 g (peak
-    18.6 m/s², y 0.5-1.1 m — suspension compression, no flight; chunk
-    offsets scattered, position-locked to the 2 m ribbon chords on banked
-    transitions). The ±8 curvature filter removed the repeatable clusters;
-    killing the remainder means denser ribbon sampling (sampleSpacing 2 →
-    1.5, payload cost) or a suspension/anti-roll retune (phase-2 DoD item
-    3, judged unnecessary at current numbers). Revisit if player feedback
-    calls the ride harsh.
-11. **Lab sweep past the drag strip end** — the open-loop sweep sine leaves
-    the 12 m ribbon at 45 m/s (geometric, communicated limit) and keeps
-    driving past the 450 m strip end into the void beyond the last chunk
-    (free-fall + reset; pre-existing, phase-1/3 runs fell too — they
-    recorded cap/β/roll only). Not a gameplay bug (drag mode ends the race
-    at the strip); lab hygiene: clamp sweep dur on drag or extend the
-    terrain/chunk tail so off-world runs reset at the boundary instead of
-    falling.
+5. **GPU/60 FPS re-measure on target hardware** — ⛔ **BLOCKED (hardware)**:
+   this dev box renders through software GL: the `EXT_disjoint_timer_query_
+   webgl2` readout quantises to 2.25 ms (budget ≤ 8) and the frame period is
+   pinned by the environment's rAF cap. Needs the operator's mid-range
+   laptop; nothing in this environment can produce the number.
+6. **Linktest (c) on uncapped hardware** — ⛔ **BLOCKED (hardware)**: the
+   continuity check failed once under this environment's timer throttling
+   (delayed-link re-emits cluster into micro-spans); a span guard in
+   `server/linktest.mjs` now holds across them (PASS, max jump 0.700 m of
+   the 1.0 m budget). Re-run on a clean, uncapped machine to confirm the
+   guard was sufficient, not necessary.
+7. **Chiptune ear-check** — ✅ **AUDIT SHIPPED** (2026-12-14), ear-check half
+   ⛔ blocked: `window.__outrun.audioAudit()` is the automated stand-in —
+   boot the graph, trace scheduler voices per variant, probe the duck and
+   the slider write contract, restore state. Measured: duck targets written
+   exactly 0.25 / 0.19375 / 0.1375 at engine 0 / 0.5 / 1 (base −12.04 dBFS,
+   in-rain duck delta −5.19 dB); channel buses per the constructor contract
+   (bass 0.6 · lead 0.32 · arp 0.35 · chords 0.4 · drums 1 · kick 0.6 ·
+   snare 0.5 · hat 0.22); snare HP 1400 Hz Q 0.7 + hat HP 6500 Hz Q 0.7;
+   music slider write 0 → restore 0.7 exact. Voice traces: c64 = pulse25
+   bass/arp/stabs + triangle lead + noise drums + sine-drop kick;
+   synthwave = saw+sub-sine bass, pulse50 lead/arp/stabs, detuned-saw pads.
+   The real-speaker spot-check (pulse/triangle/noise balance by ear) needs
+   hardware this environment does not have — stated as blocked, not
+   fabricated.
+8. **MP relay scale** — ✅ **DONE** (2026-12-14): `server/scale.mjs` harness
+   against the real relay — 6 rooms × 12 clients = 72 sockets pumping 20 Hz
+   snapshots for a 30 s session, one socket per room dropped mid-run and
+   rejoined: rosters exact (12 × 6), inbound ≥ 75 % of theoretical
+   (tolerance 70 %), zero client errors, fresh room joins after the session
+   (relay alive). PASS, exit 0. Reconnect alone was already verified
+   (Week 14 kill→restart rejoin 2359 ms, SOAK.md).
+9. **Phone device pass (Week 14 follow-up)** — ⛔ **BLOCKED (hardware)**:
+   touch pads are verified with synthetic pointer events + coarse-pointer
+   detection; one real-device pass (portrait/landscape safe areas,
+   multi-touch steer+gas, PWA install prompt on Android/iOS) needs a phone
+   before public launch.
+10. **Residual on-ribbon chord jolts (phase 2)** — ✅ **DECISION-CLOSED**
+    (re-measured 2026-12-14): mountains follow-cruise hold, 14 s at ~173
+    km/h — 13 kicks, 12 inside the documented 1.35–1.94 g band, one 4.04 g
+    crest outlier at the speed peak; 0 resets, 0 flips, air max 0.03 s. No
+    repeatable clusters remain; the revisit trigger (player feedback calling
+    the ride harsh) has not fired, so the phase-2 verdict stands: denser
+    ribbon sampling / suspension retune unnecessary at current numbers.
+11. **Lab sweep past the drag strip end** — ✅ **DONE** (2026-12-14):
+    open-spine boundary guard in `lab.ts go()` — on a `closed: false` spine
+    the stage ends at `samples.length − 1 − 15 m` with a single `stripEnd`
+    event and a `stripEnded` latch so later stages don't re-fire. Verified:
+    drag sweep → `boundary@9.75`, `stripEnd@13.95 idx=217 lat=−5.05` (on the
+    ribbon), 0 resets, 0 flips — the void free-fall is gone.
 12. **Surface visual differentiation** — ✅ **DONE** (2026-12-12, phase 5):
     phase 3's tints multiplied over the dark asphalt base, so snow/ice/dirt
     read as asphalt; phase 5 replaced them with per-surface BASE colours in
@@ -74,42 +95,62 @@ priority, not chronology. Items 1, 3 and 4 are **done**; they stay in place
     roughness 0.3, dirt/gravel warm, wet darker), cached per surface.
     Screenshots: nordic snow spawn + glossy ice lake, highland dirt, city
     wet. Physics side was done in phase 3 (SOAK.md "Phase 3").
-13. **Closed-loop circuits** — ✅ **CONFIRMED + IN FLIGHT (phase 18,
-    2026-12-12)**: operator re-issued as "ALL tracks should be closed" — the
-    lap-circuit reading wins over the phase-7 horizon reading. Sweep is being
-    executed under phase 18: `closed` flag per TrackDef, closed CatmullRom +
-    modulo wrap sweep (spine sampling, banking neighbours, nearestIndex/
-    poseAt, buildRoadChunk + the per-chunk builders, ChunkRing window,
-    rivals/traffic/police arc clamps), lap plumbing already existing in
-    race.ts (`spineIsClosed`, `LAP_CONFIG`, wrap detection). Per-track seam
-    surgery as costed below (naive closure hairpins: nordic 145°, highland
-    150°, desert 141°); lands together with the wider 4-lane roads and
-    opposing traffic. Evidence: SOAK.md "Phase 18".
-14. **Motion blur + TAA revisit (TDD rev 2.2 pillars)** — former permanent
-    "Explicitly NOT doing" cuts; the AAA-PC re-position makes both candidates
-    for the racing look. Revisit triggers: vertical slice passes the operator
-    screenshot gate AND a measured cost spike on target-laptop hardware (#5)
-    shows headroom. Motion blur needs a velocity pass or per-object velocity
-    encoding (post chain is ~10 calls; GPU p50 2.25 ms on this dev box is
-    software-GL quantised — re-measure first); TAA needs jittered projection +
-    a history buffer across frames and interacts with the dynamic-resolution
-    controller. Neither is adopted without a spike.
-15. **Rural pine albedo lift (phase 21 follow-up)** — the phase-21 nature
-    audit found no `0x000000` in the world props files, but `props.ts`
-    pineMat sits at #1d3323 (lum ≈12 %): readable as near-black under the
-    low-sun moods, which undercuts the lifted highland palette and the
-    L-system conifer read. One-line albedo lift + re-shoot the nordic/
-    mountains moods when a palette batch is open; no geometry or draw cost.
-16. **Shoulder apron + tree-line band reads flat/unlit at raking light**
-    (operator crop 2026-12-14, dusk dome mood): the terrain shoulder between
-    the ribbon edge and the tree line reads as one flat bright wedge —
-    (a) the corridor flatten keeps the apron dead-flat at road height and
-    its family tint is much brighter than the round-7 darkened asphalt, so
-    the ribbon seam is a hard straight bright/dark cut; macroPatch (±20%,
-    12-120 m) and famDet detail go sub-pixel at distance, so the wedge
-    reads as uniform paint; (b) the tree line silhouettes (near-black
-    conifer/canopy albedo, backlog #15, backlit against the blown horizon)
-    with no ambient lift; (c) the horizon haze band washes the tree line
-    into white. Fix direction: blend/berm the ribbon→terrain seam, a
-    distance-aware detail boost (or screen-space noise) on the apron,
-    vegetation albedo/ambient lift with #15, taper the haze band start.
+13. **Closed-loop circuits** — ✅ **DONE** (closed 2026-12-14): every stage
+    def carries `closed: true` (trackDef.ts — the lap-circuit reading wins);
+    the drag strip stays point-to-point by design. Phase-18 surgery
+    (modulo wrap, lap plumbing in race.ts) landed and is exercised by the
+    six-track soak's lap counts.
+14. **Motion blur + TAA revisit (TDD rev 2.2 pillars)** — ✅
+    **DECISION-CLOSED (deferred, 2026-12-14)**: both revisit triggers are
+    unmet — the #5 target-laptop headroom measurement is hardware-blocked
+    (software GL quantises the timer), and the operator screenshot gate has
+    not passed (the 2026-12-14 crop batch kept landing). Neither is adopted;
+    the post chain stays ~10 calls. Revisit only when #5 unblocks AND the
+    crop gate passes.
+15. **Rural pine albedo lift (phase 21 follow-up)** — ✅ **DONE** (2026-12-14):
+    `props.ts` pineMat `0x1d3323` → `0x2e4d36` (lum ≈12 % → ≈20 %) — still
+    silhouettes against a blown horizon, no longer a black cutout under the
+    low-sun moods. Nordic/mountains moods re-shoot: conifers read as green
+    masses at twilight and night.
+16. **Shoulder apron + tree-line band reads flat/unlit at raking light** —
+    ✅ **DONE** (2026-12-14): (a) seam fringe — the first grid rows outside
+    the ribbon darken toward the road tone in `terrain.ts colorFor`, so the
+    seam reads as shoulder grime instead of a luminance cliff; distance-
+    aware per-pixel mottle ramps in past 60 m on the apron (`vWPos` varying +
+    one hash, ±10 % at 150 m) breaking the flat paint wedge; (b) vegetation
+    albedo lift rides with #15 (pineMat + the phase-21 canopy bakes);
+    (c) haze band fade-in 35 % → 55 % so the tree line keeps contrast
+    against a blown horizon.
+
+## Operator crop batch (2026-12-14) — resolved look fixes
+
+Not numbered backlog items; filed here so the evidence chain stays in one
+place. Six-track soak after every batch: 0 console errors, 0 non-finite
+renderPos/speed samples.
+
+- **Wet-road rule** ("reflection should not be there when it is not raining —
+  more visible when it IS raining — for ALL asphalt/concrete roads"): the
+  mirror/SSR/puddle kit now gates on actual precipitation
+  (`weather.rainLevel`, new getter) instead of the zone table — city's
+  built-wet strip no longer mirrors under the clear title sky. Dry pave is
+  matte: `envMapIntensity` cut to 0.35 on asphalt + wet surfaces (the kit is
+  the only reflector on pave). In-rain read goes up: mirror gate 0.5 → 0.75,
+  SSR 0.45, puddle film `wetVar` 0.55·mix(0.3, 1).
+- **Night car readability, v1 → v2**: dark liveries silhouetted to pure
+  black under the night rig → load-time albedo floors (hero `heroModel.ts`
+  + bank `glbCars.ts`, lum ≥ 0.06 on metallic paint) + env floors. The v1
+  flat emissive fill was rejected by the operator ("washed out … like you
+  just turned up for ambient") and retired: `carFill.ts` now carries a
+  mood-scaled envMapIntensity response on registered paint (night ×1.5,
+  twilight ×1.05·base) — shaded, hue-preserving, zero per-frame cost.
+- **Nordic/sunset balance** ("road too bright, cars too dark"): snow/ice
+  albedo another ~12 % down (`#8793a1` / `#76879a`), snow grain alpha
+  0.16 → 0.09.
+- **Desert flat shoulder** ("more texture/shadow/terrain variation"): day
+  sun 62° → 47° elevation + intensity 2.8 (longer, directional shadows),
+  hemi 0.7 → 0.6 (shadow side keeps contrast), dune ripple amplitude
+  0.085 → 0.17 + macro-patch crust mottle (warm sand ↔ pale crust) on the
+  dune zone.
+- Earlier in the batch (commits 8791795 / 42959c8): rain-only reflection
+  kit on ice/snow, traffic recycle occupancy guard, dome-sun wiring, pine
+  lift, haze taper, seam fringe + distance mottle.

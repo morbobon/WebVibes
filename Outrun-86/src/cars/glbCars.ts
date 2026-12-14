@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { registerCarPaint } from './carFill';
 
 // Phase 23 — operator-provided Sketchfab car GLBs (public/models/cars/):
 //   generic-pack.glb   10 civvy bodies (Comrade1280, CC-BY-4.0)
@@ -239,6 +240,7 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
             m.color.r * 0.4 + 0.06, m.color.g * 0.4 + 0.06, m.color.b * 0.4 + 0.06,
           );
         }
+        registerCarPaint(m); // night-fill registry (carFill.ts)
       }
     }
     if (!m.emissive) continue;

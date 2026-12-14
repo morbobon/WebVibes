@@ -628,10 +628,12 @@ function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMat
         ? clonePhotoTile(roadPhoto.normal, roadWidth)
         : makeTileableNormalMap(SURFACE_SEED[surf], 256, 1.1),
       normalScale: new THREE.Vector2(photo ? 0.8 : 0.55, photo ? 0.8 : 0.55),
-      // 1.15 → 0.92: the operator's ~20% toning-down of the wet sheen (the
-      // mirror/SSR mix carries its own 0.8 factor below — both sides of the
-      // reflection budget come down together).
-      envMapIntensity: surf === 'wet' ? 0.92 : 1,
+      // Operator wet-road rule (2026-12-14): paved roads wear reflectivity
+      // ONLY from the rain-gated mirror/SSR kit — the dry IBL sheen is cut on
+      // every pave surface (asphalt + the built-wet city strip), so a dry
+      // ribbon never glows like a wet one at grazing light. 0.92/1 → 0.35;
+      // the kit carries the wet read when it IS raining.
+      envMapIntensity: surf === 'wet' || surf === 'asphalt' ? 0.35 : 1,
     });
     if (photo && roadPhoto.rough) {
       m.roughnessMap = clonePhotoTile(roadPhoto.rough, roadWidth);
@@ -687,7 +689,10 @@ uniform vec2 uResolution;`)
       // streaks instead of blowing out.
       float fres = pow(1.0 - clamp(vdir.y, 0.0, 1.0), 3.2);
       float fade = 1.0 - clamp(distance(vWPos, cameraPosition) / 55.0, 0.0, 1.0);
-      float wetVar = 0.45 * mix(0.3, 1.0, puddle);
+      // Operator wet-road rule: when the rain gate IS open the puddle film
+      // reads stronger than the pre-rule 0.45/0.3 — "more visible when it IS
+      // raining" (0.65 read milky in the night close-up; 0.55/0.3 lands).
+      float wetVar = 0.55 * mix(0.3, 1.0, puddle);
       if (uReflectStrength > 0.001) {
         vec3 refl = texture2D(tReflect, gl_FragCoord.xy / uResolution).rgb;
         refl = min(refl, vec3(1.6)); // clamp: no white smear off bright taps

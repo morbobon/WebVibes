@@ -570,10 +570,17 @@ export function buildTerrainChunk(
         r *= m; g *= m; b *= m * 0.985;
       }
       if (iDunes >= 0 && kw[iDunes] > 0.01) {
-        // ripple shading in phase with the dune geometry (duneField).
+        // Ripple shading in phase with the dune geometry (duneField).
+        // Operator crop 2026-12-14 (desert shoulder): the sand read as one
+        // flat cream wedge — ripple amplitude doubled, plus a macro-patch
+        // crust mottle (warm sand ↔ pale crust) so the slope carries colour
+        // variation at every distance, not just the near-field texture.
         const w = kw[iDunes];
-        const m = 1 - w * 0.085 * (0.5 + 0.5 * duneField(x, z, def.seed));
+        const m = 1 - w * 0.17 * (0.5 + 0.5 * duneField(x, z, def.seed));
         r *= m; g *= m; b *= m * 0.98;
+        const cp = 0.5 + 0.5 * macroPatch(x * 0.35 + 7.7, z * 0.35 - 4.2);
+        const cw = w * cp * 0.45;
+        r *= 1 + cw * 0.1; g *= 1 - cw * 0.06; b *= 1 - cw * 0.18;
       }
       if (iTundra >= 0 && kw[iTundra] > 0.01) {
         // patchy early snow on the tundra band.

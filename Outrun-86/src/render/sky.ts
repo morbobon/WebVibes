@@ -125,8 +125,12 @@ export const MOODS: Record<MoodId, Mood> = {
     fog: { color: 0xd9c9a6, near: 200, far: 1300 },
     background: 0xd9c9a6,
     exposure: 0.79, // +10% (was 0.72)
-    hemi: { sky: 0xbfd4e6, ground: 0xc9b489, intensity: 0.7 },
-    sun: { color: 0xfff2d0, intensity: 2.6, elevationDeg: 62, azimuthDeg: 140 },
+    // Operator crop 2026-12-14 (desert shoulder): "more texture/shadow/terrain
+    // variation" — the noon rig at 62° cast pool shadows that the 0.7 hemi +
+    // heat haze washed out. Sun down to 47° (longer, directional shadows),
+    // hemi 0.7 → 0.6 so the shadow side keeps contrast against lit sand.
+    hemi: { sky: 0xbfd4e6, ground: 0xc9b489, intensity: 0.6 },
+    sun: { color: 0xfff2d0, intensity: 2.8, elevationDeg: 47, azimuthDeg: 140 },
     // Heat shimmer: warm sand haze hugging the road.
     haze: { color: 0xd9c9a6, strength: 0.50 },
     dome: {

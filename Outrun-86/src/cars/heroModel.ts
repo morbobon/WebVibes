@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeGrainTexture } from '../render/textures';
 import { applyLensShade, bakeBoxLampShade } from '../render/lensShade';
 import { foldGlass, type CarUnitMesh } from './glbCars';
+import { registerCarPaint } from './carFill';
 
 // Phase 8 / direction (b): the hero car is a real asset (BlendSwap Audi R8 LMS,
 // CC0 — provenance in public/manifest.json). This module turns the source GLB
@@ -448,6 +449,7 @@ function restyleBody(
         clearcoat: 0.5, clearcoatRoughness: 0.15, envMapIntensity: 1.0,
         side: src.side,
       });
+      registerCarPaint(ac); // dark accent trim joins the night-fill registry
       accentMats.push(ac);
       m.material = ac;
       continue;
@@ -461,6 +463,20 @@ function restyleBody(
         envMapIntensity: 1.2, side: src.side,
       });
       if (p.color) capNearWhite(p.color);
+      // Operator crop 2026-12-14 (night city): factory-dark paint (lum < 0.06)
+      // silhouetted to pure black under the night rig — the same floor the
+      // bank carries (glbCars.ts). Livery swatches dress the slot in place
+      // AFTER restyle, so the picker's pick stays authoritative over this
+      // load-time lift.
+      if (p.color) {
+        const lum = 0.2126 * p.color.r + 0.7152 * p.color.g + 0.0722 * p.color.b;
+        if (lum < 0.06) {
+          p.color.setRGB(
+            p.color.r * 0.4 + 0.06, p.color.g * 0.4 + 0.06, p.color.b * 0.4 + 0.06,
+          );
+        }
+      }
+      registerCarPaint(p);
       paintMats.push(p);
       out = p;
     } else if (c.glass) {

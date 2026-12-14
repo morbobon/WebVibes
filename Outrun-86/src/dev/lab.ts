@@ -217,10 +217,12 @@ export class HandlingLab {
       const per = spine.samplesPerChunk();
       let prevVy = 0, prevX = 0, prevZ = 0, lastChunk = -1;
       let total = 0;
+      let stripEnded = false; // BACKLOG #11: open spine finished at the boundary
       const t0 = body.translation();
       prevX = t0.x; prevZ = t0.z;
 
       for (const st of stages) {
+        if (stripEnded) break; // BACKLOG #11: boundary reached — no further stages
         const capSteps = Math.ceil((st.max ?? 30) / STEP);
         let stT = 0;
         for (let i = 0; i < capSteps; i++) {
@@ -275,10 +277,13 @@ export class HandlingLab {
           // overhangs the last chunk.
           if (!spine.def.closed
             && idx >= spine.samples.length - 1 - Math.round(15 / spine.def.sampleSpacing)) {
-            events.push({
-              kind: 'stripEnd', t: +total.toFixed(2), v: +vLong.toFixed(1),
-              extra: { idx, lat: +lat.toFixed(2) },
-            });
+            if (!stripEnded) {
+              stripEnded = true;
+              events.push({
+                kind: 'stripEnd', t: +total.toFixed(2), v: +vLong.toFixed(1),
+                extra: { idx, lat: +lat.toFixed(2) },
+              });
+            }
             prevVy = lv.y; prevX = tr.x; prevZ = tr.z;
             break;
           }

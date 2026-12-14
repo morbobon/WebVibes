@@ -28,6 +28,7 @@ import { RapierVehicle, KNOBS } from './physics/vehicle';
 import { Car } from './cars/controller';
 import { applyEnvironment } from './cars/environment'; // phase 18 car IBL bake
 import { loadCarBank, getCarBank } from './cars/glbCars'; // phase 23 GLB fleets
+import { applyCarNightResponse } from './cars/carFill';  // night-city crop: mood env response
 import { HandlingLab } from './dev/lab';
 import { TrafficFleet, type TrafficPlayer } from './ai/traffic';
 import { RivalFleet, type RivalPersonality } from './ai/rivals';
@@ -149,6 +150,12 @@ async function boot(): Promise<void> {
     // lights AND the rival fleet's (operator: headlights on players+opponents).
     car.setLightsOn(moodLightsOn(id));
     qr?.setRivalLights(moodLightsOn(id));
+    // Operator crops 2026-12-14 (night city v1+v2): dark liveries silhouette
+    // to pure black under the night rig, but a flat emissive fill "washed the
+    // colors like turned-up ambient". Night response = albedo floor at load +
+    // mood-scaled env bump on registered paint (carFill.ts): night 1, twilight
+    // 0.55, day moods untouched.
+    applyCarNightResponse(id === 'night' ? 1 : id === 'twilight' ? 0.55 : 0);
   };
   // Phase 7: ground skirt + valley-wall ring. The terrain strips stop at
   // terrainHalfWidth and beyond them the sky showed through ("the low terrain
@@ -192,9 +199,10 @@ async function boot(): Promise<void> {
   let reflectGate = 0;       // flatness verdict for the current spine
   let reflectRange = 0;
   let reflectSpine: TrackSpine | null = null;
-  let ssrStrength = 0.35;     // operator batch: 0.85 read as a mirror sheet on
-                              // the flat city spine; 0.35 keeps wet glints
-                              // -114 draws vs the mirror pass at same position)
+  let ssrStrength = 0.45;     // operator wet-road rule (2026-12-14): the kit
+                              // is rain-only now, so its in-rain read goes up
+                              // (0.35 was tuned when it also lit dry sky; 0.55
+                              // read milky in the night close-up — 0.45)
   const computeReflect = (): void => {
     if (reflectSpine === spine) return;
     reflectSpine = spine;
@@ -209,7 +217,10 @@ async function boot(): Promise<void> {
     // The spine centreline is flat on every track (elevation lives in the
     // terrain beside the road), so the mirror plane is safe everywhere; the
     // per-frame slick-surface test below decides when the pass actually runs.
-    reflectGate = reflectRange < 0.75 ? 0.5 : 0; // operator: mirror read toned
+    // Operator wet-road rule (2026-12-14): rain-only kit, and when it IS
+    // raining the read goes UP — 0.5 → 0.75 on flat spines ("more visible
+    // when it IS raining").
+    reflectGate = reflectRange < 0.75 ? 0.75 : 0;
   };
 
   // Live document title: the hardcoded "— The Mountains" in index.html fed
@@ -992,7 +1003,13 @@ async function boot(): Promise<void> {
       // popping.
       computeReflect();
       const surfHere = spine.surfaceAt(car.renderPos.x, car.renderPos.z, vehicle.sampleIndex).surface;
-      const slick = surfHere === 'wet';
+      // Operator crop 2026-12-14 (wet-road rule): the reflection kit runs ONLY
+      // under actual precipitation — city's 'wet' strip is built wet by
+      // construction, so the zone-table gate lit the mirror/SSR kit under the
+      // clear title sky ("reflection should not be there when it is not
+      // raining"). The weather rig's ramped intensity is the rain truth, so
+      // the gate follows the shower instead of the zone table.
+      const slick = surfHere === 'wet' && weather.rainLevel > 0.01;
       // Phase 17: SSR replaces the mirror pass while active — one reflective
       // source on the ribbon, not two. Res-ladder shed falls SSR back to the
       // exact planar mirror.
@@ -1068,6 +1085,72 @@ async function boot(): Promise<void> {
     /** Single-build hosting: is MP offered on this host (relay reachable)? */
     get mpOnline() { return mpOnline; },
     probeRelay,
+    /**
+     * BACKLOG #7: automated audio audit — dev evidence hook, the stand-in for
+     * the real-speaker ear-check. Boots the graph if needed, captures
+     * per-variant voice timbres through the chiptune trace, probes the duck
+     * targets at engine 0 / 0.5 / 1 (synchronous set→read triples: the render
+     * loop's per-frame setEngineLevel cannot interleave mid-probe), verifies
+     * the music-slider write contract on the mix bus, and restores the prior
+     * state. On a ctx without a user gesture ('suspended', frozen clock) the
+     * trace may capture only the lookahead window — the duck/slider checks
+     * read written targets, which do not need a running clock.
+     */
+    async audioAudit(): Promise<Record<string, unknown>> {
+      if (!audioCtx) ensureAudio();
+      const ac = audioCtx;
+      const ct = chiptune;
+      const mx = mix;
+      if (!ac || !ct || !mx) return { error: 'audio graph unavailable' };
+      const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+      const before = ct.debugAudit();
+      const wasRunning = before.running;
+      if (ac.state === 'suspended') { try { await ac.resume(); } catch { /* policy */ } }
+      if (!wasRunning) ct.start();
+      // Voice timbres: two traced scheduler passes. The non-default variant
+      // goes first so the DEFAULT variant's pass lands on the denser later
+      // window (songs open with a sparse arp/hat intro).
+      const var0 = ct.getVariant();
+      const other = var0 === 'c64' ? 'synthwave' : 'c64';
+      ct.setVariant(other);
+      ct.debugTrace(true);
+      await sleep(1600);
+      const traceB = ct.debugTrace(false);
+      ct.setVariant(var0);
+      ct.debugTrace(true);
+      await sleep(1600);
+      const traceA = ct.debugTrace(false);
+      // Duck probe — synchronous triples; appliedGain is written in-call.
+      ct.setEngineLevel(0.5);
+      const dMid = ct.debugAudit();
+      ct.setEngineLevel(0);
+      const dZero = ct.debugAudit();
+      ct.setEngineLevel(1);
+      const dFull = ct.debugAudit();
+      ct.setEngineLevel(before.engineLevel);
+      // Music-slider write contract (restored immediately after the probe).
+      const s = saveData.settings;
+      mx.setVolumes(s.master, 0, s.sfx);
+      const muted = mx.applied;
+      mx.setVolumes(s.master, s.music, s.sfx);
+      const restored = mx.applied;
+      if (!wasRunning) ct.stop();
+      return {
+        ctxState: dFull.ctxState,
+        wasRunning,
+        song: before.songId,
+        voices: { [var0]: traceA, [other]: traceB },
+        duck: {
+          written: { zero: dZero.writtenGain, mid: dMid.writtenGain, full: dFull.writtenGain },
+          expected: { zero: dZero.baseGain, full: dZero.duckedGain },
+          baseGainDb: dZero.baseGainDb,
+          duckDeltaDb: dFull.duckDeltaDb,
+        },
+        channels: dFull.channels,
+        filters: { snare: dFull.snareFilter, hat: dFull.hatFilter },
+        sliders: { mutedMusic: muted.music, restoredMusic: restored.music },
+      };
+    },
   };
 
   // Week 14 — PWA: cache the shell for offline play. Production only; the

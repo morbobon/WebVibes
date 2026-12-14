@@ -156,6 +156,13 @@ export class Chiptune {
   private engineLevel = 0;
   private appliedGain = -1; // last gain written to musicBus (dedupe param writes)
 
+  // BACKLOG #7: dev-only voice tracing (debugTrace). While off, each
+  // scheduled note pays a single boolean check — the scheduler ticks on a
+  // ~25 ms interval, never in the render loop, so the render path never
+  // sees this.
+  private traceOn = false;
+  private readonly trace: Partial<Record<ChannelName, string[]>> = {};
+
   // Scheduler state.
   private timerId: number | null = null;
   private stepIndex = 0;
@@ -296,6 +303,90 @@ export class Chiptune {
     return this.songId;
   }
 
+  /** The active timbre variant (c64 ↔ synthwave). */
+  getVariant(): ChiptuneVariant {
+    return this.variant;
+  }
+
+  /**
+   * BACKLOG #7: automated mix audit — the evidence stand-in for the human
+   * ear-check. Read-only against the graph (no param writes): returns the
+   * live duck constants, the last-written musicBus target, the per-channel
+   * bus gains and the drum noise shaping. Dev hook; never called per frame.
+   */
+  debugAudit(): {
+    running: boolean; songId: SongId; variant: ChiptuneVariant; ctxState: string;
+    engineLevel: number; baseGain: number; baseGainDb: number; duckDepth: number;
+    writtenGain: number; duckedGain: number; duckDeltaDb: number;
+    musicBusGain: number;
+    channels: Record<string, number>;
+    snareFilter: { type: string; hz: number; q: number };
+    hatFilter: { type: string; hz: number; q: number };
+    noiseBufS: number;
+  } {
+    const db = (x: number): number => +(20 * Math.log10(Math.max(x, 1e-6))).toFixed(2);
+    return {
+      running: this.running,
+      songId: this.songId,
+      variant: this.variant,
+      ctxState: this.ctx.state,
+      engineLevel: this.engineLevel,
+      baseGain: BASE_GAIN,
+      baseGainDb: db(BASE_GAIN),
+      duckDepth: DUCK_DEPTH,
+      writtenGain: this.appliedGain,
+      duckedGain: +(BASE_GAIN * (1 - DUCK_DEPTH)).toFixed(4),
+      duckDeltaDb: db(1 - DUCK_DEPTH),
+      musicBusGain: +this.musicBus.gain.value.toFixed(4),
+      channels: {
+        bass: this.bassBus.gain.value,
+        lead: this.leadBus.gain.value,
+        arp: this.arpBus.gain.value,
+        chords: this.chordBus.gain.value,
+        drums: this.drumBus.gain.value,
+        kick: this.kickGain.gain.value,
+        snare: this.snareGain.gain.value,
+        hat: this.hatBus.gain.value,
+      },
+      snareFilter: {
+        type: this.snareFilter.type,
+        hz: this.snareFilter.frequency.value,
+        q: this.snareFilter.Q.value,
+      },
+      hatFilter: {
+        type: this.hatFilter.type,
+        hz: this.hatFilter.frequency.value,
+        q: this.hatFilter.Q.value,
+      },
+      noiseBufS: +this.noiseBuf.duration.toFixed(2),
+    };
+  }
+
+  /**
+   * BACKLOG #7: voice-trace toggle. Enabling clears the capture and starts
+   * recording the timbre of every scheduled note; disabling returns the
+   * deduped per-channel voice list and stops recording. Evidence for the
+   * pulse/triangle/noise balance half of the ear-check.
+   */
+  debugTrace(on: boolean): Record<string, string[]> {
+    this.traceOn = on;
+    if (on) {
+      for (const k of Object.keys(this.trace)) delete this.trace[k as ChannelName];
+      return {};
+    }
+    const out: Record<string, string[]> = {};
+    for (const k of Object.keys(this.trace) as ChannelName[]) {
+      const list = this.trace[k];
+      if (list && list.length) out[k] = [...new Set(list)];
+    }
+    this.traceOn = false;
+    return out;
+  }
+
+  private traceVoice(ch: ChannelName, what: string): void {
+    if (this.traceOn) (this.trace[ch] ??= []).push(what);
+  }
+
   /** Stop the scheduler, ramp out, detach from the shared bus. */
   dispose(): void {
     this.stop();
@@ -392,6 +483,7 @@ export class Chiptune {
     const osc = ctx.createOscillator();
     if (this.variant === 'synthwave') {
       // Saw + sub sine an octave down for the synthwave low end.
+      this.traceVoice('bass', 'sawtooth+subSine');
       osc.type = 'sawtooth';
       this.setPitch(osc, e, t, dur);
       osc.connect(env);
@@ -418,6 +510,7 @@ export class Chiptune {
       };
     } else {
       // c64: 25 % duty pulse-wave bass.
+      this.traceVoice('bass', 'pulse25');
       osc.setPeriodicWave(this.pulseWave);
       this.setPitch(osc, e, t, dur);
       osc.connect(env);
@@ -440,6 +533,7 @@ export class Chiptune {
     env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     env.connect(this.leadBus);
 
+    this.traceVoice('lead', this.variant === 'synthwave' ? 'pulse50' : 'triangle');
     const osc = ctx.createOscillator();
     if (this.variant === 'synthwave') {
       osc.setPeriodicWave(this.pulseWave50); // brighter 50 % pulse
@@ -466,6 +560,7 @@ export class Chiptune {
     env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     env.connect(this.arpBus);
 
+    this.traceVoice('arp', this.variant === 'synthwave' ? 'pulse50' : 'pulse25');
     const osc = ctx.createOscillator();
     osc.setPeriodicWave(this.variant === 'synthwave' ? this.pulseWave50 : this.pulseWave);
     this.setPitch(osc, e, t, dur);
@@ -488,6 +583,7 @@ export class Chiptune {
     env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     env.connect(this.chordBus);
 
+    this.traceVoice('chords', this.variant === 'synthwave' ? 'pulse50' : 'pulse25');
     const osc = ctx.createOscillator();
     osc.setPeriodicWave(this.variant === 'synthwave' ? this.pulseWave50 : this.pulseWave);
     osc.frequency.value = midiToHz(e.pitch); // stabs don't glide
@@ -534,6 +630,7 @@ export class Chiptune {
       o.onended = () => o.disconnect();
       oscs.push(o);
     };
+    this.traceVoice('chords', this.variant === 'synthwave' ? 'detunedSawPair' : 'triangle');
     if (this.variant === 'synthwave') {
       addOsc('sawtooth', -7); // detuned pair = fat synthwave pad
       addOsc('sawtooth', +7);
@@ -558,6 +655,7 @@ export class Chiptune {
   private scheduleKick(e: NoteEvent, t: number): void {
     const ctx = this.ctx;
     const vel = e.vel ?? 1;
+    this.traceVoice('kick', 'sineDrop150-42');
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     // Pitch drop 150 → 42 Hz over 90 ms: the classic chip kick thump.
@@ -580,6 +678,7 @@ export class Chiptune {
   private scheduleSnare(e: NoteEvent, t: number, absStep: number): void {
     const ctx = this.ctx;
     const vel = e.vel ?? 1;
+    this.traceVoice('snare', 'noise+triangleBody');
 
     // Noise burst ("sizzle"), shaped by the persistent snareFilter.
     const src = ctx.createBufferSource();
@@ -619,6 +718,7 @@ export class Chiptune {
   private scheduleHat(e: NoteEvent, t: number, absStep: number): void {
     const ctx = this.ctx;
     const vel = e.vel ?? 1;
+    this.traceVoice('hat', 'noiseHighpass');
     // Closed hats stay tight; a longer `dur` opens the hat.
     const dur = e.dur > 1 ? Math.min(0.25, e.dur * this.flat.stepDur) : 0.035;
     const env = ctx.createGain();

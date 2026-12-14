@@ -284,6 +284,10 @@ export class WeatherSystem {
     scene.add(this.snow);
   }
 
+  /** Ramped rain intensity 0..1. The wet-road reflection kit gates on this
+   * (operator 2026-12-14: reflections only under actual precipitation). */
+  get rainLevel(): number { return this.rainIntensity; }
+
   /** Set the weather mode; intensity 0..1 (default 1) is ramped toward in update. */
   setWeather(mode: WeatherMode, intensity = 1): void {
     const t = THREE.MathUtils.clamp(intensity, 0, 1);

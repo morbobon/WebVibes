@@ -48,6 +48,11 @@ export class AudioMix {
   get levels(): { master: number; music: number; sfx: number } {
     return { master: this.master.gain.value, music: this.musicBus.gain.value, sfx: this.sfxBus.gain.value };
   }
+  /** Last WRITTEN slider values (BACKLOG #7 audit hook — reflects the write
+   * contract even on a suspended ctx where setTargetAtTime has not converged). */
+  get applied(): { master: number; music: number; sfx: number } {
+    return { master: this.appliedMaster, music: this.appliedMusic, sfx: this.appliedSfx };
+  }
   /** Connect target for the music bed (chiptune). */
   get musicOut(): AudioNode { return this.musicBus; }
 
