@@ -1,0 +1,22 @@
+{
+  "id": "sketchfab/econolite-8-inch-eoi-traffic-signals-pack",
+  "kind": "models",
+  "name": "Econolite 8-inch EOI Traffic Signals Pack",
+  "source": "sketchfab",
+  "source_id": "econolite-8-inch-eoi-traffic-signals-pack",
+  "source_url": "https://sketchfab.com/3d-models/econolite-8-inch-eoi-traffic-signals-pack-5c691cd3c98e494ea0582e394ce2f594",
+  "licence": "CC-BY-4.0 (unverified)",
+  "licence_note": "Sketchfab download (operator-provided 2026-12-14); the glTF extras inside the file state CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/) by Signalrenders — licence not re-verified on Sketchfab",
+  "author": "Signalrenders (https://sketchfab.com/Signalrenders)",
+  "retrieved": null,
+  "tags": ["prop", "urban", "traffic"],
+  "fetched": [],
+  "files": [
+    {
+      "path": "traffic-signals.glb",
+      "bytes": 5849804,
+      "sha256": "85aba4244172acec24d37954e8871ac4c8919ec46334fc561a48ed0b65086431",
+      "sha256_from": "computed"
+    }
+  ]
+}

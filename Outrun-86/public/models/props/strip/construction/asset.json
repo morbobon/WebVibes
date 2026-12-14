@@ -1,0 +1,22 @@
+{
+  "id": "sketchfab/construction-site-building",
+  "kind": "models",
+  "name": "construction site building",
+  "source": "sketchfab",
+  "source_id": "construction-site-building",
+  "source_url": "https://sketchfab.com/3d-models/construction-site-building-c9de487d9a2c4e70bf7ca6363809abbc",
+  "licence": "CC-BY-4.0 (unverified)",
+  "licence_note": "Sketchfab download (operator-provided 2026-12-14); the glTF extras inside the file state CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/) by 00amza — licence not re-verified on Sketchfab",
+  "author": "00amza (https://sketchfab.com/00amza)",
+  "retrieved": null,
+  "tags": ["building", "construction", "urban"],
+  "fetched": [],
+  "files": [
+    {
+      "path": "construction-building.glb",
+      "bytes": 1367952,
+      "sha256": "d13d38f1e6029b8182891a884b235c84f2f772ab5ccafdbddfc9e45408f03ae6",
+      "sha256_from": "computed"
+    }
+  ]
+}

@@ -303,3 +303,52 @@ the memory was correct, and the regression was found and fixed
   camera-behind, tails 0/3; seven-track soak 0 page errors / 0 console
   errors; 60 FPS in captures. Evidence: evidence/lightunification/
   grid-front.jpeg + chase-rear.jpeg (untracked, phase25-veg convention).
+
+### Drag-strip roadside dressing — buildings + traffic signals (operator 2026-12-14: "Add these to the sides of the strip") — landed
+
+- **Assets staged** under `public/models/props/strip/` (one folder per pack,
+  qvox asset.json provenance convention): concrete-buildings (Old Concrete
+  Building Pack, CC-BY-4.0 Frid.blend), traffic-signals (Econolite 8-inch EOI,
+  CC-BY-4.0 Signalrenders), old-warehouse (ps1 old Warehouse, **CC-BY-NC-4.0
+  ⚠ NON-COMMERCIAL**, Wardster — flagged in asset.json + manifest.json per the
+  DeLorean precedent), construction-building (00amza, CC-BY-4.0). Four
+  manifest.json credit entries added (in-game credits read that file).
+- **Loader** (`stripProps.ts`): boot-time `loadStripProps()` rides the
+  existing 3.5 s world-asset race in main.ts; partial/failed fetches degrade
+  per category, total failure keeps the bare strip (pre-change behaviour).
+  Three loader traps found by probe, all fixed in-module:
+  1. **GLTFLoader sanitises node names** (spaces → `_`, dots stripped:
+     `building 1` → `building_1`, `Cube.035` → `Cube035`) — `findNode` now
+     matches on the alphanumeric skeleton; material regexes use the
+     underscore forms (`PLASTIC_RIM`, `EOI_(GREEN|RED|AMBER)`, `_ON`).
+  2. **Origin-stacked pack**: the concrete pack places all three buildings at
+     the origin (no node transforms) — meshes bucket under each top-level
+     group node into separate templates.
+  3. **Stray low vertices** (PS1 rips): the warehouse shell carries lone
+     vertices far below its visual base; a plain bbox min lifted the whole
+     template ~2 m off the ground (frozen-car-visible-under-the-box evidence).
+     `robustGroundY` takes the lowest 1 m bin holding ≥ 4 vertices instead.
+- **Orientation**: the concrete pack's window/graffiti facades sit on the
+  local +X face while placement aims local +Z at the road → `yawFix −π/2`
+  (verified both sides in close-ups). Signals: heads-only pack → procedural
+  poles; variant-A heads (035/041/037/040 = off/red/green/amber); every part
+  baked through R_x(−90°) so the head stands red-on-top facing +Z; heads
+  face −tangent (lens face toward the approaching driver); ON lenses keep
+  the source emissive at intensity 1.05 (house bloom cap: coloured ≤ 1.1);
+  OFF lenses + rim + clear backing merge into one vertex-coloured hardware
+  mesh per state (propAssets precedent).
+- **Placement**: 4 buildings per side per 256 m chunk (industrial mix,
+  seeded weights, lat band pushed clear of the corridor apron by the
+  footprint half-diagonal) + signals every ~38 m alternating sides on the
+  shoulder (lat 8.4). All instanced per chunk (buildings per template-role,
+  poles/housings/hardware/on-lens per state) ≈ 20 draws per chunk; zero
+  per-frame cost; module-level geo/mat carry `userData.shared`.
+- **Verification:** tsc clean; instance-matrix probes (13 signals, per-state
+  hardware, on-lens at head height 4.7 m); close-ups: signal head glow +
+  red-on-top, concrete facades fronting the road, warehouse grounded;
+  chase captures; seven-track soak 0 page / 0 console errors; 60 FPS.
+  Evidence: evidence/stripdressing/ (chase, concrete-front, signal-head).
+- **Follow-ups (not blocking):** offline trim of the signals GLB (5.8 MB for
+  four heads + four unused visor variants) and the construction pack's cm
+  scale; warehouse orientation (dock faces the road) is a operator-eye call.
+

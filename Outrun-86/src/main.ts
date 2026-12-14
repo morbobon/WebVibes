@@ -11,6 +11,7 @@ import { buildBayPropsChunk } from './world/bayProps';
 import { buildHighlandPropsChunk } from './world/highlandProps';
 import { buildNordicPropsChunk } from './world/nordicProps';
 import { buildDesertPropsChunk } from './world/desertProps';
+import { buildDragPropsChunk, loadStripProps } from './world/stripProps';
 import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
 import { updateOcean } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
@@ -63,9 +64,12 @@ async function boot(): Promise<void> {
   // World asset pass: resolve prop GLBs BEFORE the first chunk build, or the
   // first track (title included) would stream cones and keep them until a
   // track swap. 3.5 s cap: a slow CDN must never stall the title — the
-  // procedural fallback geometry stays in that case.
+  // procedural fallback geometry stays in that case. The drag-strip dressing
+  // (stripProps, operator 2026-12-14) rides the SAME race with the same cap:
+  // a slow/failed fetch leaves the strip bare (its builder falls back to the
+  // empty group), never stalls the title.
   await Promise.race([
-    loadWorldProps(),
+    Promise.all([loadWorldProps(), loadStripProps()]),
     new Promise((r) => setTimeout(r, 3500)),
   ]);
   // Phase 22: Poly Haven road scan (operator: "make it realistic" + the
@@ -114,7 +118,7 @@ async function boot(): Promise<void> {
       : def.id === 'highland' ? buildHighlandPropsChunk(def, sp, chunkIndex)
       : def.id === 'nordic' ? buildNordicPropsChunk(def, sp, chunkIndex)
       : def.id === 'desert' ? buildDesertPropsChunk(def, sp, chunkIndex)
-      : def.id === 'drag' ? { group: new THREE.Group() } // bare strip, no scatter
+      : def.id === 'drag' ? buildDragPropsChunk(def, sp, chunkIndex) // strip dressing: buildings + signals (bare strip on asset-pass failure)
       : buildPropsChunk(def, sp, chunkIndex);
     const group = new THREE.Group();
     group.add(road.group, terrain.group, props.group);

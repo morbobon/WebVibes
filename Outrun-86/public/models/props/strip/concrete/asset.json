@@ -1,0 +1,22 @@
+{
+  "id": "sketchfab/old-concrete-building-pack",
+  "kind": "models",
+  "name": "Old Concrete Building Pack | Lowpoly",
+  "source": "sketchfab",
+  "source_id": "old-concrete-building-pack",
+  "source_url": "https://sketchfab.com/3d-models/old-concrete-building-pack-lowpoly-4387dbb08a37418e8c07c992a5a9500a",
+  "licence": "CC-BY-4.0 (unverified)",
+  "licence_note": "Sketchfab download (operator-provided 2026-12-14); the glTF extras inside the file state CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/) by Frid.blend — licence not re-verified on Sketchfab",
+  "author": "Frid.blend (https://sketchfab.com/Fridqeir)",
+  "retrieved": null,
+  "tags": ["building", "stylised", "urban"],
+  "fetched": [],
+  "files": [
+    {
+      "path": "concrete-buildings.glb",
+      "bytes": 6246376,
+      "sha256": "640c008e4ba8709c101e5dd30763932114d4e51e9d314dd34de76a6e0ec12041",
+      "sha256_from": "computed"
+    }
+  ]
+}

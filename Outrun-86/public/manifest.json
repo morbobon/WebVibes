@@ -111,6 +111,38 @@
       "source": "https://sketchfab.com/3d-models/2024-delorean-alpha5-d06c71d827c74187bfa3d07ca24c5447",
       "author": "Ddiaz Design",
       "url": "https://sketchfab.com/3d-models/2024-delorean-alpha5-d06c71d827c74187bfa3d07ca24c5447"
+    },
+    {
+      "name": "Old Concrete Building Pack (drag-strip roadside buildings)",
+      "license": "CC-BY 4.0 (author-declared, Sketchfab)",
+      "source": "https://sketchfab.com/3d-models/old-concrete-building-pack-lowpoly-4387dbb08a37418e8c07c992a5a9500a",
+      "author": "Frid.blend (https://sketchfab.com/Fridqeir)",
+      "url": "https://sketchfab.com/3d-models/old-concrete-building-pack-lowpoly-4387dbb08a37418e8c07c992a5a9500a",
+      "notes": "Buildings 1/4/5 bucketed out of the origin-stacked pack; instanced per mesh role."
+    },
+    {
+      "name": "Econolite 8-inch EOI Traffic Signals Pack (drag-strip signals)",
+      "license": "CC-BY 4.0 (author-declared, Sketchfab)",
+      "source": "https://sketchfab.com/3d-models/econolite-8-inch-eoi-traffic-signals-pack-5c691cd3c98e494ea0582e394ce2f594",
+      "author": "Signalrenders (https://sketchfab.com/Signalrenders)",
+      "url": "https://sketchfab.com/3d-models/econolite-8-inch-eoi-traffic-signals-pack-5c691cd3c98e494ea0582e394ce2f594",
+      "notes": "Heads only (no poles in the pack): procedural poles + variant-A heads; ON lenses keep the source emissive, clamped to the house bloom cap."
+    },
+    {
+      "name": "ps1 old Warehouse (drag-strip roadside building)",
+      "license": "CC-BY-NC 4.0 (uploader-declared, Sketchfab) — NON-COMMERCIAL: flagged honestly per house precedent; this build is a non-commercial hobby project",
+      "source": "https://sketchfab.com/3d-models/ps1-old-warehouse-21e84549c9e84df5baf66df721c45c3f",
+      "author": "Wardster (https://sketchfab.com/WardsterSAW)",
+      "url": "https://sketchfab.com/3d-models/ps1-old-warehouse-21e84549c9e84df5baf66df721c45c3f",
+      "notes": "Shell mesh only — the source file's gate/barrels float inside the footprint and its collider proxy is an alpha-0 stub."
+    },
+    {
+      "name": "construction site building (drag-strip roadside building)",
+      "license": "CC-BY 4.0 (author-declared, Sketchfab)",
+      "source": "https://sketchfab.com/3d-models/construction-site-building-c9de487d9a2c4e70bf7ca6363809abbc",
+      "author": "00amza (https://sketchfab.com/00amza)",
+      "url": "https://sketchfab.com/3d-models/construction-site-building-c9de487d9a2c4e70bf7ca6363809abbc",
+      "notes": "Shipped at centimetre scale; normalised to an 11 m roadside height."
     }
   ],
   "libraries": [
