@@ -545,7 +545,7 @@ export function buildTerrainChunk(
   const iBog = field ? field.kinds.indexOf('bog') : -1;
   const iDry = field ? field.kinds.indexOf('drywash') : -1;
   const colorFor = (
-    h: number, slope: number, x: number, z: number, t: number, lat: number,
+    h: number, slope: number, x: number, z: number, t: number,
     kw: Float32Array, kN: number,
   ): void => {
     // valley scrub → rock → snow, modulated by slope (steep = rock), then the
@@ -556,11 +556,10 @@ export function buildTerrainChunk(
     const steep = THREE.MathUtils.clamp(slope * 1.6, 0, 1);
     const k = 1 + macroPatch(x, z);
     const zp = zoneMixAt(def.id, t);
-    const shoulder = 1 - THREE.MathUtils.smoothstep(
-      Math.abs(lat), def.corridorHalf, def.corridorHalf + 6,
-    );
-    const grime = 1 - 0.16 * shoulder
-      * (0.72 + 0.28 * macroPatch(x * 0.5 + 31.7, z * 0.5 - 12.3));
+    // Round 6: the shoulder grime band moved to the fragment shader (evaluated
+    // per fragment from vLat). Baked here it ramped across the 8 m vertex grid
+    // and folded into a sharp tonal line outside the ribbon (operator crop:
+    // "this line is unnaturally sharp").
     let r: number, g: number, b: number;
     if (def.id === 'desert') {
       // Week 13 — sand flats grading into red-rock mesas; no snow line here.
@@ -642,16 +641,10 @@ export function buildTerrainChunk(
     r = THREE.MathUtils.lerp(r, kr, steep);
     g = THREE.MathUtils.lerp(g, kg, steep);
     b = THREE.MathUtils.lerp(b, kb, steep);
-    // BACKLOG #16(a): seam fringe — the ribbon edge is a hard bright/dark cut
-    // (round-7 darkened asphalt vs the brighter family-tint apron). Darken
-    // the first grid rows outside the ribbon toward the road tone so the
-    // seam reads as shoulder grime instead of a straight luminance cliff.
-    const seam = 1 - 0.34 * (1 - THREE.MathUtils.smoothstep(
-      Math.abs(lat), def.roadWidth / 2, def.roadWidth / 2 + 7,
-    ));
-    colors.push(
-      r * k * grime * seam, g * k * 0.99 * grime * seam, b * k * 0.95 * grime * seam,
-    );
+    // BACKLOG #16(a) seam fringe + the grime band both live in the fragment
+    // shader now (round 6): per-fragment ramps from vLat never fold on the 8 m
+    // vertex grid, and the world-space noise patches mottle the shoulder.
+    colors.push(r * k, g * k * 0.99, b * k * 0.95);
   };
 
   const famsArr: number[] = [];
@@ -683,7 +676,7 @@ export function buildTerrainChunk(
       }
       if (kN === 0) f0 = 1;
       famsArr.push(f0, f1, f2, f3);
-      colorFor(h, slopeAt(x, z, def, lat, sm.bank, sm.elev), x, z, sm.t, lat, vKw, kN);
+      colorFor(h, slopeAt(x, z, def, lat, sm.bank, sm.elev), x, z, sm.t, vKw, kN);
     }
   }
   const row = ACROSS + 1;
@@ -740,18 +733,34 @@ export function buildTerrainChunk(
     shader.uniforms.tFamNrm3 = { value: famNrm[3] };
     shader.uniforms.uFamNrmScale = { value: 0.75 }; // operator: "shading" —
     // stronger per-family relief so the detail normals read on the shoulders
+    shader.uniforms.uCorridorHalf = { value: def.corridorHalf };
+    shader.uniforms.uRoadHalf = { value: def.roadWidth / 2 };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
 attribute vec4 aFamW;
 varying vec4 vFamW;
-varying vec3 vWPos;`)
+varying vec3 vWPos;
+varying float vLat;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 vFamW = aFamW;
-vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vLat = uv.x * 8.0; // uv.x = lat / 8 (world-stable 8 m tiles)
+`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
 varying vec4 vFamW;
 varying vec3 vWPos;
+varying float vLat;
+uniform float uCorridorHalf;
+uniform float uRoadHalf;
+float tHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float tNoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = tHash(i); float b = tHash(i + vec2(1.0, 0.0));
+  float c = tHash(i + vec2(0.0, 1.0)); float d = tHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 uniform sampler2D tFamDet0;
 uniform sampler2D tFamDet1;
 uniform sampler2D tFamDet2;
@@ -777,6 +786,26 @@ uniform float uFamNrmScale;`)
   float md = distance(vWPos, cameraPosition);
   float mottle = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
   diffuseColor.rgb *= 1.0 + mottle * clamp((md - 60.0) / 90.0, 0.0, 1.0) * 0.10;
+  // Operator round 6 ("more blending along the edges and sides of the roads in
+  // all tracks — this line is unnaturally sharp — plus Perlin-like noise for
+  // darkening for variation"): the grime/seam shoulder bands live here now.
+  // Per fragment from vLat the ramps stay smooth at every distance (the old
+  // vertex-baked versions folded on the 8 m grid into a sharp tonal line
+  // outside the ribbon), and two octaves of world-space value noise mottle
+  // the shoulder so the edges/sides carry organic darkening patches instead
+  // of a clean gradient.
+  float alat = abs(vLat);
+  float shoulder = 1.0 - smoothstep(uCorridorHalf, uCorridorHalf + 10.0, alat);
+  float roadBand = 1.0 - smoothstep(uRoadHalf, uRoadHalf + 10.0, alat);
+  float edgeBand = 1.0 - smoothstep(uRoadHalf, uRoadHalf + 18.0, alat);
+  // NB: "patch" is a GLSL ES 3.00 reserved word (tessellation era) — three
+  // compiles to #version 300 es on WebGL2, hence the mott name.
+  float mott = tNoise(vWPos.xz / 26.0) * 0.62
+             + tNoise(vWPos.xz / 9.0 + 31.7) * 0.38;
+  float grime = 1.0 - shoulder * (0.06 + 0.13 * mott);
+  float seam = 1.0 - roadBand * (0.10 + 0.24 * mott);
+  float edgeDark = 1.0 - edgeBand * max(0.0, mott - 0.42) * 0.5;
+  diffuseColor.rgb *= grime * seam * edgeDark;
 }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 {
