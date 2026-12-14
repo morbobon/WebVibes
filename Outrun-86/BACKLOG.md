@@ -389,26 +389,42 @@ the memory was correct, and the regression was found and fixed
   is exactly the desync look. 60 FPS re-measure stays hardware-dependent
   while VRAM is pressured (BACKLOG #5); traffic/rival code paths untouched.
 
-### Vertical-rain fix — wind slant + speed-blended arcade streaks (operator
-### 2026-12-14: "fix the vertical rain") — landed
+### Rain rebuilt from scratch — camera-relative volume + projected streaks
+### (operator 2026-12-14: "still vertical lines … remove rain entirely and
+### start over from scratch") — landed, supersedes the 77326d6 slant fix
 
-- **Root cause:** the screen-space streak projection landed earlier (9ecda84)
-  is correct math, but in the sky-ahead region it physically yields
-  near-vertical streaks at speed: the ~21 m/s fall and the radial approach of
-  drops past the chase camera cancel into a steep screen angle exactly where
-  the eye reads the sky. And the old 2.4/1.2 m/s gust tilted parked rain only
-  ~7° off vertical — against the pale night sky it read as hanging vertical
-  dashes (operator crop).
-- **Fix (weather.ts, shader-only, no new draws/allocations):** base wind
-  bumped to 5.5/2.8 m/s so the parked slant is ~16° against the 18–25 m/s
-  fall; RAIN_VERT now blends the projected screen dir toward a fixed arcade
-  slant normalize(vec2(-0.5, -1.0)) with smoothstep(3, 22, uSpeed) * 0.8 —
-  streaks tilt with the drive like classic outrain rain, the 20% physical
-  residue keeps per-drop variation.
-- **Verification:** tsc strict clean; freeze captures evidence/vrain/
-  (untracked, vrain convention): rest-newwind (parked slant), sim20 / sim50
-  (streaks under uVel/uSpeed override at 20/50 m/s — deterministic
-  streak-math check; the live tab's countdown gate kept the car parked, so
-  speed-state was captured by uniform override). Two-track soak (city with
-  rain live at rainLevel 0.47 + highland) 0 page / 0 console errors.
+- **Why a rewrite:** two fix rounds (wind slant, fixed-slant blend in
+  77326d6) still left the operator crop reading as sparse vertical dashes.
+  Diagnosis: the uDrift integral (−carVel dt) double-counted the car — drops
+  streamed at 2× car speed while streaks oriented at 1×, and the integral
+  grew unbounded (−190 m measured live); aSpeed*uTime grew unbounded
+  (precision risk); per-drop quads carried constant world-space width —
+  sub-pixel far away, ribbon-wide ("lightsabre") within a few metres.
+- **Research basis:** EA GDC 2006 "Artist-Directable Real-Time Rain"
+  (depth/velocity-aligned streaks; a forward chase cam gets depth from
+  perspective, so parallax layers fold into a single volume) and Peter
+  Adams / adrian-dev "Cheap, Beautiful Rain" (one frozen geometry,
+  shader-only motion, bounded sawtooth fall with frozen phase, per-drop
+  constants carry intensity).
+- **New rain (weather.ts):** 2200 instanced quads in a 56×36×56 box, one
+  draw; static anchors + camera-relative mod wrap (no drift integral, no
+  unbounded uTime); bounded sawtooth fall; streak direction = screen-space
+  projection of relative velocity (wind − carVel, fall) via
+  mv.xy*mv1.z − mv1.xy*mv.z with ±10° per-drop jitter and motion-blur
+  stretch — radiates from the vanishing point at speed, wind-tilted parked,
+  no fixed-slant hack; screen-constant width scaled by view depth keeps
+  every streak a 2–6 px slash at any distance; NORMAL blending with a
+  head-bright trail fade so streaks read on dark asphalt and bright sky.
+- **Untouched:** splash decals, snow, and the whole WeatherSystem API
+  (setWeather/update/setDensity/rainLevel/dispose) — main.ts needed no
+  changes; wet-road rule intact (rainLevel 0 on every dry/snow track).
+- **Verification:** tsc strict clean; forced city load proves
+  applyWeather('city') → rain 0.5 fires from rebuildWorld unaided (the
+  headless tab's countdown gate still blocks the menu-driven start path, so
+  the menu flow stays operator-verified); captures evidence/vrain/
+  (untracked, vrain convention): thin2_parked / thin2_speed30 /
+  thin2_speed45 plus the city_night_* and thin_* passes that caught the
+  ribbon width; full-frame draw audit 1176 calls with AO on (city), 594
+  nordic, 230 desert — all ≤ 2000; three-track soak (city rain / nordic
+  snow / desert dry) 0 page / 0 console errors.
 
