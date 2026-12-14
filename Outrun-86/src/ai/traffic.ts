@@ -5,7 +5,7 @@ import { RapierVehicle } from '../physics/vehicle';
 import type { PhysicsWorld } from '../physics/world';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
 import { getCarBank, type CarUnit } from '../cars/glbCars';
-import { getContactGeometry, makeCarContactMaterial } from '../world/lightPool';
+import { getContactGeometry, makeCarContactMaterial, makeHeadPoolMaterial } from '../world/lightPool';
 import { applyLensShade, bakeBoxLampShade, bakeClusterShade } from '../render/lensShade';
 
 // TDD §5.2 / Week 6 — civilian traffic + light phases; the ROAD & CIRCUIT
@@ -398,6 +398,15 @@ const civHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 
 // ungrounded ("shadows missing here"). The car texture holds density out to
 // the body edge; 0.66 grounds the fleet without stamping a black ellipse.
 const civContactMat = makeCarContactMaterial(0.66);
+// Operator crop 2026-12-14 (nordic twilight): "would be nice with headlights..."
+// — oncoming civvies read as unlit dots at distance. The house headlight read
+// is the hero/rival nose pool (layer-1 spots), but per-civvy point lights do
+// not scale to 26-64 cars, so the fleet carries ONE additive head-pool disc
+// per civvy (tight-core head-pool kit, cool blue tint), gated by the
+// moodLightsOn mood main.ts runs for the hero + rivals. Additive peak stays
+// under the pinned bloom threshold: the pools tint the ribbon, never bloom.
+const civHeadPoolMat = makeHeadPoolMaterial(0x9fc0ff, 0.5);
+const _headPoolScale = new THREE.Vector3(1.5, 1, 3.6);
 for (const g of [civWheelGeo, civRimGeo, civTrimGeo, civHeadGeo, civTailGeo]) g.userData.shared = true;
 for (const m of [civRubberMat, civRimMat, civChromeMat, civGlassMat, civHeadMat, civTailMatDim, civTailMatBright]) m.userData.shared = true;
 for (const m of [civHeadMat, civTailMatDim, civTailMatBright]) applyLensShade(m);
@@ -484,6 +493,8 @@ export class TrafficFleet {
   private tailBrightInst: THREE.InstancedMesh | null = null;
   /** One instanced contact disc per civvy (both render paths). */
   private shadowInst: THREE.InstancedMesh | null = null;
+  private headPoolInst: THREE.InstancedMesh | null = null;
+  private headPoolOn = false;
   /** Per-car variant + slot index into that variant's instanced meshes. */
   private readonly variantOf: Uint8Array;
   private readonly slotOf: Int32Array;
@@ -651,6 +662,12 @@ export class TrafficFleet {
     this.shadowInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.shadowInst.frustumCulled = false; // instances move every frame
     scene.add(this.shadowInst);
+    // Head pools: hidden until the mood gate opens them (setLightsOn).
+    this.headPoolInst = new THREE.InstancedMesh(getContactGeometry(), civHeadPoolMat, civvyCount);
+    this.headPoolInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.headPoolInst.frustumCulled = false; // instances move every frame
+    this.headPoolInst.visible = false;
+    scene.add(this.headPoolInst);
 
     // ── intersections (CITY ONLY): static matrices written once per part ────
     if (isCity) {
@@ -1000,6 +1017,14 @@ export class TrafficFleet {
     _p.set(x, y + 0.045, z);
     _mShadow.compose(_p, _qBase, _shadowScale);
     this.shadowInst!.setMatrixAt(i, _mShadow);
+    // Head pool ahead of the nose: same hang as the contact disc (flat to the
+    // chassis quaternion so banked corners keep the pool on the surface).
+    if (this.headPoolOn && this.headPoolInst) {
+      _off.set(0, 0.08, -4.5).applyQuaternion(_qBase);
+      _p.set(x + _off.x, y + _off.y, z + _off.z);
+      _mShadow.compose(_p, _qBase, _headPoolScale);
+      this.headPoolInst.setMatrixAt(i, _mShadow);
+    }
     const v = this.variantOf[i], slot = this.slotOf[i];
     if (this.glb) {
       // GLB variants: every material bucket of the car shares the one car
@@ -1063,6 +1088,14 @@ export class TrafficFleet {
     if (this.tailDimInst) this.tailDimInst.instanceMatrix.needsUpdate = true;
     if (this.tailBrightInst) this.tailBrightInst.instanceMatrix.needsUpdate = true;
     if (this.shadowInst) this.shadowInst.instanceMatrix.needsUpdate = true;
+    if (this.headPoolInst) this.headPoolInst.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Mood gate (main.ts applyMood): head pools ride night/twilight/sunset,
+   *  the same moods that open the hero + rival headlight gate. */
+  setLightsOn(on: boolean): void {
+    this.headPoolOn = on;
+    if (this.headPoolInst) this.headPoolInst.visible = on;
   }
 
   // ── phase 24: attract-mode follow target (title camera) ───────────────────
@@ -1129,7 +1162,8 @@ export class TrafficFleet {
     this.glbInsts.length = 0;
     const all = [...this.bodyInsts, ...this.glassInsts];
     for (const inst of [this.wheelInst, this.rimInst, this.trimInst,
-      this.headInst, this.tailDimInst, this.tailBrightInst, this.shadowInst]) {
+      this.headInst, this.tailDimInst, this.tailBrightInst, this.shadowInst,
+      this.headPoolInst]) {
       if (inst) all.push(inst);
     }
     if (all.length) {

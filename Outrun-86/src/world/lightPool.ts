@@ -93,6 +93,42 @@ export function makeContactMaterial(opacity: number): THREE.MeshBasicMaterial {
   return m;
 }
 
+let headPoolTex: THREE.CanvasTexture | null = null;
+/** Headlight-pool falloff: the prop radial dies too slowly (0.32 alpha at 45%
+ *  radius) — scaled to a car footprint it reads as a grey fog SHEET on the
+ *  ribbon (operator crop 2026-12-14), not a light pool. This profile keeps a
+ *  tight bright core (~half radius) then falls off fast, so the pool reads as
+ *  lamp spill on the asphalt with dark shoulders. */
+export function getHeadPoolTexture(): THREE.CanvasTexture {
+  if (headPoolTex) return headPoolTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255,255,255,0.6)');
+  grad.addColorStop(0.35, 'rgba(255,255,255,0.3)');
+  grad.addColorStop(0.7, 'rgba(255,255,255,0.07)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  headPoolTex = new THREE.CanvasTexture(c);
+  headPoolTex.userData.shared = true;
+  return headPoolTex;
+}
+
+/** Additive headlight pool: tight-core radial, car fleets only. */
+export function makeHeadPoolMaterial(hex: number, intensity: number): THREE.MeshBasicMaterial {
+  const m = new THREE.MeshBasicMaterial({
+    map: getHeadPoolTexture(),
+    color: new THREE.Color(hex).multiplyScalar(intensity),
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  m.userData.shared = true;
+  return m;
+}
+
 /** Additive radial pool material; `intensity` scales the warm tint below 1. */
 export function makePoolMaterial(hex: number, intensity: number): THREE.MeshBasicMaterial {
   const m = new THREE.MeshBasicMaterial({

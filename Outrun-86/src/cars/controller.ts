@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Input } from '../core/input';
 import type { RapierVehicle } from '../physics/vehicle';
 import { KNOBS } from '../physics/vehicle';
-import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
+import { getContactGeometry, makeContactMaterial, makeHeadPoolMaterial } from '../world/lightPool';
 import { applyLensShade, bakeBoxLampShade } from '../render/lensShade';
 
 // Contact shadow pool (operator 2026-12-14 round 3): lightPool's shared
@@ -181,12 +181,25 @@ export class Car {
   // each headlight — and they should be visible on buildings, trees etc." —
   // the single centred cone became a PER-LAMP pair anchored on the lens
   // positions (±0.62), splayed outward so the cones graze the roadside
-  // (trees/facades), with reach (65 m) + intensity (110 cd each, decay 1.5)
-  // tuned to read on props beyond the near-road pool.
-  private readonly headLightL = new THREE.SpotLight(0xffe9c4, 0, 65, 0.6, 0.55, 1.5);
-  private readonly headLightR = new THREE.SpotLight(0xffe9c4, 0, 65, 0.6, 0.55, 1.5);
+  // (trees/facades), with reach (65 m) tuned to read on props beyond the
+  // near-road pool. Round 6 boost (operator: "we used to have actual lights
+  // on the hero at least?"): 110 cd @ decay 1.5 landed under the twilight
+  // ambient, so the cones read as OFF; 260 cd @ decay 1.25 with a tighter
+  // 0.46 cone kisses trunks/facades/snow shoulders without the near field
+  // reaching the pinned bloom threshold (road at 3 m: ~0.3 radiance).
+  private readonly headLightL = new THREE.SpotLight(0xffe9c4, 0, 65, 0.46, 0.55, 1.25);
+  private readonly headLightR = new THREE.SpotLight(0xffe9c4, 0, 65, 0.46, 0.55, 1.25);
   private readonly headLightTargetL = new THREE.Object3D();
   private readonly headLightTargetR = new THREE.Object3D();
+  // Operator 2026-12-14: "the player and opponents cars should have real
+  // lights." — at decay 1.5 the 110 cd cones land ~0.09 outgoing radiance on
+  // asphalt at 10 m, under the twilight ambient (and raising them to pool
+  // level blooms nearby facades). The additive ground pool is the house cue
+  // that reads at any albedo without bloom risk: two warm nose discs riding
+  // the shell (local −Z front), gated with the cones.
+  private readonly headPoolMat = makeHeadPoolMaterial(0xffe9c4, 0.45);
+  private readonly headPoolL = new THREE.Mesh(getContactGeometry(), this.headPoolMat);
+  private readonly headPoolR = new THREE.Mesh(getContactGeometry(), this.headPoolMat);
   private brakeHeat = 0;    // 0..1 brake-disc heat state (visual only)
   private lightsOn = false; // current setLightsOn gate (re-applied on GLB load)
   private heroExtras: HeroExtras | null = null;
@@ -219,6 +232,15 @@ export class Car {
   constructor(scene: THREE.Scene, private readonly vehicle: RapierVehicle) {
     this.buildMesh();
     this.setLivery(this.liveryId); // default scheme on the fallback shell too
+    // Nose head pools: flat discs ahead of the lenses, hidden until the mood
+    // gate opens them (setLightsOn). They ride the shell, so the pool tilts
+    // with the body attitude — the same hang as the contact disc.
+    this.headPoolL.position.set(-0.62, 0.08, -4.3);
+    this.headPoolR.position.set(0.62, 0.08, -4.3);
+    this.headPoolL.scale.set(1.1, 1, 2.8);
+    this.headPoolR.scale.set(1.1, 1, 2.8);
+    this.headPoolL.visible = this.headPoolR.visible = false;
+    this.group.add(this.headPoolL, this.headPoolR);
     scene.add(this.group);
     this.vehicle.renderPose(1, this.renderPos, this.scratchQuat);
     this.syncGroup();
@@ -651,8 +673,10 @@ export class Car {
     this.headMat.emissiveIntensity = on ? 1.05 : 0;
     this.headLightL.visible = on;
     this.headLightR.visible = on;
-    this.headLightL.intensity = on ? 110 : 0; // candela per lamp, not watts
-    this.headLightR.intensity = on ? 110 : 0;
+    this.headLightL.intensity = on ? 260 : 0; // candela per lamp, not watts
+    this.headLightR.intensity = on ? 260 : 0;
+    this.headPoolL.visible = on;
+    this.headPoolR.visible = on;
     this.heroExtras?.setLightsOn(on);
   }
 

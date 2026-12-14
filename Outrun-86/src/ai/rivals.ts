@@ -6,7 +6,16 @@ import { splitLightGeo, isLightMesh, type TrafficPlayer, type CivvySnap } from '
 import { getCarBank, type CarUnit } from '../cars/glbCars';
 import type { PhysicsWorld } from '../physics/world';
 import { RapierVehicle, type Controls } from '../physics/vehicle';
-import { getContactGeometry, makeCarContactMaterial } from '../world/lightPool';
+import { getContactGeometry, makeCarContactMaterial, makeHeadPoolMaterial } from '../world/lightPool';
+
+// Operator 2026-12-14: "the player and opponents cars should have real
+// lights." — the per-rival 90 cd cone reads nothing on asphalt (decay 1.5 vs
+// albedo ~0.06 ≈ 0.07 outgoing radiance at 10 m, under the twilight ambient),
+// and raising the cone to pool level blooms nearby facades. The additive
+// ground pool is the house cue that reads at any albedo without bloom risk:
+// one warm nose disc per rival, gated with the cone.
+const rivalHeadPoolMat = makeHeadPoolMaterial(0xffe9c4, 0.5);
+const _headPoolScale = new THREE.Vector3(1.2, 1, 3.0);
 import { applyLensShade, bakeBoxLampShade } from '../render/lensShade';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
 
@@ -410,6 +419,7 @@ export class RivalFleet {
    *  omnidirectional point light at the nose floods the rival's OWN rear deck
    *  from inside (white body patches in the first night shot). */
   private readonly headLights: THREE.SpotLight[] = [];
+  private headPoolInst: THREE.InstancedMesh | null = null;
   private readonly headLightTargets: THREE.Object3D[] = [];
   /** Per-car variant + slot index into that variant's instanced meshes. */
   private readonly variantOf: Uint8Array;
@@ -444,7 +454,7 @@ export class RivalFleet {
     // Round 5: one nose-mounted headlight cone per rival (dark + hidden until
     // the mood gate opens; place() rides each chassis pose, target included).
     for (let i = 0; i < count; i++) {
-      const l = new THREE.SpotLight(0xffe9c4, 0, 30, 0.5, 0.6, 1.6);
+      const l = new THREE.SpotLight(0xffe9c4, 0, 50, 0.46, 0.6, 1.25);
       // Layer 1 (world/roadside only) — same sourceless-roof-beam guard as
       // the hero rig: a rival's cone must not paint a neighbour's roofline.
       l.layers.set(1);
@@ -542,6 +552,12 @@ export class RivalFleet {
     this.shadowInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.shadowInst.frustumCulled = false; // instances move every frame
     scene.add(this.shadowInst);
+    // Head pools: hidden until the mood gate opens them (setLightsOn).
+    this.headPoolInst = new THREE.InstancedMesh(getContactGeometry(), rivalHeadPoolMat, count);
+    this.headPoolInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.headPoolInst.frustumCulled = false; // instances move every frame
+    this.headPoolInst.visible = false;
+    scene.add(this.headPoolInst);
 
     for (let i = 0; i < count; i++) {
       const personality = personalities?.[i % personalities.length] ?? 'steady';
@@ -971,6 +987,14 @@ export class RivalFleet {
       _off.set(0, -0.5, -14).applyQuaternion(_qBase);
       const lt = this.headLightTargets[idx];
       lt.position.set(x + _off.x, y + _off.y, z + _off.z);
+      // Ground pool ahead of the nose: same flat-to-chassis hang as the
+      // contact disc so banked corners keep the pool on the surface.
+      if (this.headPoolInst) {
+        _off.set(0, 0.08, -4.2).applyQuaternion(_qBase);
+        _p.set(x + _off.x, y + _off.y, z + _off.z);
+        _mShadow.compose(_p, _qBase, _headPoolScale);
+        this.headPoolInst.setMatrixAt(idx, _mShadow);
+      }
     }
     if (this.glb) {
       // GLB rivals: every material bucket shares the one car matrix, lamp
@@ -1017,12 +1041,15 @@ export class RivalFleet {
     for (const inst of this.glbHeadInsts) if (inst) inst.instanceMatrix.needsUpdate = true;
     for (const inst of this.glbTailInsts) if (inst) inst.instanceMatrix.needsUpdate = true;
     if (this.shadowInst) this.shadowInst.instanceMatrix.needsUpdate = true;
+    if (this.headPoolInst) this.headPoolInst.instanceMatrix.needsUpdate = true;
   }
 
   /** Round 5 mood gate (operator: headlights on players + opponents): the nose
-   *  point lights follow the same night/twilight gate as the hero's lamps. */
+   *  point lights follow the same night/twilight gate as the hero's lamps, and
+   *  the ground pools open with them. */
   setLightsOn(on: boolean): void {
-    for (const l of this.headLights) { l.visible = on; l.intensity = on ? 90 : 0; }
+    for (const l of this.headLights) { l.visible = on; l.intensity = on ? 200 : 0; }
+    if (this.headPoolInst) this.headPoolInst.visible = on;
   }
 
   dispose(): void {
@@ -1040,6 +1067,7 @@ export class RivalFleet {
     for (const g of this.lampGeos) g.dispose(); // fleet-owned split lens geos
     this.lampGeos.length = 0;
     for (const l of this.headLights) this.scene.remove(l);
+    if (this.headPoolInst) { this.scene.remove(this.headPoolInst); this.headPoolInst.dispose(); this.headPoolInst = null; }
     for (const t of this.headLightTargets) this.scene.remove(t);
     this.headLights.length = 0;
     this.headLightTargets.length = 0;

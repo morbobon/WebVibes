@@ -169,6 +169,10 @@ async function boot(): Promise<void> {
     // lights AND the rival fleet's (operator: headlights on players+opponents).
     car.setLightsOn(moodLightsOn(id));
     qr?.setRivalLights(moodLightsOn(id));
+    // Operator crop 2026-12-14 (nordic twilight): "would be nice with
+    // headlights..." — the civvy fleets' head pools ride the same gate.
+    traffic?.setLightsOn(moodLightsOn(id));
+    titleTraffic?.setLightsOn(moodLightsOn(id));
     // Operator crops 2026-12-14 (night city v1+v2): dark liveries silhouette
     // to pure black under the night rig, but a flat emissive fill "washed the
     // colors like turned-up ambient". Night response = albedo floor at load +
@@ -393,6 +397,9 @@ async function boot(): Promise<void> {
     titleTraffic = spine.def.id === 'drag'
       ? null
       : new TrafficFleet(scene, spine, { physics, civvyCount: TITLE_CIVVIES, groundCheck: (ch) => ring.hasChunk(ch) });
+    // The menu rides sunset on every track (titleMood), so the attract
+    // fleet's head pools open at spawn; applyMood re-gates on every switch.
+    titleTraffic?.setLightsOn(true);
   };
   let mp: MPClient | null = null;
   let tt: TimeTrial | null = null;
@@ -532,6 +539,10 @@ async function boot(): Promise<void> {
     // (rural cruise band, roadWidth-derived lanes/counts, light grid city-only).
     // (Championship rounds already line traffic up inside startRound.)
     if (spine.def.id !== 'drag' && !traffic) traffic = new TrafficFleet(scene, spine, { physics, groundCheck: (ch) => ring.hasChunk(ch) });
+    // applyMood ran before the race fleet existed (line 455); open the civvy
+    // head-pool gate now that the fleet is in place (same re-gate the rivals
+    // get at line 536).
+    traffic?.setLightsOn(moodLightsOn(spine.def.mood));
   };
 
   /** Championship: line up round N's race on its venue track (§6.2). */
