@@ -122,11 +122,10 @@ async function boot(): Promise<void> {
     // with a seam-safe crossfade; ≤6 instanced draws/chunk. Wind sway is one
     // shared-uniform float write in updateWind (zero per-frame allocations).
     if (def.id !== 'drag') group.add(buildVegetationChunk(def, sp, chunkIndex));
-    // Headlight-beam layer: car-light spots ride layer 1 (controller.ts /
-    // rivals.ts) so beams pool on road + roadside dressing only. Cars stay
-    // layer 0 and never catch a stray cone (operator: sourceless roof
-    // highlights beside the hero). Layer 0 stays on for camera visibility.
-    group.traverse((o) => o.layers.enable(1));
+    // (Round 6: the layer-1 enable here used to gate car beams — three.js has
+    // no per-object light layers, it only drops lights whose layers miss the
+    // camera's, so the gate silently killed the cones. Beams ride layer 0;
+    // cone geometry keeps neighbours' rooflines out of them.)
     return {
       group,
       colliders: [...road.colliders, ...terrain.colliders],

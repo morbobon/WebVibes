@@ -454,10 +454,12 @@ export class RivalFleet {
     // Round 5: one nose-mounted headlight cone per rival (dark + hidden until
     // the mood gate opens; place() rides each chassis pose, target included).
     for (let i = 0; i < count; i++) {
-      const l = new THREE.SpotLight(0xffe9c4, 0, 50, 0.46, 0.6, 1.25);
-      // Layer 1 (world/roadside only) — same sourceless-roof-beam guard as
-      // the hero rig: a rival's cone must not paint a neighbour's roofline.
-      l.layers.set(1);
+      // Round 6: the layer-1 gate did not gate per object — three.js drops a
+      // light whose layers miss the CAMERA's layers (gatherLights tests
+      // light.layers vs camera.layers only), so these cones never rendered.
+      // Back on layer 0; the neighbour-roof blob is cone geometry's job (the
+      // hero rig's converging tight cone covers the same ground).
+      const l = new THREE.SpotLight(0xffe9c4, 0, 50, 0.34, 0.35, 1.25);
       l.visible = false;
       const t = new THREE.Object3D();
       this.scene.add(l, t);
@@ -1048,7 +1050,7 @@ export class RivalFleet {
    *  point lights follow the same night/twilight gate as the hero's lamps, and
    *  the ground pools open with them. */
   setLightsOn(on: boolean): void {
-    for (const l of this.headLights) { l.visible = on; l.intensity = on ? 200 : 0; }
+    for (const l of this.headLights) { l.visible = on; l.intensity = on ? 90 : 0; }
     if (this.headPoolInst) this.headPoolInst.visible = on;
   }
 

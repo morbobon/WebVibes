@@ -182,13 +182,15 @@ export class Car {
   // the single centred cone became a PER-LAMP pair anchored on the lens
   // positions (±0.62), splayed outward so the cones graze the roadside
   // (trees/facades), with reach (65 m) tuned to read on props beyond the
-  // near-road pool. Round 6 boost (operator: "we used to have actual lights
-  // on the hero at least?"): 110 cd @ decay 1.5 landed under the twilight
-  // ambient, so the cones read as OFF; 260 cd @ decay 1.25 with a tighter
-  // 0.46 cone kisses trunks/facades/snow shoulders without the near field
-  // reaching the pinned bloom threshold (road at 3 m: ~0.3 radiance).
-  private readonly headLightL = new THREE.SpotLight(0xffe9c4, 0, 65, 0.46, 0.55, 1.25);
-  private readonly headLightR = new THREE.SpotLight(0xffe9c4, 0, 65, 0.46, 0.55, 1.25);
+  // near-road pool. Round 6 (operator: "we used to have actual lights on
+  // ... at least hero"): the cones were ON in the graph but the renderer
+  // dropped them (layer gate, see below). Restored on layer 0 and tuned by
+  // crop: 260 cd blew the near ribbon to white-sheet, 110 cd @ decay 1.25
+  // with a tight 0.32 cone / 0.35 penumbra kisses trunks, facades and snow
+  // shoulders while the near road stays ~0.5 — under the pinned bloom line,
+  // with the additive head pool carrying the road read underneath.
+  private readonly headLightL = new THREE.SpotLight(0xffe9c4, 0, 65, 0.32, 0.35, 1.25);
+  private readonly headLightR = new THREE.SpotLight(0xffe9c4, 0, 65, 0.32, 0.35, 1.25);
   private readonly headLightTargetL = new THREE.Object3D();
   private readonly headLightTargetR = new THREE.Object3D();
   // Operator 2026-12-14: "the player and opponents cars should have real
@@ -522,17 +524,22 @@ export class Car {
     // (trees, poles, facades) — not just the road strip under the car.
     this.headLightL.position.set(-0.62, 0.46, -2.2);
     this.headLightR.position.set(0.62, 0.46, -2.2);
-    this.headLightTargetL.position.set(-1.9, -0.5, -17);
-    this.headLightTargetR.position.set(1.9, -0.5, -17);
+    // Round 6 re-splay: CONVERGE slightly (inward targets), not outward. The
+    // outward splay + 0.46 half-angle reached neighbouring car roofs at 4–6 m
+    // ("highlight on the top of a car when there should be no light source").
+    this.headLightTargetL.position.set(-0.9, -0.5, -17);
+    this.headLightTargetR.position.set(0.9, -0.5, -17);
     this.headLightL.target = this.headLightTargetL;
     this.headLightR.target = this.headLightTargetR;
-    // Operator 2026-12-14 ("highlight on the top of a car when there should
-    // be no light source"): the splayed cones reached neighbouring car roofs
-    // at 4–6 m, painting sourceless specular blobs. Light LAYER 1 gates the
-    // beams to world/roadside geometry only (main.ts builder enables layer 1
-    // on every chunk); cars stay on layer 0 and never catch a stray beam.
-    this.headLightL.layers.set(1);
-    this.headLightR.layers.set(1);
+    // Round 6 ("we used to have actual lights on ... at least hero"): the
+    // layer-1 gate added in 9ecda84 did NOT gate beams per object — three.js
+    // collects a light only when light.layers.test(camera.layers) passes
+    // (WebGLRenderer gatherLights), and the camera rides layer 0 alone, so
+    // layers.set(1) made the renderer DROP the cones entirely: on in the
+    // scene graph, invisible on screen. Beams stay on layer 0; the roof
+    // blob is fixed by cone geometry (tight 0.38 half-angle, converging
+    // targets), which keeps a lane-neighbour's roofline outside the cone at
+    // 4–6 m while the road shoulders + roadside dressing still catch it.
     this.shell.add(body, cabin, hl, hr, tail, bumperF, bumperR, aero, exhaust, scoop,
       this.headLightL, this.headLightTargetL, this.headLightR, this.headLightTargetR);
     // Contact disc (operator 2026-12-14 round 3: cars "lacking ground
@@ -673,8 +680,8 @@ export class Car {
     this.headMat.emissiveIntensity = on ? 1.05 : 0;
     this.headLightL.visible = on;
     this.headLightR.visible = on;
-    this.headLightL.intensity = on ? 260 : 0; // candela per lamp, not watts
-    this.headLightR.intensity = on ? 260 : 0;
+    this.headLightL.intensity = on ? 110 : 0; // candela per lamp, not watts
+    this.headLightR.intensity = on ? 110 : 0;
     this.headPoolL.visible = on;
     this.headPoolR.visible = on;
     this.heroExtras?.setLightsOn(on);
