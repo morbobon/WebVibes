@@ -537,3 +537,27 @@ the memory was correct, and the regression was found and fixed
   instanced mesh — still one draw); wet-road rule untouched
   (`rainLevel` contract intact).
 
+### Handling follow-up — the friction-circle ceiling collapsed at α = 0
+### (operator 2026-12-15: "Car runs super slow like the handbrake is on") — landed
+
+- **Symptom:** the car could barely accelerate on a straight — the friction
+  circle was dead, so no drive transmitted.
+- **Cause:** the rework's `tireForceCurve` carried the Pacejka force RISE
+  itself (`x*(2-x)` parabolic branch) and was multiplied into
+  `frictionSlip` — so at α ≈ 0 (every straight) the ceiling collapsed to
+  ~0 instead of opening. The rise belongs to the solver: below the cap
+  Rapier supplies force = demand, so force-vs-slip stiffness emerges from
+  vehicle dynamics and the ceiling must stay 1.0 through the linear band.
+- **Why the landing sweep missed it:** it sets velocity via `setLinvel`
+  and measures β — it never accelerates from a standstill, so a dead
+  drive path is invisible to it. Accel runs are now part of the handling
+  verification.
+- **Fix:** `tireForceCurve` returns 1.0 for |α| ≤ slipPeak, then the
+  unchanged linear descent to `slipPost`. No other code touched.
+- **Verification (drag strip, dry asphalt):** arcade 0→30 m/s in 5.0 s
+  (42 m/s @ 8 s, rear slip ≤ 0.01, handbrake never latched); simulation
+  0→30 in 6.7 s (engineMul/vmax taper as designed); wet-city arcade
+  0→30 in 7.3 s. Cornering sweep re-run post-fix: full-lock at 15/30/50
+  m/s both profiles — max β ≤ 0.139, 0 flips, straight-line β 0.000;
+  tsc strict clean.
+

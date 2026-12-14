@@ -133,19 +133,21 @@ export const PROFILES: Record<HandlingId, HandlingProfile> = {
   },
 };
 
-/** Simplified Pacejka lateral-force curve, normalised 0..1: tangent
- *  stiffness at zero slip, parabolic rise into the peak at slipPeak, then a
- *  linear descent to the post-peak floor, flat beyond. The magic-formula
- *  shape (linear rise → peak ~5-10° → falling branch) without the
- *  sin/atan transcendental: branch-free, allocation-free, one call per wheel
- *  per step. Rapier's frictionSlip is the friction-circle ceiling, so scaling
- *  it by this curve IS the tire model. */
+/** Simplified Pacejka friction-CIRCLE CEILING, normalised 0..1: full (1.0)
+ *  across the linear band up to slipPeak, then a linear descent to the
+ *  post-peak floor, flat beyond. Below the cap Rapier's solver supplies
+ *  force = demand, so the force-vs-slip rise (stiff at 0, peak at slipPeak,
+ *  falling branch after) emerges from the vehicle dynamics — the ceiling
+ *  must NOT scale down with α. The first cut of this curve carried the
+ *  parabolic rise itself (x*(2-x)) and returned ~0 at α=0, killing the
+ *  friction circle on every straight — the car could transmit no drive and
+ *  ran "super slow like the handbrake is on" (operator 2026-12-15); the
+ *  lab sweep missed it because it sets velocity via setLinvel and never
+ *  accelerates from a standstill. Branch-free, allocation-free, one call
+ *  per wheel per step. */
 function tireForceCurve(slipAbs: number, p: HandlingProfile): number {
   const pk = p.slipPeak;
-  if (slipAbs <= pk) {
-    const x = slipAbs / pk;
-    return x * (2 - x);             // stiff at 0, flattens into the peak
-  }
+  if (slipAbs <= pk) return 1;
   const x = Math.min(1, (slipAbs - pk) / (pk * 3));
   return 1 - (1 - p.slipPost) * x;  // falling branch → floor
 }
