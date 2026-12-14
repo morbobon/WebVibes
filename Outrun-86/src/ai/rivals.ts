@@ -462,6 +462,14 @@ export class RivalFleet {
       const l = new THREE.SpotLight(0xffe9c4, 0, 50, 0.34, 0.35, 1.25);
       l.visible = false;
       const t = new THREE.Object3D();
+      // Operator crop 2026-12-14 ("the lights are pointing backward"): a
+      // SpotLight aims at its OWN .target, which defaults to a detached
+      // Object3D parked at the world origin. Without this link every cone in
+      // the field lit toward (0,0,0) instead of the nose-forward target
+      // place() drives each frame — far from the origin the 50 m cutoff
+      // killed the beam outright, near it the pool landed behind/beside the
+      // car. Top-down arrow probe (2026-12-14): aim·travel = −0.99.
+      l.target = t;
       this.scene.add(l, t);
       this.headLights.push(l);
       this.headLightTargets.push(t);

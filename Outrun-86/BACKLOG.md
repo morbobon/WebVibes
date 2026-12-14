@@ -193,3 +193,36 @@ the memory was correct, and the regression was found and fixed
   wedge, pools, no sheet/roof blobs), night mountains + sunset bay
   frames, desert day gate shut, seven-track soak 0 errors / all
   finite, tsc clean.
+
+### Cone-target bug (operator crop 2026-12-14: "the lights are pointing backward") — fixed
+
+- **Symptom:** rival light patches read beside/behind the cars at every
+  grid. Seven-track sweep: streak present on ALL tracks, including the
+  closed-gate moods (overcast, day) — the mood gate only closes pools +
+  cones, never the emissive lens insts.
+- **Diagnosis (top-down arrow probe):** rendered the car from above with
+  one arrow per rig vector (nose / pool / spot-aim / head-lens / tail-
+  lens / tangent / travel). Dots vs travel: nose +1, pool +1, head-lens
+  +1, tail-lens −1, tangent +1 — all aligned; the single outlier was
+  **spot-aim ·travel = −0.99**. Every rival SpotLight aimed at three's
+  default detached target Object3D parked at the world origin: the rig
+  builds a per-car target, drives it in `place()`, adds it to the scene,
+  but never assigned `l.target = t`. Far from the origin the 50 m cutoff
+  killed the beam outright; near it the pool landed behind/beside the
+  car. One-line fix in `rivals.ts` (`l.target = t`): aim·travel +1/+1/+1
+  after, beam wedges forward of the noses in grid + driving frames. The
+  hero rig was never affected (its targets ride the shell, assigned).
+- **Still open (operator decision):** the white slash across rivals'/
+  civvies' rear glass = the ungated wide emissive nose-lens insts
+  (emissiveIntensity 1.05, never mood-gated) seen through the
+  see-through shell glass (folded 0.62, no interior) from the chase cam;
+  the glossy-black shells add a probe-reflection streak of the same glow
+  that survives lens-hiding. The hero escapes it twice over: its lens
+  emissive IS mood-gated (1.05 ↔ 0, controller.ts setLightsOn) and its
+  lens is a small low flush box (y 0.47, z −1.78) vs the models' wide
+  Optics clusters at z ≈ −2.2. Options on the table: gate the rival/civvy
+  lens insts with the mood gate (hero parity), cull nose lenses when the
+  chase cam sits behind the tail plane (degenerate zero-scale matrix,
+  the traffic brake-swap trick), or both.
+- **Verification:** tsc clean; seven-track soak 0 errors / all finite;
+  draw budget unchanged (the target is an Object3D — no new geometry).
