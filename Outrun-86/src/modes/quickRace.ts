@@ -29,8 +29,12 @@ export interface RaceFleet {
    *  AI rivals' contact pass reads; remote fleets ignore it. The optional 6th
    *  carries the live civvy snapshots (traffic.civilians — structural, zero
    *  copies) the AI fleet's CIVVY-AWARE avoidance scan reads; remote fleets
-   *  ignore it (fewer params stay assignable). */
-  update(dt: number, playerArc: number, playerSpeed: number, racing: boolean, player?: TrafficPlayer, civvies?: readonly CivvySnap[]): void;
+   *  ignore it (fewer params stay assignable). The optional 7th is the camera
+   *  position (player-pool light unification): the AI fleet's rear-lens cull
+   *  hides each rival's front lens card when the camera sits behind its tail
+   *  plane; remote fleets ignore it. */
+  update(dt: number, playerArc: number, playerSpeed: number, racing: boolean, player?: TrafficPlayer, civvies?: readonly CivvySnap[],
+         cam?: { x: number; y: number; z: number }): void;
   /** Round 5 mood gate (AI fleets only): nose headlight point lights follow
    *  the same night/twilight gate as the hero's; remote fleets ignore it. */
   setLightsOn?(on: boolean): void;
@@ -111,11 +115,12 @@ export class QuickRace {
    * network buffer while everyone is held; the AI field holds its brakes on
    * the grid); feeding happens once racing.
    */
-  update(dt: number, playerArc: number, playerSpeed: number, player?: TrafficPlayer, civvies?: readonly CivvySnap[]): void {
+  update(dt: number, playerArc: number, playerSpeed: number, player?: TrafficPlayer, civvies?: readonly CivvySnap[],
+         cam?: { x: number; y: number; z: number }): void {
     this.director.update(dt);
     this.syncRivals();
     const racing = this.director.phase === 'racing';
-    this.fleet.update(dt, playerArc, playerSpeed, racing, player, civvies);
+    this.fleet.update(dt, playerArc, playerSpeed, racing, player, civvies, cam);
     if (!racing) return;
     this.director.feed(this.playerState, playerArc);
     this.fleet.rivals.forEach((r, i) => this.director.feed(this.rivalStates[i], r.s));

@@ -877,12 +877,12 @@ async function boot(): Promise<void> {
         // copies): the rival fleet's CIVVY-AWARE scan reads them one frame
         // stale (traffic.update runs below) — gates are metres-wide, invisible.
         qr.update(dt, playerArc(), vehicle.forwardSpeed, trafficPlayer,
-          traffic ? traffic.civiliansView : undefined);
+          traffic ? traffic.civiliansView : undefined, camera.position);
       } else if (tt && mode === 'drive') {
         tt.update(dt, playerArc(), playerPos, car.renderYaw, vehicle.forwardSpeed);
       }
       if (drag) drag.update(dt, playerArc());
-      if (traffic) traffic.update(dt, trafficPlayer);
+      if (traffic) traffic.update(dt, trafficPlayer, undefined, camera.position);
       // Week 7 — 20 Hz snapshot relay off the fixed sim clock (TDD §6): the
       // accumulator keeps the send rate steady through frame hitches.
       if (mp) {
@@ -903,7 +903,7 @@ async function boot(): Promise<void> {
       const wantPads = touch.enabled && (mode === 'drive' || mode === 'result');
       if (wantPads !== padsShown) { padsShown = wantPads; touch.setVisible(wantPads); }
 
-      car.applyRenderPose(alpha);
+      car.applyRenderPose(alpha, camera.position);
       // Reflection probe sweep (one face/frame; PMREM swap on completion).
       reflectProbe?.update(frameDt, car.renderPos);
       if (mode === 'title') {

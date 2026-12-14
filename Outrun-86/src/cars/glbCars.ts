@@ -44,6 +44,10 @@ import { applyLensShade, bakeClusterShade } from '../render/lensShade';
 export interface CarUnitMesh {
   geo: THREE.BufferGeometry;
   mat: THREE.Material;
+  /** True when this merged bucket is the model's own lens GLASS — stripped
+   *  from the body and re-instanced as a bright emissive card by the fleets
+   *  (player-pool light unification). Set at load by isLightLensNode. */
+  lens?: boolean;
 }
 
 export interface CarUnit {
@@ -144,6 +148,32 @@ export function foldGlass(mat: THREE.Material): THREE.Material {
   return mat;
 }
 
+// Player-pool light unification (operator: "always strip that headlight mesh
+// out of the body and re-instance the extracted triangles as a bright emissive
+// card"). Merged units lose node identity, so lens classification is captured
+// HERE at load: walk each mesh's ancestor chain — the semantic group names
+// (M_LightGlass_OuterRed / M_LightGlassNormal_OuterClear) survive GLTFLoader
+// sanitisation even when the material names are opaque (the Porsche 991 phong
+// export). Conservative by design: additive glow cards (alphaadd) and the
+// structural light bucket (LightBucket) are housing/volumes, not lens glass —
+// excluded. Probe-verified 2026-12-14 (glb-lensscan): porsche 3 LENS + 1
+// BLOCK; delorean 8 BLOCK (alphaadd glow); traffic packs + gallo 0 hits (the
+// material-name regex path in the fleets is untouched for those).
+const LENS_NODE_RE = /light_?glass|outer_?clear|outer_?red/i;
+const LENS_BLOCK_RE = /light_?bucket|alpha_?add/i;
+
+/** True when `o` (or an ancestor) is a lens-GROUP node — the triangles under
+ *  it are the car's own lens glass, destined for the emissive card path. */
+export function isLightLensNode(o: THREE.Object3D): boolean {
+  for (let n: THREE.Object3D | null = o; n; n = n.parent) {
+    const name = n.name || '';
+    if (!name) continue;
+    if (LENS_BLOCK_RE.test(name)) return false;
+    if (LENS_NODE_RE.test(name)) return true;
+  }
+  return false;
+}
+
 interface UnitSpec {
   nodes: THREE.Object3D[];      // meshes to bake
   front: THREE.Vector3 | null;  // resolved world-space front dir (XZ)
@@ -155,8 +185,13 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
   const meshes = bake(spec.nodes);
   // group by material uuid → one merged geo per material
   const groups = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  // lens-tag pass (isLightLensNode): a material whose source mesh sat under a
+  // lens group IS the car's lens glass — the fleets strip it from the body and
+  // re-instance the triangles as a bright emissive card (player-pool rule).
+  const lensMats = new Set<THREE.Material>();
   for (const m of meshes) {
     const mat = foldGlass(m.material as THREE.Material);
+    if (isLightLensNode(m)) lensMats.add(mat);
     const g = m.geometry.clone();
     g.applyMatrix4(m.matrixWorld);
     const ng = g.index ? g.toNonIndexed() : g;
@@ -175,7 +210,7 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
     for (const g of geos) if (!same.includes(g)) g.dispose();
     const merged = same.length === 1 ? same[0] : mergeGeometries(same, false);
     if (!merged) { for (const g of same) g.dispose(); continue; }
-    entries.push({ geo: merged, mat });
+    entries.push({ geo: merged, mat, lens: lensMats.has(mat) });
   }
   // scale by the extent along the resolved front axis, yaw to −Z, ground, centre
   const dir = spec.front ?? new THREE.Vector3(0, 0, -1);

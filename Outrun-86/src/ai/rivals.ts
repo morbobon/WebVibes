@@ -370,6 +370,9 @@ const _upAxis = new THREE.Vector3(0, 1, 0);
 const _p = new THREE.Vector3();
 const _off = new THREE.Vector3();
 const _one = new THREE.Vector3(1, 1, 1);
+// Rear-lens cull (player-pool light unification): pre-built degenerate matrix
+// for a hidden head-lens instance — zero scale collapses the card to a point.
+const _mZero = new THREE.Matrix4().makeScale(0, 0, 0);
 // Contact-pool scratch (operator 2026-12-14 round 3): unit disc scaled to a
 // rival footprint; one Matrix4 + one scale vector, zero per-frame alloc.
 // Round 4: widened so the dark margin clears the body for the shallow camera.
@@ -412,6 +415,9 @@ export class RivalFleet {
    *  shaded as lamps — same split the traffic fleet uses) + fleet-owned geos. */
   private readonly glbHeadInsts: (THREE.InstancedMesh | null)[] = [];
   private readonly glbTailInsts: (THREE.InstancedMesh | null)[] = [];
+  /** Rear-lens cull: last frame's camera position (update stores it; null =
+   *  no camera info → no cull). Structural reference, zero-alloc. */
+  private camPos: { x: number; y: number; z: number } | null = null;
   private readonly lampGeos: THREE.BufferGeometry[] = [];
   /** Round 5: real headlight lights — one CONE (spot) per rival at the nose,
    *  gated by the night/twilight mood like the hero's (operator: "add actual
@@ -482,8 +488,11 @@ export class RivalFleet {
           // The model's own light buckets ride the emissive lamp insts below
           // (operator round 5: opponents' cars need lights) — not the pack's
           // dark lens material. Detailed GLBs (the Porsche) name them
-          // headlight_*/taillight_*; the clean traffic pack Optics_*.
-          if (isLightMesh(e.mat.name, RIVAL_LIGHT_HEAD_RE) ||
+          // headlight_*/taillight_*; the clean traffic pack Optics_*. The
+          // lens tag (isLightLensNode at bank load) catches lens glass whose
+          // MATERIAL name is opaque — the 991 phong export's SG numbers.
+          if (e.lens ||
+              isLightMesh(e.mat.name, RIVAL_LIGHT_HEAD_RE) ||
               isLightMesh(e.mat.name, RIVAL_LIGHT_TAIL_RE)) continue;
           const inst = new THREE.InstancedMesh(e.geo, e.mat, perVariant[vi]);
           inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -684,7 +693,9 @@ export class RivalFleet {
     return d;
   }
 
-  update(dt: number, playerArc: number, playerSpeed: number, racing: boolean, player?: TrafficPlayer, civvies?: readonly CivvySnap[]): void {
+  update(dt: number, playerArc: number, playerSpeed: number, racing: boolean, player?: TrafficPlayer, civvies?: readonly CivvySnap[],
+         cam?: { x: number; y: number; z: number }): void {
+    this.camPos = cam ?? null; // rear-lens cull reference (stored, not copied)
     void player;      // PHYSICS-AI: contact is the solver's job now (chassis
     void playerSpeed; // colliders) — the MOTION scripted pass is retired.
     // `civvies` (optional, structural CivvySnap view of the traffic fleet —
@@ -977,6 +988,20 @@ export class RivalFleet {
     const y = t.y - r.veh.rideDrop;
     const z = t.z;
 
+    // Rear-lens cull (player-pool light unification): the bright front lens
+    // card must not bleed through the see-through shell glass when the camera
+    // sits behind the car's tail plane — the occlusion artifact behind the
+    // "lights are pointing backward" read. Project cam−car onto the chassis
+    // forward (local −Z nose); cull when the camera is past the tail plane
+    // (rivals are 4.5 m: rear at +2.25 + margin). No camera → never cull.
+    let cullHead = false;
+    if (this.camPos) {
+      _off.set(0, 0, -1).applyQuaternion(_qBase);
+      const proj = (this.camPos.x - x) * _off.x + (this.camPos.y - y) * _off.y
+        + (this.camPos.z - z) * _off.z;
+      cullHead = proj < -2.4;
+    }
+
     _p.set(x, y, z);
     _m.compose(_p, _qBase, _one);
     // Contact disc first: _p/_qBase are still the car's own pose here (the
@@ -1010,14 +1035,14 @@ export class RivalFleet {
       // GLB rivals: every material bucket shares the one car matrix, lamp
       // lenses included (the model's own Optics triangles, emissive-shaded).
       for (const inst of this.glbInsts[v]) inst.setMatrixAt(slot, _m);
-      this.glbHeadInsts[v]?.setMatrixAt(slot, _m);
+      this.glbHeadInsts[v]?.setMatrixAt(slot, cullHead ? _mZero : _m);
       this.glbTailInsts[v]?.setMatrixAt(slot, _m);
       return;
     }
     this.bodyInsts[v].setMatrixAt(slot, _m);
     this.glassInsts[v].setMatrixAt(slot, _m);
     this.trimInst!.setMatrixAt(idx, _m);
-    this.headInst!.setMatrixAt(idx, _m);
+    this.headInst!.setMatrixAt(idx, cullHead ? _mZero : _m);
     this.tailInst!.setMatrixAt(idx, _m);
 
     _qSpin.setFromAxisAngle(_xAxis, r.wheelSpin);

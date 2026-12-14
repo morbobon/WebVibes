@@ -289,7 +289,7 @@ export class Car {
     this.brakeHeat += ((input.brake ? 1 : 0) - this.brakeHeat) * (1 - Math.exp(-heatRate * dt));
   }
 
-  applyRenderPose(alpha: number): void {
+  applyRenderPose(alpha: number, cam?: THREE.Vector3): void {
     this.vehicle.renderPose(alpha, this.renderPos, this.scratchQuat);
     // Teleport guard: any respawn (manual R or auto-reset) snaps attitude flat.
     if (this.lastRenderPos.lengthSq() === 0
@@ -305,6 +305,23 @@ export class Car {
     // Body shell carries the attitude offset; wheels stay on the physics pose.
     this.shell.quaternion.setFromAxisAngle(AXIS_Z, this.roll);
     this.shell.quaternion.multiply(this.pitchQuat.setFromAxisAngle(AXIS_X, this.pitch));
+
+    // Player-pool light unification — rear-lens cull: when the camera sits
+    // behind the hero's tail plane the bright front lens card must not bleed
+    // through the see-through cabin glass (the occlusion artifact behind the
+    // "lights are pointing backward" read — the fleets bake the same rule in
+    // place()). renderYaw heading: forward = (−sin yaw, −cos yaw); the tail
+    // plane is +2.2 m behind centre (4.4 m body) + margin. Optional cam:
+    // one-shot refreshes and pre-boot calls skip it (card stays visible).
+    if (cam) {
+      const lens = this.heroExtras?.headLens;
+      if (lens) {
+        const fx = -Math.sin(this.renderYaw);
+        const fz = -Math.cos(this.renderYaw);
+        const proj = (cam.x - this.renderPos.x) * fx + (cam.z - this.renderPos.z) * fz;
+        lens.visible = proj >= -2.35;
+      }
+    }
 
     // Wheel transforms straight off the controller (TDD §5.1).
     const vc = this.vehicle.controller;

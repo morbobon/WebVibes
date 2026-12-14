@@ -336,7 +336,10 @@ export function splitLightGeo(unit: CarUnit, tail: boolean, re: RegExp): THREE.B
   const pos: number[] = [];
   const nor: number[] = [];
   for (const e of unit.meshes) {
-    if (!isLightMesh(e.mat.name, re)) continue;
+    // lens-tag OR material-name regex: the tag catches opaque-named lens
+    // glass (the Porsche phong groups carry no light-ish material name);
+    // the regex keeps the clean packs' Optics path working verbatim.
+    if (!(e.lens || isLightMesh(e.mat.name, re))) continue;
     const g = e.geo;
     const p = g.attributes.position;
     const n = g.attributes.normal;
@@ -425,6 +428,10 @@ const _p = new THREE.Vector3();
 const _off = new THREE.Vector3();
 const _one = new THREE.Vector3(1, 1, 1);
 const _zero = new THREE.Vector3(0, 0, 0); // hidden tail slot: degenerate scale
+// Rear-lens cull (player-pool light unification): the degenerate MATRIX for a
+// hidden head-lens instance — pre-built so the tail swap below keeps _m for
+// its real-matrix writes (the zero-scale Vector3 pattern, one instance up).
+const _mZero = new THREE.Matrix4().makeScale(0, 0, 0);
 // Contact-pool scratch (operator 2026-12-14 round 3): the unit disc scaled to
 // a car footprint; one Matrix4 + one scale vector, zero per-frame alloc.
 const _mShadow = new THREE.Matrix4();
@@ -495,6 +502,10 @@ export class TrafficFleet {
   private shadowInst: THREE.InstancedMesh | null = null;
   private headPoolInst: THREE.InstancedMesh | null = null;
   private headPoolOn = false;
+  /** Rear-lens cull: last frame's camera position (update stores it; null =
+   *  no camera info — title fleet, menu refresh — so no cull). Structural
+   *  reference, zero-alloc. */
+  private camPos: { x: number; y: number; z: number } | null = null;
   /** Per-car variant + slot index into that variant's instanced meshes. */
   private readonly variantOf: Uint8Array;
   private readonly slotOf: Int32Array;
@@ -535,7 +546,7 @@ export class TrafficFleet {
         for (const e of unit.meshes) {
           // Light buckets ride their own emissive insts below (the model's
           // own lens triangles, shaded as lights) — not as plain body buckets.
-          if (isLightMesh(e.mat.name, PACK_LIGHT_RE)) continue;
+          if (e.lens || isLightMesh(e.mat.name, PACK_LIGHT_RE)) continue;
           const inst = new THREE.InstancedMesh(e.geo, e.mat, perVariant[vi]);
           inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
           inst.frustumCulled = false; // instances move every frame
@@ -758,7 +769,9 @@ export class TrafficFleet {
     return d;
   }
 
-  update(dt: number, player?: TrafficPlayer, center?: number): void {
+  update(dt: number, player?: TrafficPlayer, center?: number,
+         cam?: { x: number; y: number; z: number }): void {
+    this.camPos = cam ?? null; // rear-lens cull reference (stored, not copied)
     this.phaseT += dt;
     const st = this.state();
     redMat.emissiveIntensity = st === 'red' ? 4 : 0.12;
@@ -1007,6 +1020,19 @@ export class TrafficFleet {
     const q = c.veh.chassis.rotation();
     _qBase.set(q.x, q.y, q.z, q.w);
     const x = t.x, y = t.y - c.veh.rideDrop, z = t.z;
+    // Rear-lens cull (player-pool light unification): the bright front lens
+    // must not bleed through the see-through shell glass when the camera sits
+    // behind the car's tail plane — the occlusion artifact behind the "lights
+    // are pointing backward" read. Project cam−car onto the chassis forward
+    // (local −Z nose); cull when the camera is past the tail plane (+2.2 m
+    // template rear + margin). No camera (title fleet) → never cull.
+    let cullHead = false;
+    if (this.camPos) {
+      _off.set(0, 0, -1).applyQuaternion(_qBase);
+      const proj = (this.camPos.x - x) * _off.x + (this.camPos.y - y) * _off.y
+        + (this.camPos.z - z) * _off.z;
+      cullHead = proj < -2.35;
+    }
     _p.set(x, y, z);
     _m.compose(_p, _qBase, _one);
     // Contact disc first: _p/_qBase are still the car's own pose here (the
@@ -1058,14 +1084,21 @@ export class TrafficFleet {
     // baked per variant (measured Optics clusters) in per-variant meshes,
     // instance = the car's slot; procedural path: shared geo rides _m as-is.
     if (this.glb) {
-      this.headInsts[v].setMatrixAt(slot, _m);
+      this.headInsts[v].setMatrixAt(slot, cullHead ? _mZero : _m);
       const tailOn = c.brake ? this.tailBrightInsts[v] : this.tailDimInsts[v];
       const tailOff = c.brake ? this.tailDimInsts[v] : this.tailBrightInsts[v];
       tailOn.setMatrixAt(slot, _m);
       _m.compose(_p, _qBase, _zero);
       tailOff.setMatrixAt(slot, _m);
     } else {
-      this.headInst!.setMatrixAt(i, _m);
+      // Procedural lamps ride the CAR matrix — the wheel loop above left _m
+      // as the last wheel's compose (latent defect: the bank loads in
+      // practice, but the fallback must not stamp bars onto a spinning
+      // wheel). Recompose before the writes; the rivals' place() orders the
+      // same writes ahead of its wheel loop.
+      _p.set(x, y, z);
+      _m.compose(_p, _qBase, _one);
+      this.headInst!.setMatrixAt(i, cullHead ? _mZero : _m);
       const tailOn = c.brake ? this.tailBrightInst! : this.tailDimInst!;
       const tailOff = c.brake ? this.tailDimInst! : this.tailBrightInst!;
       tailOn.setMatrixAt(i, _m);

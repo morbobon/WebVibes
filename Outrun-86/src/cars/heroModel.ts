@@ -3,8 +3,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeGrainTexture } from '../render/textures';
-import { applyLensShade, bakeBoxLampShade } from '../render/lensShade';
-import { foldGlass, type CarUnitMesh } from './glbCars';
+import { applyLensShade, bakeBoxLampShade, bakeClusterShade } from '../render/lensShade';
+import { foldGlass, isLightLensNode, type CarUnitMesh } from './glbCars';
 import { registerCarPaint } from './carFill';
 
 // Phase 8 / direction (b): the hero car is a real asset (BlendSwap Audi R8 LMS,
@@ -100,6 +100,10 @@ export interface HeroCar {
 export interface HeroExtras {
   /** Detail meshes in car-shell space — add to the body shell group. */
   readonly group: THREE.Group;
+  /** Player-pool light unification: the extracted head-lens card (generic
+   *  GLB path only) — the controller's rear-cull hides it when the camera
+   *  sits behind the tail plane. Undefined on rigs without lens cards. */
+  readonly headLens?: THREE.Object3D;
   /** Headlight gate: added lenses + the GLB's own front lamps. */
   setLightsOn(on: boolean): void;
   /** Exhaust-tip heat glow, 0..1 (emissive only — no particles). */
@@ -976,6 +980,36 @@ function mergeByMaterial(meshes: THREE.Mesh[]): CarUnitMesh[] {
   return out;
 }
 
+/** Split normalized lens geos head/tail at z = ±0.8 (template space, front
+ *  −Z) — the fleets' splitLightGeo thresholds — and bake the round-7 lens
+ *  falloff (centre 100% → corners 75%) into the card triangles. Merge output
+ *  is non-indexed: triangles are sequential, no index lookup needed. */
+function splitLensTris(entries: CarUnitMesh[], tail: boolean): THREE.BufferGeometry | null {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  for (const e of entries) {
+    const g = e.geo;
+    const p = g.attributes.position;
+    const n = g.attributes.normal;
+    const count = p.count;
+    for (let t = 0; t + 2 < count; t += 3) {
+      const zc = (p.getZ(t) + p.getZ(t + 1) + p.getZ(t + 2)) / 3;
+      if (tail ? zc <= 0.8 : zc >= -0.8) continue;
+      for (const v of [t, t + 1, t + 2]) {
+        pos.push(p.getX(v), p.getY(v), p.getZ(v));
+        if (n) nor.push(n.getX(v), n.getY(v), n.getZ(v));
+      }
+    }
+  }
+  if (pos.length === 0) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  if (nor.length === pos.length) g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  else g.computeVertexNormals();
+  bakeClusterShade(g);
+  return g;
+}
+
 export async function loadHeroCarGeneric(url: string): Promise<HeroCar> {
   const loader = new GLTFLoader();
   const gltf = await loader.loadAsync(url);
@@ -1001,9 +1035,17 @@ export async function loadHeroCarGeneric(url: string): Promise<HeroCar> {
   const wheelMeshes = new Set<THREE.Object3D>();
   for (const w of wheelRoots) w.node.traverse((o) => wheelMeshes.add(o));
   const bodyMeshes: THREE.Mesh[] = [];
+  // Player-pool light unification (operator: "always strip that headlight
+  // mesh out of the body and re-instance the extracted triangles as a bright
+  // emissive card"): lens glass rides OUT of the body merge into its own card
+  // path below. The ancestor-name walk (isLightLensNode) is the bank builder's
+  // exact detector — the Porsche's phong SG material names carry no light
+  // semantics; the M_LightGlass_* group names do.
+  const lensMeshes: THREE.Mesh[] = [];
   root.traverse((o) => {
     const m = o as THREE.Mesh;
-    if (m.isMesh && !wheelMeshes.has(m)) bodyMeshes.push(m);
+    if (!m.isMesh || wheelMeshes.has(m)) return;
+    (isLightLensNode(m) ? lensMeshes : bodyMeshes).push(m);
   });
 
   // ── bake + merge per group, in world space ──
@@ -1083,6 +1125,46 @@ export async function loadHeroCarGeneric(url: string): Promise<HeroCar> {
     w.radius = -bottom;
   }
 
+  // ── player-pool light unification: the extracted lens glass rides the
+  // IDENTICAL step+shift matrices as the body (one normalisation contract —
+  // the cards can never drift off the bodywork), then the z-split at ±0.8
+  // separates head from tail exactly like the fleets' splitLightGeo. Card
+  // materials mirror rivals.ts rivalHeadMat / rivalTailMat — KEEP IN SYNC:
+  // the player pool speaks one light language (cool-white head tint / red
+  // tail, 1.05 emissive = the faint-bloom band under the pinned 1.0
+  // threshold, round-7 lens falloff baked above + injected here). +2 draws
+  // to the hero budget (head + tail cards); assets without lens-named
+  // groups ride the old body-merge path untouched (no cards).
+  const lensEntries = lensMeshes.length > 0 ? mergeByMaterial(lensMeshes) : [];
+  for (const e of lensEntries) {
+    e.geo.applyMatrix4(step);
+    e.geo.applyMatrix4(shift);
+  }
+  const headLensGeo = splitLensTris(lensEntries, false);
+  const tailLensGeo = splitLensTris(lensEntries, true);
+  let headLensMesh: THREE.Mesh | null = null;
+  if (headLensGeo) {
+    const m = new THREE.MeshStandardMaterial({
+      color: 0x1a2028, metalness: 0.2, roughness: 0.12,
+      emissive: 0xcfe6ff, emissiveIntensity: 1.05,
+    });
+    applyLensShade(m);
+    m.userData.shared = true;
+    headLensMesh = new THREE.Mesh(headLensGeo, m);
+    headLensMesh.userData.shared = true;
+  }
+  let tailLensMesh: THREE.Mesh | null = null;
+  if (tailLensGeo) {
+    const m = new THREE.MeshStandardMaterial({
+      color: 0x33060a, metalness: 0.2, roughness: 0.3,
+      emissive: 0xff2233, emissiveIntensity: 1.05,
+    });
+    applyLensShade(m);
+    m.userData.shared = true;
+    tailLensMesh = new THREE.Mesh(tailLensGeo, m);
+    tailLensMesh.userData.shared = true;
+  }
+
   // Factory livery: a no-op binding (id/cycle track, set/setPaint inert) so
   // the controller's livery contract holds without restyling the asset.
   const livery: HeroLivery = {
@@ -1093,9 +1175,17 @@ export async function loadHeroCarGeneric(url: string): Promise<HeroCar> {
   };
   const extras: HeroExtras = {
     group: new THREE.Group(),
-    setLightsOn(): void { /* the GLB carries its own lamp materials */ },
+    headLens: headLensMesh ?? undefined,
+    setLightsOn(): void {
+      // The lens cards ride ALWAYS-ON, mirroring the rival fleet's lamp
+      // insts (setLightsOn there gates the nose cones + ground pools only) —
+      // the player pool shares one light language. The rear-cull owns the
+      // head card's visibility per frame (controller.applyRenderPose).
+    },
     setExhaustHeat(): void { /* no added tips on the factory asset */ },
   };
+  if (headLensMesh) extras.group.add(headLensMesh);
+  if (tailLensMesh) extras.group.add(tailLensMesh);
   const wheels: HeroWheel[] = wheelEntries.map((w) => ({
     center: w.center!,
     mats: w.mats,

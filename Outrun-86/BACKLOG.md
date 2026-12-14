@@ -212,18 +212,20 @@ the memory was correct, and the regression was found and fixed
   car. One-line fix in `rivals.ts` (`l.target = t`): aim·travel +1/+1/+1
   after, beam wedges forward of the noses in grid + driving frames. The
   hero rig was never affected (its targets ride the shell, assigned).
-- **Still open (operator decision):** the white slash across rivals'/
-  civvies' rear glass = the ungated wide emissive nose-lens insts
-  (emissiveIntensity 1.05, never mood-gated) seen through the
-  see-through shell glass (folded 0.62, no interior) from the chase cam;
-  the glossy-black shells add a probe-reflection streak of the same glow
-  that survives lens-hiding. The hero escapes it twice over: its lens
-  emissive IS mood-gated (1.05 ↔ 0, controller.ts setLightsOn) and its
-  lens is a small low flush box (y 0.47, z −1.78) vs the models' wide
-  Optics clusters at z ≈ −2.2. Options on the table: gate the rival/civvy
-  lens insts with the mood gate (hero parity), cull nose lenses when the
-  chase cam sits behind the tail plane (degenerate zero-scale matrix,
-  the traffic brake-swap trick), or both.
+- **See-through-glass bleed — closed by the light-unification entry
+  below.** The white slash across rivals'/civvies' rear glass was the
+  ungated wide emissive nose-lens insts (emissiveIntensity 1.05, never
+  mood-gated) seen through the see-through shell glass (folded 0.62, no
+  interior) from the chase cam. CORRECTION (2026-12-14, unification pass):
+  an earlier note here claimed the hero "escapes it twice over" via a
+  mood-gated lens emissive + a small flush box — wrong on the generic GLB
+  path: setLightsOn was a no-op there ("the GLB carries its own lamp
+  materials") and the Porsche's lens is a full-size cluster, not a flush
+  box. The residual slash on a chase frame AFTER the cull landed is sky
+  specular on the glossy glass, not lens glow: with every camera-behind
+  rival's head-lens instance verified zero-scaled in that frame, no lens
+  emissive can reach the pixel. Fix = the rear-lens cull + always-on card
+  treatment in the unification entry below.
 - **Verification:** tsc clean; seven-track soak 0 errors / all finite;
   draw budget unchanged (the target is an Object3D — no new geometry).
 
@@ -250,3 +252,54 @@ the memory was correct, and the regression was found and fixed
   reverseVmax); release → coasts (−3.42). HUD prints the speed magnitude, so the
   negative sign doesn't break it. Seven-track soak 0 errors / all finite; tsc
   clean; zero per-frame allocation (scalars + one preallocated revRamp field).
+
+### Player-pool light unification + rear-lens cull (operator: "always strip that headlight mesh out of the body and re-instance the extracted triangles as a bright emissive card") — landed
+
+- **Directive:** hero + rivals share ONE light language — strip the model's
+  own lens glass out of the merged body and re-instance the extracted
+  triangles as a bright emissive card. Paired with a rear-lens cull so the
+  bright front card can never bleed through the see-through shell glass
+  from behind (the occlusion half of the "lights are pointing backward"
+  read; the beam-direction half was the cone-target fix above).
+- **Detection at bank load (`glbCars.ts`):** merged units lose node
+  identity, so `isLightLensNode` walks the ancestor chain at load — the
+  semantic group names (`M_LightGlass_OuterRed` /
+  `M_LightGlassNormal_OuterClear`) survive GLTFLoader sanitisation even
+  when the material names are opaque (the Porsche 991 phong SG numbers).
+  Conservative by design: `LightBucket` structure + `alphaadd` glow cards
+  are housing/volumes, excluded. Probe-verified (glb-lensscan, 2026-12-14):
+  porsche 3 LENS + 1 BLOCK; delorean 8 BLOCK (alphaadd); traffic packs +
+  gallo + asphalt8 0 hits — their material-name regex path untouched.
+  `CarUnitMesh.lens` tag; fleets honour `e.lens ||` the regex in body-skip
+  and splitLightGeo.
+- **Hero cards (`heroModel.ts loadHeroCarGeneric`):** lens meshes split out
+  of `bodyMeshes` before the merge; the cards ride the IDENTICAL step+shift
+  normalization (they can never drift off the bodywork); ±0.8 z-split
+  head/tail (the fleets' splitLightGeo thresholds); `bakeClusterShade`
+  round-7 falloff; materials mirror rivals.ts rivalHeadMat/rivalTailMat
+  (KEEP IN SYNC — one light language); +2 draws to the hero budget. Cards
+  ride always-on like the fleet lamp insts (the mood gate owns cones +
+  pools only); `HeroExtras.headLens` exposes the head card to the cull.
+  Audi keeps its rig-specific loader (no lens-named groups → no cards).
+- **Rear-lens cull:** fleets bake it in `place()` — project cam−car onto the
+  chassis forward (local −Z nose); past the tail plane (rivals −2.4 m /
+  traffic −2.35 m) the head-lens instance takes a degenerate zero-scale
+  matrix (`_mZero`, the brake-swap trick); tails never cull. Camera plumbed
+  as an optional trailing update param (`qr.update` / `traffic.update` →
+  `camPos` field; main.ts passes `camera.position`; the title fleet passes
+  nothing → no cull there). Hero: `applyRenderPose(alpha, cam?)` runs the
+  same test off renderYaw (forward = (−sin yaw, −cos yaw); probe-verified
+  dot +0.99999 against the chassis quaternion's local −Z).
+- **Latent fix found en route:** traffic's procedural lamp writes ran AFTER
+  the wheel loop had overwritten `_m`/`_p` — bars would have stamped onto
+  the last wheel's matrix. Unreachable while the bank loads (GLB path), but
+  recomposed before the writes; rivals' place() already ordered its lamp
+  writes ahead of its wheel loop.
+- **Verification:** tsc clean; bank probe exact (porsche lens buckets 896 +
+  1644 tris = head 1586 / tail 58+896; hero cards 1586/954 with the
+  lensShade attribute); front-grid freeze capture: hero + 3 rivals' lenses
+  glowing (head card visible true, 0 errors); chase capture: tails lit,
+  hero cull false, fleet head instances 3/3 zero-scaled with every rival
+  camera-behind, tails 0/3; seven-track soak 0 page errors / 0 console
+  errors; 60 FPS in captures. Evidence: evidence/lightunification/
+  grid-front.jpeg + chase-rear.jpeg (untracked, phase25-veg convention).
