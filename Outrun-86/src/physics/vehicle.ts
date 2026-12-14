@@ -15,6 +15,16 @@ export const KNOBS = {
   // Rapier's brake is a velocity damper whose impulse is capped per step; these
   // are impulse caps in N·s, not newtons. ~60 ≈ 1 g of speed-independent decel.
   brakeForce: 60,
+  // Reverse (brake-when-stopped) — operator ask 2026-12-14: "add reverse."
+  // Player-only opt-in (Controls.allowReverse); holding brake with no throttle
+  // at a near-stop turns the pedal into a capped backward drive so the car can
+  // back out of a spin or off a wall. Weaker than the forward engine and
+  // speed-capped — a manoeuvre gear, not a racing one. AI/traffic/countdown
+  // never set allowReverse, so their brake behaviour is byte-for-byte unchanged.
+  reverseForce: 1800,  // N per rear wheel at full reverse (vs engineForce 4200)
+  reverseVmax: 5,      // m/s (~18 km/h) reverse speed cap
+  reverseEnter: 0.5,   // m/s: at/below this (or already backing) the pedal flips to reverse
+  revRampK: 4,         // 1/s reverse ease-in (~0.25 s); ramp-out runs 2× faster
   // Phase 3 — catchable handbrake drift (lab-tuned, r2 set @ 25 m/s entry).
   // Baseline 120 N·s + mul 0.55: either no rotation (β 1.3°) or, with the
   // reduction flat, a spin (β 88°, yaw −380°/s — same snap as the old
@@ -80,6 +90,10 @@ export interface Controls {
   brake: number;    // 0..1
   steer: number;    // −1..1 (+ = right)
   handbrake: boolean;
+  // Player-only opt-in: when true, holding brake with no throttle at a near-stop
+  // engages reverse (brake-when-stopped). The countdown/result hold and the
+  // AI/traffic fleets omit it, so their brake is unchanged.
+  allowReverse?: boolean;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -106,6 +120,7 @@ export class RapierVehicle {
   private flipTimer = 0;
   private readonly lvScratch = { x: 0, y: 0, z: 0 }; // guardrail linvel scratch (zero-alloc)
   private hbRamp = 0;   // handbrake pull-in ramp 0..1 (phase 3 drift)
+  private revRamp = 0;  // reverse ease-in ramp 0..1 (brake-when-stopped)
   private readonly prevPos = new THREE.Vector3();
   private readonly prevQuat = new THREE.Quaternion();
   private readonly curPos = new THREE.Vector3();
@@ -317,11 +332,27 @@ export class RapierVehicle {
     const deltaGrip = (wheelbase * aCap) / Math.max(speed * speed, 4);
     const deltaSpeed = KNOBS.maxSteer / (1 + Math.abs(speed) * KNOBS.steerSpeedK);
     const steerAngle = -c.steer * Math.min(deltaSpeed, deltaGrip);
+    // ── Reverse (brake-when-stopped) — player-only opt-in (Controls.allowReverse).
+    // Holding brake with no throttle at a near-stop (or while already easing back)
+    // turns the pedal into the reverse pedal: a capped backward drive for backing
+    // out of a spin or off a wall. revTaper caps reverse speed at reverseVmax and
+    // reverts the pedal to a brake beyond that cap (a backward roll can always be
+    // braked, never coast); revRamp eases the drive in/out so the car doesn't jerk.
+    // allowReverse is unset for AI/traffic/countdown, so their brake is untouched.
+    const wantReverse = !!c.allowReverse && c.throttle === 0 && c.brake > 0
+      && speed <= KNOBS.reverseEnter;
+    const revTaper = wantReverse
+      ? Math.max(0, 1 - Math.max(0, -speed) / KNOBS.reverseVmax) : 0;
+    this.revRamp = THREE.MathUtils.clamp(
+      this.revRamp + (revTaper > 0 ? dt * KNOBS.revRampK : -dt * KNOBS.revRampK * 2), 0, 1,
+    );
+    const reversing = revTaper > 0;
+    const engine = reversing ? -KNOBS.reverseForce * this.revRamp * revTaper * traction : drive;
     // Stop-guard: fade brake out near zero speed so the per-step impulse can't
-    // overshoot into a reverse creep.
+    // overshoot. Moot while reversing (the brake is zeroed there).
     const stopGuard = c.throttle === 0 && c.brake > 0 && Math.abs(speed) < 1
       ? Math.abs(speed) : 1;
-    const brake = c.brake * KNOBS.brakeForce * traction * stopGuard;
+    const brake = reversing ? 0 : c.brake * KNOBS.brakeForce * traction * stopGuard;
 
     // ── phase 3: catchable handbrake drift — see KNOBS comments ──────────
     this.hbHeld = c.handbrake; // FX-batch snapshot (isHandbrake)
@@ -348,7 +379,7 @@ export class RapierVehicle {
     for (let i = 0; i < 4; i++) {
       const rear = i >= 2;
       this.controller.setWheelSteering(i, rear ? 0 : steerAngle);
-      this.controller.setWheelEngineForce(i, rear ? drive : 0);
+      this.controller.setWheelEngineForce(i, rear ? engine : 0);
       this.controller.setWheelBrake(i, rear && c.handbrake ? KNOBS.handbrakeForce : brake);
       // Rear: handbrake mul while pulling it, else the power-slide cut; spikes
       // always bite the driven axle. Fronts keep full grip (they steer, not drift).

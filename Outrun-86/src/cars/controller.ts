@@ -269,6 +269,7 @@ export class Car {
       brake: input.brake ? 1 : 0,
       steer: this.steerInput.value,
       handbrake: input.handbrake,
+      allowReverse: true, // player: brake-when-stopped eases into reverse
     });
 
     // Visual body attitude (arcade layer): Rapier hard-codes roll_influence 0.1,

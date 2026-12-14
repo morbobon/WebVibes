@@ -226,3 +226,27 @@ the memory was correct, and the regression was found and fixed
   the traffic brake-swap trick), or both.
 - **Verification:** tsc clean; seven-track soak 0 errors / all finite;
   draw budget unchanged (the target is an Object3D — no new geometry).
+
+### Reverse gear (operator 2026-12-14: "add reverse") — landed
+
+- **Ask + shape:** the car must be able to back up. Operator-chosen:
+  brake-when-stopped — hold S/Down once the car has all but stopped and it
+  eases backward; no new keys. Player car only; AI/traffic keep racing forward.
+- **Where it hooks:** `Controls.allowReverse?: boolean` is the opt-in, set only
+  by `Car.step` (the player's normal drive path, controller.ts). The
+  countdown/result hold (`brake: 1`, main.ts) and the AI/traffic fleets omit it,
+  so their brake is byte-for-byte unchanged — nothing backs up at the grid. In
+  `applyControls` (vehicle.ts), brake held + no throttle at speed ≤
+  `reverseEnter` flips the pedal to a capped backward drive: `revRamp` eases it
+  in (~0.25 s, mirrors the handbrake ramp), `revTaper` caps reverse speed at
+  `reverseVmax` and reverts the pedal to a brake beyond the cap (a backward roll
+  can always be braked, never coast). Brake is zeroed while reversing; the
+  stop-guard only guards the forward-brake zone.
+- **Knobs:** reverseForce 1800 N/wheel (vs engineForce 4200), reverseVmax 5 m/s
+  (~18 km/h), reverseEnter 0.5 m/s, revRampK 4/s. Feel values, browser-tunable.
+- **Verification (live, mountains quickRace):** countdown hold + brake = 0 m/s
+  (grid stays); accelerate to 9.2 m/s → brake → samples 2.94 / −0.19 / −1.44 /
+  −2.4 / −3.06 / −3.53 (smooth cross-zero into reverse, capped well under
+  reverseVmax); release → coasts (−3.42). HUD prints the speed magnitude, so the
+  negative sign doesn't break it. Seven-track soak 0 errors / all finite; tsc
+  clean; zero per-frame allocation (scalars + one preallocated revRamp field).
