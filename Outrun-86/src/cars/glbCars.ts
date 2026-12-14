@@ -215,6 +215,20 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
     lb.sub(new THREE.Vector3(c.x, nb.min.y, c.z));
   }
   for (const e of entries) e.geo.userData.shared = true;
+  // House bloom rule AT LOAD (threshold pinned 1.0: white ≤ 0.85, coloured
+  // ≤ 1.1): the BlendSwap GLBs ship emissive strengths far past the cap —
+  // measured on the bank: the Porsche's `alphaadd` glow cards at white ×10 /
+  // ×6.02 and the 991 glass at white ×1.0. Left as-is every one of them
+  // blooms into a white box around the car's lights at night (the floating-
+  // lamp complaint family). Clamp once per unit; idempotent on shared mats.
+  for (const e of entries) {
+    const m = e.mat as THREE.MeshStandardMaterial;
+    if (!m.emissive) continue;
+    const spread = Math.max(m.emissive.r, m.emissive.g, m.emissive.b)
+      - Math.min(m.emissive.r, m.emissive.g, m.emissive.b);
+    const cap = spread < 0.12 ? 0.85 : 1.1;
+    if (m.emissiveIntensity > cap) m.emissiveIntensity = cap;
+  }
   return { meshes: entries, lightbar: lb };
 }
 
@@ -244,7 +258,18 @@ function packUnits(gltf: THREE.Group): (UnitSpec & { name: string })[] {
       const key = `${Math.round(wc.x * 12)},${Math.round(wc.z * 12)}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      wheels.push({ c: wc, uns: !/[0-9]/.test(w.name.replace(/^wheel_?/i, '')), node: w });
+      // GLTFLoader de-duplicates repeated node names by appending "_N"
+      // (the pack reuses Wheel_E… across Pickup AND SUV, Wheel_G001 twice
+      // inside Offroad), so the SUV's digit-less front wheel loads as
+      // "Wheel_E_1" — the appended "1" is a digit, and the old test read it
+      // as SUFFIXED, leaving the SUV with no front hint at all: its axle
+      // pairing resolved front = midB−midA (pairing order, not the wheel),
+      // i.e. tailgate-first (operator crop 2026-12-14, round 2: "suv still
+      // being backwards"). Strip the loader's "_N" tail before the digit
+      // test; legit pack suffixes are letter+NNN ("E001", no underscore),
+      // so "_\d+$" can only ever match the loader's counter.
+      const baseName = w.name.replace(/_\d+$/, '');
+      wheels.push({ c: wc, uns: !/[0-9]/.test(baseName.replace(/^wheel_?/i, '')), node: w });
     }
     let front: THREE.Vector3 | null = null;
     if (wheels.length === 4) {

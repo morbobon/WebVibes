@@ -592,7 +592,15 @@ export class RapierVehicle {
     const q = this.tmpQuat.setFromAxisAngle(UP, yaw);
     // Slightly above ride height: the grid settles the last ~10 cm instead of
     // dropping from the player's 1.0 m spawn (a visible bob on the line).
-    this.chassis.setTranslation({ x, y: 0.75, z }, true);
+    // BANK-AWARE: the ribbon surface rides sin(bank)·lateral above the
+    // centreline (pushFrame rolls the cross-section), so a flat 0.75 seats
+    // outer-lane cars BELOW the superelevated surface on banked corners —
+    // they fall through the trimesh (suspension rays point down; the ribbon
+    // is ABOVE them) and ride under the road with the roof poking through,
+    // where queued cars climb onto it (operator 2026-12-14: civvies sunk in
+    // the road / stacked under the ribbon on the bay's banked edge lanes).
+    const y = 0.75 + Math.sin(_placeFrame.bank) * lateral;
+    this.chassis.setTranslation({ x, y, z }, true);
     this.chassis.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.chassis.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.chassis.setAngvel({ x: 0, y: 0, z: 0 }, true);

@@ -5,6 +5,7 @@ import { RapierVehicle } from '../physics/vehicle';
 import type { PhysicsWorld } from '../physics/world';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
 import { getCarBank, type CarUnit } from '../cars/glbCars';
+import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
 
 // TDD §5.2 / Week 6 — civilian traffic + light phases; the ROAD & CIRCUIT
 // batch extends the fleet to OPPOSING FLOW on all six stage circuits. Civvies
@@ -299,21 +300,82 @@ const civTailGeo = (() => {
     new THREE.BoxGeometry(0.34, 0.10, 0.10).toNonIndexed().translate(sx * 0.48, 0.62, 2.20);
   return mergeGeometries([lamp(-1), lamp(1)], false)!;
 })();
+// Operator 2026-12-14 round 4 ("if we know which parts are lights - just
+// change the shading for those parts of the mesh?"): every pack body carries
+// a `*_Body_Optics_*` mesh merging its emissive rows. Split those triangles
+// head/tail at z = ±0.8 and let the fleet SHADE them with the emissive light
+// materials — the lights land exactly where the artist put them, in the
+// model's own lens shape. The earlier bar-geo attempts (round 2: measured
+// clusters; round 4 first pass: y-gap cluster split) kept floating off
+// recessed nose pockets and bimodal fog rows; the lens geometry itself is
+// the only truth, so stop baking boxes and reuse it.
+// Traffic-pack light-bucket naming (`*_Body_Optics_*`); the detailed hero/rival
+// GLBs name theirs headlight_*/taillight_* (see rivals.ts).
+const PACK_LIGHT_RE = /optics/i;
+
+// Which mesh buckets count as "the car's own lights"? The traffic pack names
+// them `*_Body_Optics_*`; the detailed hero/rival GLBs (Porsche 911 GT3RS)
+// name theirs `headlight_*` / `taillight_*`. The `alphaadd` buckets are the
+// pack's additive glow CARDS (solid volumes around the lens) — shading them
+// emissive would stamp a glowing box over the body, so they stay out.
+export function isLightMesh(name: string, re: RegExp): boolean {
+  return re.test(name) && !/alphaadd/i.test(name);
+}
+
+export function splitLightGeo(unit: CarUnit, tail: boolean, re: RegExp): THREE.BufferGeometry | null {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  for (const e of unit.meshes) {
+    if (!isLightMesh(e.mat.name, re)) continue;
+    const g = e.geo;
+    const p = g.attributes.position;
+    const n = g.attributes.normal;
+    const idx = g.getIndex();
+    const count = idx ? idx.count : p.count;
+    for (let t = 0; t + 2 < count; t += 3) {
+      const a = idx ? idx.getX(t) : t;
+      const b = idx ? idx.getX(t + 1) : t + 1;
+      const c = idx ? idx.getX(t + 2) : t + 2;
+      const zc = (p.getZ(a) + p.getZ(b) + p.getZ(c)) / 3;
+      if (tail ? zc <= 0.8 : zc >= -0.8) continue;
+      for (const v of [a, b, c]) {
+        pos.push(p.getX(v), p.getY(v), p.getZ(v));
+        if (n) nor.push(n.getX(v), n.getY(v), n.getZ(v));
+      }
+    }
+  }
+  if (pos.length === 0) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  if (nor.length === pos.length) g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  else g.computeVertexNormals();
+  return g;
+}
 const civRubberMat = new THREE.MeshStandardMaterial({ color: 0x0e0f12, metalness: 0, roughness: 0.95 });
 const civRimMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, metalness: 0.95, roughness: 0.22, envMapIntensity: 1.1 });
 const civChromeMat = new THREE.MeshStandardMaterial({ color: 0x84898f, metalness: 1.0, roughness: 0.16, envMapIntensity: 1.2 });
 // Tail bars come in two intensities so braking reads without a per-instance
 // emissive channel: dim cruise vs the bright brake swap (operator: "add
 // lights and break lights to traffic"). House bloom rule: coloured ≤ 1.1.
-const civTailMatDim = new THREE.MeshStandardMaterial({ color: 0x33060a, metalness: 0.2, roughness: 0.3, emissive: 0xff2233, emissiveIntensity: 0.55 });
+// Operator 2026-12-14 round 5 ("a bit of bloom to ALL cars lights"): cruise
+// tails join the faint-bloom band (1.02 > the pinned 1.0 threshold) while the
+// brake swap keeps 1.1 — the 0.08 excess ratio still reads as a brake flash.
+const civTailMatDim = new THREE.MeshStandardMaterial({ color: 0x33060a, metalness: 0.2, roughness: 0.3, emissive: 0xff2233, emissiveIntensity: 1.02 });
 const civTailMatBright = new THREE.MeshStandardMaterial({ color: 0x33060a, metalness: 0.2, roughness: 0.3, emissive: 0xff2233, emissiveIntensity: 1.1 });
 const civGlassMat = new THREE.MeshPhysicalMaterial({
   color: 0x0c1220, metalness: 0, roughness: 0.1,
   transparent: true, opacity: 0.72, envMapIntensity: 1.1,
 });
 // Bloom house rule (threshold pinned 1.0): white lamps ≤0.85 (bright surface,
-// no halo), coloured ≤1.1 (faint excess — the night taillight glow).
-const civHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xcfe6ff, emissiveIntensity: 0.85 });
+// no halo), coloured ≤1.1 (faint excess — the night taillight glow). The
+// head tint 0xcfe6ff is a cool BLUE, i.e. coloured under the rule, so round 5
+// ("a bit of bloom to ALL cars lights") lifts it past the threshold without
+// touching a pure-white emissive anywhere.
+const civHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xcfe6ff, emissiveIntensity: 1.05 });
+// Contact shadow under every civvy: the sun shadow-map dies at dusk/night and
+// ungrounded cars read as floating (operator 2026-12-14 round 3) — same radial
+// kit the props use, one opacity for the whole fleet.
+const civContactMat = makeContactMaterial(0.45);
 for (const g of [civWheelGeo, civRimGeo, civTrimGeo, civHeadGeo, civTailGeo]) g.userData.shared = true;
 for (const m of [civRubberMat, civRimMat, civChromeMat, civGlassMat, civHeadMat, civTailMatDim, civTailMatBright]) m.userData.shared = true;
 // One synchronized phase per material so every intersection reads the same
@@ -326,16 +388,15 @@ for (const m of [redMat, yellowMat, greenMat]) m.userData.shared = true;
 
 // Per-frame scratch (house rule: no allocation in the render path).
 const _m = new THREE.Matrix4();
-// Lamp-bar offset scratches (operator 2026-12-14: bars must ride each
-// variant's MEASURED bumper face, not a flat 2.2 m assumption — per-variant
-// translations baked once, multiplied in per frame, zero alloc).
-const _mLampH = new THREE.Matrix4();
-const _mLampT = new THREE.Matrix4();
 const _qSpin = new THREE.Quaternion();
 const _p = new THREE.Vector3();
 const _off = new THREE.Vector3();
 const _one = new THREE.Vector3(1, 1, 1);
 const _zero = new THREE.Vector3(0, 0, 0); // hidden tail slot: degenerate scale
+// Contact-pool scratch (operator 2026-12-14 round 3): the unit disc scaled to
+// a car footprint; one Matrix4 + one scale vector, zero per-frame alloc.
+const _mShadow = new THREE.Matrix4();
+const _shadowScale = new THREE.Vector3(1.35, 1, 2.6);
 const _qBase = new THREE.Quaternion();
 const _v1 = new THREE.Vector3();
 const _xAxis = new THREE.Vector3(1, 0, 0);
@@ -349,6 +410,11 @@ export interface TrafficOpts {
   civvyCount?: number;
   /** Shared physics world — every civvy rides a dynamic chassis. */
   physics: PhysicsWorld;
+  /** Ground guard: is this chunk's collider built? (ChunkRing.hasChunk via
+   *  main.ts.) Civvies outside the ring's collider window are recycled the
+   *  moment they leave it instead of free-falling through the unbuilt
+   *  ribbon — the visible burial IS the operator's sunk-car crop. */
+  groundCheck?: (chunk: number) => boolean;
 }
 
 export class TrafficFleet {
@@ -362,14 +428,20 @@ export class TrafficFleet {
   private readonly lightIdx: number[] = [];   // sample index of each intersection
   private phaseT = 0;
 
+  /** Ground guard (ChunkRing.hasChunk via main.ts); null = no guard. */
+  private readonly groundCheck: ((chunk: number) => boolean) | null;
   /** Phase 23: GLB variant templates from the car bank (null = procedural). */
   private readonly glb: CarUnit[] | null;
   /** One InstancedMesh per material bucket per GLB variant. */
   private readonly glbInsts: THREE.InstancedMesh[][] = [];
-  /** Per-variant lamp-bar z offsets (measured bumper faces; empty =
-   *  procedural path, bars ride the shared geo as-is). */
-  private readonly lampOffHead: THREE.Matrix4[] = [];
-  private readonly lampOffTail: THREE.Matrix4[] = [];
+  /** GLB path: per-variant lamp bars — each variant's geo is measured from
+   *  its own baked Optics clusters (lampBarGeo), so one shared geo cannot
+   *  align six different light layouts (operator 2026-12-14 round 2). */
+  private readonly headInsts: THREE.InstancedMesh[] = [];
+  private readonly tailDimInsts: THREE.InstancedMesh[] = [];
+  private readonly tailBrightInsts: THREE.InstancedMesh[] = [];
+  /** Fleet-owned per-variant lamp geos (dispose() owns them). */
+  private readonly lampGeos: THREE.BufferGeometry[] = [];
   private paintMat: THREE.MeshPhysicalMaterial | null = null;
   /** One body + glass InstancedMesh per body variant (slot i → i % 3). */
   private readonly bodyInsts: THREE.InstancedMesh[] = [];
@@ -377,10 +449,13 @@ export class TrafficFleet {
   private wheelInst: THREE.InstancedMesh | null = null;
   private rimInst: THREE.InstancedMesh | null = null;
   private trimInst: THREE.InstancedMesh | null = null;
-  /** Shared lamp bars (both render paths): head + dim/bright tail pair. */
+  /** Shared lamp bars (procedural path only; GLB path uses the per-variant
+   *  headInsts/tailDimInsts/tailBrightInsts arrays above). */
   private headInst: THREE.InstancedMesh | null = null;
   private tailDimInst: THREE.InstancedMesh | null = null;
   private tailBrightInst: THREE.InstancedMesh | null = null;
+  /** One instanced contact disc per civvy (both render paths). */
+  private shadowInst: THREE.InstancedMesh | null = null;
   /** Per-car variant + slot index into that variant's instanced meshes. */
   private readonly variantOf: Uint8Array;
   private readonly slotOf: Int32Array;
@@ -389,6 +464,7 @@ export class TrafficFleet {
   constructor(scene: THREE.Scene, spine: TrackSpine, opts: TrafficOpts) {
     this.scene = scene;
     this.spine = spine;
+    this.groundCheck = opts.groundCheck ?? null;
     const isCity = spine.def.id === 'city';
     const [cruiseMin, cruiseMax] = isCity ? CRUISE_CITY : CRUISE_RURAL;
     // ~1 civvy per 110 m of spine, clamped: short strips floor at 12, the
@@ -418,6 +494,9 @@ export class TrafficFleet {
       this.glb.forEach((unit, vi) => {
         const insts: THREE.InstancedMesh[] = [];
         for (const e of unit.meshes) {
+          // Light buckets ride their own emissive insts below (the model's
+          // own lens triangles, shaded as lights) — not as plain body buckets.
+          if (isLightMesh(e.mat.name, PACK_LIGHT_RE)) continue;
           const inst = new THREE.InstancedMesh(e.geo, e.mat, perVariant[vi]);
           inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
           inst.frustumCulled = false; // instances move every frame
@@ -426,38 +505,29 @@ export class TrafficFleet {
         }
         this.glbInsts.push(insts);
       });
-      // Lamp bars ride the GLB path too: every unit normalizes to the same
-      // 4.4 m span, front −Z, ground y=0, so the shared head/tail geos (z ±2.2)
-      // land on each body's bumpers whatever its silhouette.
-      this.headInst = new THREE.InstancedMesh(civHeadGeo, civHeadMat, civvyCount);
-      this.tailDimInst = new THREE.InstancedMesh(civTailGeo, civTailMatDim, civvyCount);
-      this.tailBrightInst = new THREE.InstancedMesh(civTailGeo, civTailMatBright, civvyCount);
-      for (const inst of [this.headInst, this.tailDimInst, this.tailBrightInst]) {
-        inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        inst.frustumCulled = false; // instances move every frame
-        scene.add(inst);
-      }
-      // Operator 2026-12-14 ("lights are still hanging outslide"): the shared
-      // bar geos sit at z ∓2.16/2.20 assuming a FLAT bumper face at the 2.2 m
-      // extent — every rear end curves in at the bar's outer edge (±0.65), so
-      // the corners hung in open air. Measure each variant's ACTUAL face at
-      // |x| ≤ 0.75 at build time and ride the bar 1 cm proud of IT.
-      for (const unit of this.glb) {
-        let front = Infinity, rear = -Infinity;
-        for (const e of unit.meshes) {
-          const pos = e.geo.attributes.position;
-          for (let v = 0; v < pos.count; v++) {
-            const x = pos.getX(v), z = pos.getZ(v);
-            if (Math.abs(x) > 0.75) continue;
-            if (z > rear) rear = z;
-            if (z < front) front = z;
-          }
-        }
-        const hz = Number.isFinite(front) ? front + 0.01 : -2.16;
-        const tz = Number.isFinite(rear) ? rear - 0.01 : 2.20;
-        this.lampOffHead.push(new THREE.Matrix4().makeTranslation(0, 0, hz + 2.16));
-        this.lampOffTail.push(new THREE.Matrix4().makeTranslation(0, 0, tz - 2.20));
-      }
+      // Lens shading (operator round 4): split the model's own Optics mesh
+      // head/tail and shade the triangles with the emissive light mats — the
+      // lights land exactly where the artist put them, in the model's own
+      // lens shape. One instance set per variant, indexed by slotOf like the
+      // body insts.
+      this.glb.forEach((unit, vi) => {
+        const headGeo = splitLightGeo(unit, false, PACK_LIGHT_RE);
+        const tailGeo = splitLightGeo(unit, true, PACK_LIGHT_RE);
+        // Fleet-owned split geos ride lampGeos for dispose(); the legacy
+        // shared fallback bars are module-level and never disposed here.
+        if (headGeo) this.lampGeos.push(headGeo);
+        if (tailGeo) this.lampGeos.push(tailGeo);
+        const mk = (geo: THREE.BufferGeometry, mat: THREE.Material): THREE.InstancedMesh => {
+          const inst = new THREE.InstancedMesh(geo, mat, perVariant[vi]);
+          inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          inst.frustumCulled = false; // instances move every frame
+          scene.add(inst);
+          return inst;
+        };
+        this.headInsts.push(mk(headGeo ?? civHeadGeo, civHeadMat));
+        this.tailDimInsts.push(mk(tailGeo ?? civTailGeo, civTailMatDim));
+        this.tailBrightInsts.push(mk(tailGeo ?? civTailGeo, civTailMatBright));
+      });
     } else {
       // White base + per-instance colour: one paint material per fleet. Tints
       // capped near-white (heroModel capNearWhite) so sunlit albedo stays under
@@ -504,6 +574,13 @@ export class TrafficFleet {
         this.headInst, this.tailDimInst, this.tailBrightInst,
       );
     }
+
+    // Contact pool: one radial disc per civvy on BOTH render paths — the
+    // ground-shadow the sun map stops casting at dusk/night (operator round 3).
+    this.shadowInst = new THREE.InstancedMesh(getContactGeometry(), civContactMat, civvyCount);
+    this.shadowInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.shadowInst.frustumCulled = false; // instances move every frame
+    scene.add(this.shadowInst);
 
     // ── intersections (CITY ONLY): static matrices written once per part ────
     if (isCity) {
@@ -636,7 +713,21 @@ export class TrafficFleet {
       // back, but curb/terrain contacts pin it and the s/y window never
       // catches it. Lateral escape gets its own recycle trigger.
       const stray = Math.abs(c.lateral) > this.spine.def.roadWidth / 2 + 3;
-      if (tp.y < -2 || off > 620 || off < -480 || stray) {
+      // Ground guard (operator 2026-12-14 round-2 crop: car sunk in the road,
+      // roof + bars above the surface): the old `tp.y < -2` trigger fired a
+      // full free-fall AFTER the collider vanished — the ~0.75 s burial IS
+      // the crop, and the ±480/620 arc windows misjudge chunk-aligned edges.
+      // Recycle the instant the civvy's chunk leaves the ring's built set.
+      // Chunk-alignment matters: the car's wheels straddle ±1 sample, so a
+      // centre rounded into a BUILT chunk can still have its axles over an
+      // unbuilt neighbour (the soak caught exactly that at a chunk seam).
+      // Require the chunk on BOTH sides of the car to be built.
+      const fi = Math.floor(c.s / this.spine.arcStep);
+      const noGround = this.groundCheck
+        ? !(this.groundCheck(this.spine.chunkOf(fi - 1))
+          && this.groundCheck(this.spine.chunkOf(fi + 1)))
+        : tp.y < -2;
+      if (noGround || tp.y < -2 || off > 620 || off < -480 || stray) {
         const jitter = (i * 6) % 400;
         const behind = ctr - 60 - jitter;
         // Open spines have no wrap: if "behind" would clip the start mouth
@@ -811,6 +902,12 @@ export class TrafficFleet {
     const x = t.x, y = t.y - c.veh.rideDrop, z = t.z;
     _p.set(x, y, z);
     _m.compose(_p, _qBase, _one);
+    // Contact disc first: _p/_qBase are still the car's own pose here (the
+    // fallback wheel loop below overwrites _p), and the disc tilts with the
+    // chassis quaternion so banked corners keep the pool on the surface.
+    _p.set(x, y + 0.03, z);
+    _mShadow.compose(_p, _qBase, _shadowScale);
+    this.shadowInst!.setMatrixAt(i, _mShadow);
     const v = this.variantOf[i], slot = this.slotOf[i];
     if (this.glb) {
       // GLB variants: every material bucket of the car shares the one car
@@ -832,20 +929,25 @@ export class TrafficFleet {
         this.rimInst!.setMatrixAt(i * 4 + w, _m);
       }
     }
-    // Lamp bars (both paths): heads stay lit; the tail pair swaps — the
-    // inactive bar gets a degenerate zero-scale matrix (no per-frame alloc).
-    // GLB path: bars ride the per-variant measured bumper face (pre-baked
-    // translations — one multiply each, zero alloc).
-    const headM = this.lampOffHead.length
-      ? _mLampH.multiplyMatrices(_m, this.lampOffHead[v]) : _m;
-    const tailM = this.lampOffTail.length
-      ? _mLampT.multiplyMatrices(_m, this.lampOffTail[v]) : _m;
-    this.headInst!.setMatrixAt(i, headM);
-    const tailOn = c.brake ? this.tailBrightInst! : this.tailDimInst!;
-    const tailOff = c.brake ? this.tailDimInst! : this.tailBrightInst!;
-    tailOn.setMatrixAt(i, tailM);
-    _m.compose(_p, _qBase, _zero);
-    tailOff.setMatrixAt(i, _m);
+    // Lamp bars: heads stay lit; the tail pair swaps — the inactive bar gets
+    // a degenerate zero-scale matrix (no per-frame alloc). GLB path: bars are
+    // baked per variant (measured Optics clusters) in per-variant meshes,
+    // instance = the car's slot; procedural path: shared geo rides _m as-is.
+    if (this.glb) {
+      this.headInsts[v].setMatrixAt(slot, _m);
+      const tailOn = c.brake ? this.tailBrightInsts[v] : this.tailDimInsts[v];
+      const tailOff = c.brake ? this.tailDimInsts[v] : this.tailBrightInsts[v];
+      tailOn.setMatrixAt(slot, _m);
+      _m.compose(_p, _qBase, _zero);
+      tailOff.setMatrixAt(slot, _m);
+    } else {
+      this.headInst!.setMatrixAt(i, _m);
+      const tailOn = c.brake ? this.tailBrightInst! : this.tailDimInst!;
+      const tailOff = c.brake ? this.tailDimInst! : this.tailBrightInst!;
+      tailOn.setMatrixAt(i, _m);
+      _m.compose(_p, _qBase, _zero);
+      tailOff.setMatrixAt(i, _m);
+    }
   }
 
   private flush(): void {
@@ -855,9 +957,13 @@ export class TrafficFleet {
     if (this.wheelInst) this.wheelInst.instanceMatrix.needsUpdate = true;
     if (this.rimInst) this.rimInst.instanceMatrix.needsUpdate = true;
     if (this.trimInst) this.trimInst.instanceMatrix.needsUpdate = true;
+    for (const inst of this.headInsts) inst.instanceMatrix.needsUpdate = true;
+    for (const inst of this.tailDimInsts) inst.instanceMatrix.needsUpdate = true;
+    for (const inst of this.tailBrightInsts) inst.instanceMatrix.needsUpdate = true;
     if (this.headInst) this.headInst.instanceMatrix.needsUpdate = true;
     if (this.tailDimInst) this.tailDimInst.instanceMatrix.needsUpdate = true;
     if (this.tailBrightInst) this.tailBrightInst.instanceMatrix.needsUpdate = true;
+    if (this.shadowInst) this.shadowInst.instanceMatrix.needsUpdate = true;
   }
 
   // ── phase 24: attract-mode follow target (title camera) ───────────────────
@@ -912,8 +1018,8 @@ export class TrafficFleet {
    *  City Lights (empty elsewhere). */
   getDrawCount(): number {
     const carDraws = this.glb
-      ? this.glbInsts.reduce((n, a) => n + a.length, 0) + 3 // head + tail×2
-      : 12;
+      ? this.glbInsts.reduce((n, a) => n + a.length, 0) + this.glb.length * 3 + 1 // lamps/variant + contact
+      : 13;
     return carDraws + this.lightInsts.length;
   }
 
@@ -924,13 +1030,23 @@ export class TrafficFleet {
     this.glbInsts.length = 0;
     const all = [...this.bodyInsts, ...this.glassInsts];
     for (const inst of [this.wheelInst, this.rimInst, this.trimInst,
-      this.headInst, this.tailDimInst, this.tailBrightInst]) {
+      this.headInst, this.tailDimInst, this.tailBrightInst, this.shadowInst]) {
       if (inst) all.push(inst);
     }
     if (all.length) {
       this.scene.remove(...all);
       for (const inst of all) inst.dispose();
     }
+    const lampAll = [...this.headInsts, ...this.tailDimInsts, ...this.tailBrightInsts];
+    if (lampAll.length) {
+      this.scene.remove(...lampAll);
+      for (const inst of lampAll) inst.dispose();
+    }
+    this.headInsts.length = 0;
+    this.tailDimInsts.length = 0;
+    this.tailBrightInsts.length = 0;
+    for (const g of this.lampGeos) g.dispose(); // fleet-owned per-variant bar geos
+    this.lampGeos.length = 0;
     for (const inst of this.lightInsts) { this.scene.remove(inst); inst.dispose(); }
     this.lightInsts.length = 0;
     // PHYSICS-TRAFFIC: chassis + vehicle controllers leave the shared world.

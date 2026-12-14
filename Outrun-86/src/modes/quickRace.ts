@@ -31,6 +31,9 @@ export interface RaceFleet {
    *  copies) the AI fleet's CIVVY-AWARE avoidance scan reads; remote fleets
    *  ignore it (fewer params stay assignable). */
   update(dt: number, playerArc: number, playerSpeed: number, racing: boolean, player?: TrafficPlayer, civvies?: readonly CivvySnap[]): void;
+  /** Round 5 mood gate (AI fleets only): nose headlight point lights follow
+   *  the same night/twilight gate as the hero's; remote fleets ignore it. */
+  setLightsOn?(on: boolean): void;
   dispose(): void;
   /** Phase-4 (AI fleets only): logged pace mistakes + band stats. */
   evidence?(): { name: string; skill: number; band: number; bandPeak: number;
@@ -74,6 +77,10 @@ export class QuickRace {
   }
 
   /** Adopt late-joining rivals (MP roster growth mid-race). */
+  /** Round 5: mood-gate passthrough so main's applyMood can open/close the
+   *  rival field's headlight point lights alongside the hero's. */
+  setRivalLights(on: boolean): void { this.fleet.setLightsOn?.(on); }
+
   syncRivals(): void {
     while (this.rivalStates.length < this.fleet.rivals.length) {
       const r = this.fleet.rivals[this.rivalStates.length];

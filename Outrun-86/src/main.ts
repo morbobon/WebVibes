@@ -22,6 +22,7 @@ import { Loop, STEP } from './core/loop';
 import { Input } from './core/input';
 import { Hud } from './ui/hud';
 import { TitleScreen } from './ui/titleScreen';
+import { Fade } from './ui/fade';
 import { initRapier, PhysicsWorld } from './physics/world';
 import { RapierVehicle, KNOBS } from './physics/vehicle';
 import { Car } from './cars/controller';
@@ -127,7 +128,13 @@ async function boot(): Promise<void> {
     (colliders) => physics.removeColliders(colliders),
     camera,
   );
+  // Screen-change fade (operator 2026-12-14 round 3): starts COVERED so the
+  // boot reveal fades the whole app in; every screen change dips through it.
+  const fade = new Fade();
   const ridge = addRidgeImpostor(scene);
+  /** Round 5: which moods open the car-light gate (hero + rival field). */
+  const moodLightsOn = (id: MoodId): boolean => id === 'night' || id === 'twilight';
+
   /** Mood application with ridge re-grade (phase 7: haze follows the sky). */
   const applyMood = (id: MoodId): void => {
     sky.setMood(id);
@@ -138,7 +145,10 @@ async function boot(): Promise<void> {
     // wins; night/dusk moods switch the headlights on. `car` is defined below
     // but this closure only runs after boot, so the reference is safe.
     applyEnvironment(scene, kit.renderer, id);
-    car.setLightsOn(id === 'night' || id === 'twilight');
+    // Round 5: the gate covers the whole field — hero lamps + nose point
+    // lights AND the rival fleet's (operator: headlights on players+opponents).
+    car.setLightsOn(moodLightsOn(id));
+    qr?.setRivalLights(moodLightsOn(id));
   };
   // Phase 7: ground skirt + valley-wall ring. The terrain strips stop at
   // terrainHalfWidth and beyond them the sky showed through ("the low terrain
@@ -344,7 +354,7 @@ async function boot(): Promise<void> {
     titleTraffic?.dispose();
     titleTraffic = spine.def.id === 'drag'
       ? null
-      : new TrafficFleet(scene, spine, { physics, civvyCount: TITLE_CIVVIES });
+      : new TrafficFleet(scene, spine, { physics, civvyCount: TITLE_CIVVIES, groundCheck: (ch) => ring.hasChunk(ch) });
   };
   let mp: MPClient | null = null;
   let tt: TimeTrial | null = null;
@@ -387,6 +397,11 @@ async function boot(): Promise<void> {
 
   const startMode = (modeId: ModeId): void => {
     if (modeId === 'multiplayer' && !mpOnline) return; // host has no relay
+    // The menu→race cut rides a fade (operator 2026-12-14 round 3).
+    fade.dip(() => runMode(modeId));
+  };
+
+  const runMode = (modeId: ModeId): void => {
     ensureAudio();
     engine?.resume();
     siren?.resume();
@@ -471,11 +486,14 @@ async function boot(): Promise<void> {
       qr = new QuickRace(spine, vehicle, new RivalFleet(scene, physics, spine, info.rivals, persona),
         spineIsClosed(spine) ? LAP_CONFIG(2) : SPRINT_CONFIG);
       qr.start(playerArc());
+      // applyMood ran before the fleet existed (it only reaches the OLD qr) —
+      // re-apply the rival light gate now that the new field is in place.
+      qr.setRivalLights(moodLightsOn(spine.def.mood));
     }
     // Phase 18 — civvies + opposing flow ride along on EVERY stage track
     // (rural cruise band, roadWidth-derived lanes/counts, light grid city-only).
     // (Championship rounds already line traffic up inside startRound.)
-    if (spine.def.id !== 'drag' && !traffic) traffic = new TrafficFleet(scene, spine, { physics });
+    if (spine.def.id !== 'drag' && !traffic) traffic = new TrafficFleet(scene, spine, { physics, groundCheck: (ch) => ring.hasChunk(ch) });
   };
 
   /** Championship: line up round N's race on its venue track (§6.2). */
@@ -485,7 +503,7 @@ async function boot(): Promise<void> {
     if (spine.def.id !== trackId) rebuildWorld(TRACKS[trackId]);
     qr?.dispose(); qr = null;
     traffic?.dispose();
-    traffic = spine.def.id !== 'drag' ? new TrafficFleet(scene, spine, { physics }) : null;
+    traffic = spine.def.id !== 'drag' ? new TrafficFleet(scene, spine, { physics, groundCheck: (ch) => ring.hasChunk(ch) }) : null;
     mode = 'drive';
     activeModeId = 'championship';
     applyMood(spine.def.mood);
@@ -501,9 +519,12 @@ async function boot(): Promise<void> {
     resultShown = false;
     qr = new QuickRace(spine, vehicle, champ.makeFleet(scene, physics, spine), champ.raceConfig(spine));
     qr.start(playerArc());
+    qr.setRivalLights(moodLightsOn(spine.def.mood)); // applyMood ran pre-creation
   };
 
-  const backToTitle = (): void => {
+  const backToTitle = (): void => { fade.dip(titleToMenu); };
+
+  const titleToMenu = (): void => {
     teardownModes();
     engine?.stop();
     siren?.stop();
@@ -639,7 +660,14 @@ async function boot(): Promise<void> {
   // Week 13 — credits / attribution screen (TDD risk §4): manifest-driven,
   // opened from the title (C key or the CREDITS link).
   const credits = new Credits();
-  const title = new TitleScreen(scene, camera, startMode, loadTrack, () => { void credits.open(); });
+  const title = new TitleScreen(scene, camera, startMode, (id) => {
+    // W/S + the attract cycler both land here: cover the world rebuild with
+    // a fade (a no-op swap — same track — skips the dip).
+    if (TRACKS[id]?.id === spine.def.id) return;
+    fade.dip(() => loadTrack(id));
+  }, () => { void credits.open(); });
+  // Menu fold ↔ screensaver (attract) is a screen change too: dip through it.
+  title.onScreenDip = () => fade.dip();
   // Phase 24: the attract camera rides the title fleet — pick a random civvy,
   // then follow its pose every frame (NaN while the fleet is absent → the
   // TitleScreen falls back to its hero orbit).
@@ -669,11 +697,13 @@ async function boot(): Promise<void> {
   // does — mount the pick, persist it, re-ring the paint strips (the strip
   // dims when the Porsche's factory livery is mounted).
   title.onCarChange = (id) => {
-    car.setCar(id);
-    if (saveData.settings.car !== id) {
-      saveData = patchSave({ settings: { ...saveData.settings, car: id } });
-    }
-    syncPaintRings();
+    fade.dip(() => {
+      car.setCar(id);
+      if (saveData.settings.car !== id) {
+        saveData = patchSave({ settings: { ...saveData.settings, car: id } });
+      }
+      syncPaintRings();
+    });
   };
   title.setCarIndex(saveData.settings.car);
   // The title ignores input while the pause menu OR credits covers it (qlex
@@ -713,6 +743,7 @@ async function boot(): Promise<void> {
   applyWeather(spine.def.id); // → clear sky (the title branch of applyWeather)
   spawnTitleTraffic(); // phase 24: the dense attract flow behind the menu
   title.enter(car.renderPos, car.renderYaw, spine.def.id);
+  fade.reveal(); // boot: the covered div fades the whole app in
   setDocTitle();
   applyAccessibility(); // Week 11: meta-save toggles live from the first frame
 
@@ -737,6 +768,11 @@ async function boot(): Promise<void> {
         trafficPlayer.speed = 0;
         // center = the followed civvy's arc: the confinement window rides the
         // ring, which rides the follow target.
+        // ONE world step per frame — the race branch gets it from car.step,
+        // and without it here the title fleet queued forces into a
+        // never-integrated world and stood frozen behind the menu (operator
+        // 2026-12-14 round 3: "traffic is not moving in the screensaver mode").
+        physics.step();
         titleTraffic?.update(dt, trafficPlayer, titleTraffic.followArc());
         // Keep the built window under the attract camera: the ring used to
         // stay locked to the spawn chunk while the follow camera roamed the

@@ -594,9 +594,11 @@ function buildHeroExtras(
   }));
   const lensMat = mark(new THREE.MeshStandardMaterial({
     color: 0x1a2028, metalness: 0.2, roughness: 0.12, envMapIntensity: 1.0,
-    // Warm white, not the old cool cyan: the operator wants the lamps to
-    // read as headlamps at the night gate; intensity stays at the house
-    // white cap (0.85) in setLightsOn.
+    // Warm amber, not the old cool cyan: the operator wants the lamps to
+    // read as headlamps at the night gate. Round 5 ("a bit of bloom to ALL
+    // cars lights"): the warm tint is coloured under the house rule
+    // (threshold pinned 1.0, coloured ≤1.1), so setLightsOn lifts it just
+    // past the threshold instead of the old white cap 0.85.
     emissive: 0xffd9a0, emissiveIntensity: 0,
   }));
 
@@ -665,8 +667,12 @@ function buildHeroExtras(
     group,
     accentMat: aeroMat,
     setLightsOn(on: boolean): void {
-      lensMat.emissiveIntensity = on ? 0.85 : 0;
-      for (const l of headLamps) l.mat.emissiveIntensity = on ? l.base : l.base * 0.12;
+      lensMat.emissiveIntensity = on ? 1.05 : 0;
+      // GLB's own lamp materials: clamp into the faint-bloom band (coloured
+      // ≤1.1, round 5) whatever the pack shipped.
+      for (const l of headLamps) {
+        l.mat.emissiveIntensity = on ? THREE.MathUtils.clamp(l.base, 1.02, 1.05) : l.base * 0.12;
+      }
     },
     setExhaustHeat(v: number): void {
       exhaustMat.emissiveIntensity = THREE.MathUtils.clamp(v, 0, 1) * 0.9;

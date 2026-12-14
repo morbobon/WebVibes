@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackSpine } from '../world/track';
 import { mulberry32 } from '../world/terrain';
-import type { TrafficPlayer, CivvySnap } from './traffic';
+import { splitLightGeo, isLightMesh, type TrafficPlayer, type CivvySnap } from './traffic';
 import { getCarBank, type CarUnit } from '../cars/glbCars';
 import type { PhysicsWorld } from '../physics/world';
 import { RapierVehicle, type Controls } from '../physics/vehicle';
+import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
 
 // TDD §5.2 / §6 — Quick Race AI rivals. PHYSICS-AI batch (operator: "at least
@@ -274,7 +275,65 @@ const rivalGlassMat = new THREE.MeshPhysicalMaterial({
 });
 // Bloom house rule (threshold pinned 1.0): white lamps ≤0.85 (bright surface,
 // no halo), coloured ≤1.1 (faint excess — the night taillight glow).
-const rivalHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xcfe6ff, emissiveIntensity: 0.85 });
+// Round 5 ("a bit of bloom to ALL cars lights"): the cool-blue head tint is
+// coloured under the house rule (threshold pinned 1.0, coloured ≤1.1), so it
+// joins the faint-bloom band instead of sitting at the white cap 0.85.
+// Bank rivals span TWO pack namings: the clean traffic-style units name their
+// merged lens mesh `*_Body_Optics_*` (split by z like the traffic fleet), the
+// detailed hero GLBs (Porsche 911 GT3RS) name theirs `headlight_*` /
+// `taillight_*`. Additive glow cards stay excluded by isLightMesh.
+const RIVAL_LIGHT_HEAD_RE = /optics|headlight/i;
+const RIVAL_LIGHT_TAIL_RE = /optics|taillight/i;
+
+// Some bank GLBs (the 991 phong-group export) carry NO light-named buckets at
+// all — those variants would ride dark. Fallback: a small bar measured from
+// the BODY's own tail face. The face shell must exclude the rear WING: the
+// GT3RS export's wing spans y ≈ 0.95-1.25 and overhangs both behind and
+// wider than the bumper, so max-z / max-|x| over the whole band picked the
+// WING as the "face" and the bar hung off the rear corners as floating red
+// slabs (operator crop round 5: "boxes for lights"). Measure instead: band
+// verts below the wing line (y ≤ 0.85), face = the dense z-cluster at the
+// band's extremity, bar rides that shell's centroid, inboard of its width.
+function bodyBarGeo(unit: CarUnit, tail: boolean): THREE.BufferGeometry {
+  let zFace = tail ? -Infinity : Infinity;
+  const band: number[] = []; // y, |x|, z per band vertex (wing line excluded)
+  for (const e of unit.meshes) {
+    const pos = e.geo.attributes.position;
+    for (let v = 0; v < pos.count; v++) {
+      const z = pos.getZ(v);
+      if (tail ? z < 1.4 : z > -1.4) continue; // nose/tail band only
+      const y = pos.getY(v);
+      if (y > 0.85) continue;                  // wing / roof line out
+      const x = Math.abs(pos.getX(v));
+      if (tail ? z > zFace : z < zFace) zFace = z;
+      band.push(y, x, z);
+    }
+  }
+  if (!Number.isFinite(zFace) || band.length === 0) zFace = tail ? 2.2 : -2.2;
+  // face shell: band verts within 0.18 m of the extremal face plane, then the
+  // LAMP band within it — the lens row sits mid-bumper (y ≈ 0.55-0.8), while
+  // the diffuser/exhaust verts below y 0.45 would drag the centroid down into
+  // the lower bumper (a red slab at exhaust height still reads as a stray box
+  // against the dark bumper, operator crop round 5).
+  const yLo = tail ? 0.45 : 0.40;
+  let ySum = 0, xMax = 0, n = 0;
+  for (let i = 0; i < band.length; i += 3) {
+    const z = band[i + 2];
+    if (tail ? z < zFace - 0.18 : z > zFace + 0.18) continue;
+    if (band[i] < yLo) continue; // diffuser / exhaust row out
+    ySum += band[i];
+    if (band[i + 1] > xMax) xMax = band[i + 1];
+    n++;
+  }
+  const yC = n > 0 ? ySum / n : (tail ? 0.55 : 0.45);
+  const w = THREE.MathUtils.clamp(xMax * 0.5, 0.18, 0.42);
+  const cx = Math.max(0.2, xMax - w / 2 - 0.06);
+  const cz = (tail ? zFace - 0.05 : zFace + 0.05);
+  const box = (sx: number): THREE.BufferGeometry =>
+    new THREE.BoxGeometry(w, 0.14, 0.1).toNonIndexed().translate(sx * cx, yC, cz);
+  return mergeGeometries([box(-1), box(1)], false)!;
+}
+const rivalHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xcfe6ff, emissiveIntensity: 1.05 });
 const rivalTailMat = new THREE.MeshStandardMaterial({ color: 0x33060a, metalness: 0.2, roughness: 0.3, emissive: 0xff2233, emissiveIntensity: 1.05 });
 for (const g of [rivalWheelGeo, rivalRimGeo, rivalTrimGeo, rivalHeadGeo, rivalTailGeo]) g.userData.shared = true;
 for (const m of [rivalRubberMat, rivalRimMat, rivalChromeMat, rivalGlassMat, rivalHeadMat, rivalTailMat]) m.userData.shared = true;
@@ -287,6 +346,13 @@ const _qSpin = new THREE.Quaternion();
 const _p = new THREE.Vector3();
 const _off = new THREE.Vector3();
 const _one = new THREE.Vector3(1, 1, 1);
+// Contact-pool scratch (operator 2026-12-14 round 3): unit disc scaled to a
+// rival footprint; one Matrix4 + one scale vector, zero per-frame alloc.
+const _mShadow = new THREE.Matrix4();
+const _shadowScale = new THREE.Vector3(1.4, 1, 2.7);
+// Soft radial ground shadow under every rival: the sun shadow-map dies at
+// dusk/night and ungrounded cars read as floating (operator round 3).
+const rivalContactMat = makeContactMaterial(0.45);
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _col = new THREE.Color();
 const WHEEL_OFFSETS: readonly (readonly [number, number])[] =
@@ -314,6 +380,20 @@ export class RivalFleet {
   private trimInst: THREE.InstancedMesh | null = null;
   private headInst: THREE.InstancedMesh | null = null;
   private tailInst: THREE.InstancedMesh | null = null;
+  /** One instanced contact disc per rival (both render paths). */
+  private shadowInst: THREE.InstancedMesh | null = null;
+  /** Round 5: GLB-path emissive lens insts (the model's own Optics triangles,
+   *  shaded as lamps — same split the traffic fleet uses) + fleet-owned geos. */
+  private readonly glbHeadInsts: (THREE.InstancedMesh | null)[] = [];
+  private readonly glbTailInsts: (THREE.InstancedMesh | null)[] = [];
+  private readonly lampGeos: THREE.BufferGeometry[] = [];
+  /** Round 5: real headlight lights — one CONE (spot) per rival at the nose,
+   *  gated by the night/twilight mood like the hero's (operator: "add actual
+   *  headlights (point lights) to players and opponents"). Cone, not point: an
+   *  omnidirectional point light at the nose floods the rival's OWN rear deck
+   *  from inside (white body patches in the first night shot). */
+  private readonly headLights: THREE.SpotLight[] = [];
+  private readonly headLightTargets: THREE.Object3D[] = [];
   /** Per-car variant + slot index into that variant's instanced meshes. */
   private readonly variantOf: Uint8Array;
   private readonly slotOf: Int32Array;
@@ -344,10 +424,27 @@ export class RivalFleet {
       this.slotOf[i] = perVariant[this.variantOf[i]]++;
     }
 
+    // Round 5: one nose-mounted headlight cone per rival (dark + hidden until
+    // the mood gate opens; place() rides each chassis pose, target included).
+    for (let i = 0; i < count; i++) {
+      const l = new THREE.SpotLight(0xffe9c4, 0, 30, 0.5, 0.6, 1.6);
+      l.visible = false;
+      const t = new THREE.Object3D();
+      this.scene.add(l, t);
+      this.headLights.push(l);
+      this.headLightTargets.push(t);
+    }
+
     if (this.glb) {
       this.glb.forEach((unit, vi) => {
         const insts: THREE.InstancedMesh[] = [];
         for (const e of unit.meshes) {
+          // The model's own light buckets ride the emissive lamp insts below
+          // (operator round 5: opponents' cars need lights) — not the pack's
+          // dark lens material. Detailed GLBs (the Porsche) name them
+          // headlight_*/taillight_*; the clean traffic pack Optics_*.
+          if (isLightMesh(e.mat.name, RIVAL_LIGHT_HEAD_RE) ||
+              isLightMesh(e.mat.name, RIVAL_LIGHT_TAIL_RE)) continue;
           const inst = new THREE.InstancedMesh(e.geo, e.mat, perVariant[vi]);
           inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
           inst.frustumCulled = false; // instances move every frame; bounds go stale
@@ -355,6 +452,26 @@ export class RivalFleet {
           scene.add(inst);
         }
         this.glbInsts.push(insts);
+      });
+      // Split the model's own Optics mesh head/tail and shade the triangles
+      // with the emissive lamp mats — lenses land where the artist put them.
+      this.glb.forEach((unit, vi) => {
+        const headGeo = splitLightGeo(unit, false, RIVAL_LIGHT_HEAD_RE) ?? bodyBarGeo(unit, false);
+        const tailGeo = splitLightGeo(unit, true, RIVAL_LIGHT_TAIL_RE) ?? bodyBarGeo(unit, true);
+        this.lampGeos.push(headGeo, tailGeo);
+        const mk = (geo: THREE.BufferGeometry, mat: THREE.Material): THREE.InstancedMesh => {
+          const inst = new THREE.InstancedMesh(geo, mat, perVariant[vi]);
+          inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          inst.frustumCulled = false;
+          this.scene.add(inst);
+          return inst;
+        };
+        // NO silhouette-bar fallback on the GLB path: the bar geos live in the
+        // procedural silhouette frame (z ≈ 2.2, y ≈ 0.6) and on a detailed
+        // GLB body they hang off the tail as floating red slabs (operator crop
+        // round 5). A variant without light-named buckets simply rides dark.
+        this.glbHeadInsts.push(headGeo ? mk(headGeo, rivalHeadMat) : null);
+        this.glbTailInsts.push(tailGeo ? mk(tailGeo, rivalTailMat) : null);
       });
     } else {
       // White base + per-instance colour: one paint material per fleet, the
@@ -399,6 +516,12 @@ export class RivalFleet {
         this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst,
       );
     }
+    // Contact pool on BOTH render paths: one radial disc per rival (the
+    // ground shadow the sun map stops casting at dusk/night).
+    this.shadowInst = new THREE.InstancedMesh(getContactGeometry(), rivalContactMat, count);
+    this.shadowInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.shadowInst.frustumCulled = false; // instances move every frame
+    scene.add(this.shadowInst);
 
     for (let i = 0; i < count; i++) {
       const personality = personalities?.[i % personalities.length] ?? 'steady';
@@ -810,10 +933,30 @@ export class RivalFleet {
 
     _p.set(x, y, z);
     _m.compose(_p, _qBase, _one);
+    // Contact disc first: _p/_qBase are still the car's own pose here (the
+    // fallback wheel loop below overwrites _p), and the disc tilts with the
+    // chassis quaternion so banked corners keep the pool on the surface.
+    _p.set(x, y + 0.03, z);
+    _mShadow.compose(_p, _qBase, _shadowScale);
+    this.shadowInst!.setMatrixAt(idx, _mShadow);
     const v = this.variantOf[idx], slot = this.slotOf[idx];
+    // Round 5: the nose headlight cone rides the chassis pose (local −Z is
+    // front); scratch vectors, zero per-frame alloc. Target sits far ahead and
+    // slightly low so the cone lands on the road, past the car's own bodywork.
+    const hl = this.headLights[idx];
+    if (hl.visible) {
+      _off.set(0, 0.5, -2.4).applyQuaternion(_qBase);
+      hl.position.set(x + _off.x, y + _off.y, z + _off.z);
+      _off.set(0, -0.5, -14).applyQuaternion(_qBase);
+      const lt = this.headLightTargets[idx];
+      lt.position.set(x + _off.x, y + _off.y, z + _off.z);
+    }
     if (this.glb) {
-      // GLB rivals: every material bucket shares the one car matrix.
+      // GLB rivals: every material bucket shares the one car matrix, lamp
+      // lenses included (the model's own Optics triangles, emissive-shaded).
       for (const inst of this.glbInsts[v]) inst.setMatrixAt(slot, _m);
+      this.glbHeadInsts[v]?.setMatrixAt(slot, _m);
+      this.glbTailInsts[v]?.setMatrixAt(slot, _m);
       return;
     }
     this.bodyInsts[v].setMatrixAt(slot, _m);
@@ -844,6 +987,15 @@ export class RivalFleet {
     if (this.trimInst) this.trimInst.instanceMatrix.needsUpdate = true;
     if (this.headInst) this.headInst.instanceMatrix.needsUpdate = true;
     if (this.tailInst) this.tailInst.instanceMatrix.needsUpdate = true;
+    for (const inst of this.glbHeadInsts) if (inst) inst.instanceMatrix.needsUpdate = true;
+    for (const inst of this.glbTailInsts) if (inst) inst.instanceMatrix.needsUpdate = true;
+    if (this.shadowInst) this.shadowInst.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Round 5 mood gate (operator: headlights on players + opponents): the nose
+   *  point lights follow the same night/twilight gate as the hero's lamps. */
+  setLightsOn(on: boolean): void {
+    for (const l of this.headLights) { l.visible = on; l.intensity = on ? 90 : 0; }
   }
 
   dispose(): void {
@@ -854,8 +1006,18 @@ export class RivalFleet {
       for (const inst of insts) { this.scene.remove(inst); inst.dispose(); }
     }
     this.glbInsts.length = 0;
+    for (const inst of this.glbHeadInsts) if (inst) { this.scene.remove(inst); inst.dispose(); }
+    for (const inst of this.glbTailInsts) if (inst) { this.scene.remove(inst); inst.dispose(); }
+    this.glbHeadInsts.length = 0;
+    this.glbTailInsts.length = 0;
+    for (const g of this.lampGeos) g.dispose(); // fleet-owned split lens geos
+    this.lampGeos.length = 0;
+    for (const l of this.headLights) this.scene.remove(l);
+    for (const t of this.headLightTargets) this.scene.remove(t);
+    this.headLights.length = 0;
+    this.headLightTargets.length = 0;
     const all = [...this.bodyInsts, ...this.glassInsts];
-    for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst]) {
+    for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst, this.shadowInst]) {
       if (inst) all.push(inst);
     }
     if (all.length) {

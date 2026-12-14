@@ -706,6 +706,30 @@ function barrierMat(trackId: string): THREE.MeshStandardMaterial {
   return m;
 }
 
+// Start/finish strip: the old solid 0xd8dce4 quad read as a glaring white
+// stripe at night (operator 2026-12-14 round-4 crop: a full-width pale band
+// across the road). A checkered canvas texture makes it read as the finish
+// line it is — half the bright albedo, and a pattern instead of an artifact.
+let checkTex: THREE.CanvasTexture | null = null;
+function getCheckTexture(): THREE.CanvasTexture {
+  if (checkTex) return checkTex;
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 64;
+  const g = c.getContext('2d')!;
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 8; col++) {
+      g.fillStyle = (col + row) % 2 === 0 ? '#d8dce4' : '#16181c';
+      g.fillRect(col * 32, row * 32, 32, 32);
+    }
+  }
+  checkTex = new THREE.CanvasTexture(c);
+  checkTex.colorSpace = THREE.SRGBColorSpace;
+  checkTex.magFilter = THREE.NearestFilter;
+  checkTex.anisotropy = 4;
+  return checkTex;
+}
+const stripMat = new THREE.MeshStandardMaterial({ map: getCheckTexture(), roughness: 0.8 });
+
 /**
  * Road ribbon chunk: banked ribbon along the spine between two samples, with
  * start/finish strips and a physics trimesh collider (TDD §4.1).
@@ -851,8 +875,7 @@ export function buildRoadChunk(
     colliders.push({ geo: wallGeo, surface: 'asphalt', friction: 0.08, restitution: 0 });
   }
 
-  // start / finish strips
-  const stripMat = new THREE.MeshStandardMaterial({ color: 0xd8dce4, roughness: 0.8 });
+  // start / finish strips (checker texture: module-level, shared)
   const addStrip = (from: number, to: number): void => {
     const sp: number[] = [], su: number[] = [], si: number[] = [];
     const steps = 4;
@@ -862,7 +885,7 @@ export function buildRoadChunk(
       const bx = s.sx * Math.cos(s.bank), by = Math.sin(s.bank), bz = s.sz * Math.cos(s.bank);
       const w = def.roadWidth / 2 - 0.8;
       sp.push(s.x + bx * w, 0.04 + by * w, s.z + bz * w, s.x - bx * w, 0.04 - by * w, s.z - bz * w);
-      su.push(0, 0, 1, 0);
+      su.push(0, i / steps, 1, i / steps);
       if (i < steps) { const a = i * 2; si.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     }
     const g = new THREE.BufferGeometry();
@@ -903,6 +926,12 @@ export class ChunkRing<A = unknown> {
 
   get activeCount(): number { return this.groups.size; }
   get queuedCount(): number { return this.queue.length; }
+
+  /** Is this chunk built right now (visuals + colliders live)? The civvy
+   *  ground guard (traffic.ts) recycles cars the instant their chunk leaves
+   *  the collider window — before a free-fall can bury them in the ribbon
+   *  (operator 2026-12-14 crop: sunk car, roof + bars above the surface). */
+  hasChunk(c: number): boolean { return this.groups.has(c); }
 
   update(): void {
     // Window sized to fog, not to a draw budget: fog far is 900 m and a chunk

@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
+
+// Contact shadow pool (operator 2026-12-14 round 3): lightPool's shared
+// radial kit — the sun shadow-map dies at dusk/night and ungrounded cars
+// read as floating. One module-level material for every cruiser.
+const CONTACT_MAT = makeContactMaterial(0.45);
 
 // Shared police-cruiser look (TDD §3.7 title props + §5.2 pursuit units):
 // one mesh builder and ONE pair of strobe materials, so every lightbar on
@@ -26,9 +32,9 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 //     ai/police.ts never dispose cruiser meshes/materials.
 //
 // DRAW-CALL TABLE (per cruiser): body 1 + glass 1 + chrome 1 + lightbar 1 +
-// strobe lamps 2 + head 1 + tail 1 + merged tyres 1 + merged rims 1 = 10
-// (was 11: the 4 tyre meshes merged into 1 via WHEEL_SPOTS, +2 new detail
-// groups). ≤6 units on screen → ≤ +12 scene-wide, net −1 per unit.
+// strobe lamps 2 + head 1 + tail 1 + merged tyres 1 + merged rims 1 +
+// contact disc 1 = 11 (was 10 pre-round-3; the 4 tyre meshes were merged
+// into 1 via WHEEL_SPOTS earlier). ≤6 units on screen → ≤ +18 scene-wide.
 export interface CruiserMats {
   red: THREE.MeshStandardMaterial;
   blue: THREE.MeshStandardMaterial;
@@ -211,6 +217,12 @@ export function buildCruiserMesh(mats: CruiserMats): THREE.Group {
   bar.position.set(0, 1.33, 0.15);
   const rl = new THREE.Mesh(LAMP_GEO, mats.red); rl.position.set(-0.34, 1.37, 0.15);
   const bl = new THREE.Mesh(LAMP_GEO, mats.blue); bl.position.set(0.34, 1.37, 0.15);
+  // Contact disc: the ground shadow the sun map stops casting at dusk/night
+  // (operator round 3). Mesh is ground-referenced (tyre bottoms at y=0), so
+  // the disc lands under the tyres at any pose.
+  const contact = new THREE.Mesh(getContactGeometry(), CONTACT_MAT);
+  contact.scale.set(1.4, 1, 2.7);
+  contact.position.y = 0.03;
   group.add(
     body,
     new THREE.Mesh(GLASS_GEO, GLASS_MAT),
@@ -220,6 +232,7 @@ export function buildCruiserMesh(mats: CruiserMats): THREE.Group {
     new THREE.Mesh(TAIL_GEO, TAIL_MAT),
     tyres,
     new THREE.Mesh(RIM_GEO, RIM_MAT),
+    contact,
   );
   return group;
 }

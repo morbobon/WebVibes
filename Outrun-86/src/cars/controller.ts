@@ -3,6 +3,11 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Input } from '../core/input';
 import type { RapierVehicle } from '../physics/vehicle';
 import { KNOBS } from '../physics/vehicle';
+import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
+
+// Contact shadow pool (operator 2026-12-14 round 3): lightPool's shared
+// radial kit at module level — never per car.
+const carContactMat = makeContactMaterial(0.45);
 import {
   loadHeroCar, loadHeroCarGeneric, paintRoughnessTexture, capNearWhite,
   LIVERY_SPECS, HERO_LIVERY_ORDER, HERO_CAR_URLS, type HeroCarId, type HeroCar,
@@ -158,9 +163,20 @@ export class Car {
     color: 0x84898f, metalness: 1.0, roughness: 0.22, envMapIntensity: 1.1,
     emissive: 0xff5a1e, emissiveIntensity: 0, // setExhaustHeat drives this
   });
+  // Round 5 ("a bit of bloom to ALL cars lights"): the cool-blue head tint is
+  // coloured under the house rule (threshold pinned 1.0, coloured ≤1.1), so the
+  // lit value sits just past the threshold instead of at the white cap 0.85.
   private readonly headMat = new THREE.MeshStandardMaterial({
-    color: 0x222222, emissive: 0xbfe4ff, emissiveIntensity: 0.85,
+    color: 0x222222, emissive: 0xbfe4ff, emissiveIntensity: 1.05,
   });
+  // Round 5 ("add actual headlights (point lights) to players and opponents"):
+  // a real nose light rides the shell (local −Z is front) so the road ahead
+  // actually catches beam light at night; the mood gate owns visibility. A
+  // CONE (spot), not a point: an omnidirectional point light at the nose also
+  // floods the car's OWN rear deck from inside (white patches on the bodywork,
+  // first night shot) — the cone aims past the car and lights only the road.
+  private readonly headLight = new THREE.SpotLight(0xffe9c4, 0, 30, 0.5, 0.6, 1.6);
+  private readonly headLightTarget = new THREE.Object3D();
   private brakeHeat = 0;    // 0..1 brake-disc heat state (visual only)
   private lightsOn = false; // current setLightsOn gate (re-applied on GLB load)
   private heroExtras: HeroExtras | null = null;
@@ -463,7 +479,20 @@ export class Car {
       this.pivots.push(pivot); // all four; only the front pair gets steering
     }
 
-    this.shell.add(body, cabin, hl, hr, tail, bumperF, bumperR, aero, exhaust, scoop);
+    this.headLight.position.set(0, 0.5, -2.3); // nose, just ahead of the lens pair
+    this.headLightTarget.position.set(0, -0.5, -14); // cone lands on the road ahead
+    this.headLight.target = this.headLightTarget;
+    this.shell.add(body, cabin, hl, hr, tail, bumperF, bumperR, aero, exhaust, scoop,
+      this.headLight, this.headLightTarget);
+    // Contact disc (operator 2026-12-14 round 3: cars "lacking ground
+    // shadow ... look like they're floating"): the sun shadow-map dies at
+    // dusk/night, so the car rides a soft radial pool like the props do. The
+    // shell's ground plane IS the wheel contact plane (applyShellHang), so
+    // the disc lands under the tyres at any suspension state.
+    const contact = new THREE.Mesh(getContactGeometry(), carContactMat);
+    contact.scale.set(1.4, 1, 2.7);
+    contact.position.y = 0.03;
+    this.shell.add(contact);
     this.group.add(this.shell);
     // Phase 8 (direction b): the procedural shell is the fallback; the real
     // asset (BlendSwap Audi R8 LMS, CC0) replaces body + wheels when loaded.
@@ -575,7 +604,9 @@ export class Car {
    */
   setLightsOn(on: boolean): void {
     this.lightsOn = on;
-    this.headMat.emissiveIntensity = on ? 0.85 : 0;
+    this.headMat.emissiveIntensity = on ? 1.05 : 0;
+    this.headLight.visible = on;
+    this.headLight.intensity = on ? 90 : 0; // cone concentrates: candela, not watts
     this.heroExtras?.setLightsOn(on);
   }
 

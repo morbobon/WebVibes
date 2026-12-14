@@ -21,8 +21,15 @@ import { TRACKS } from '../world/trackDef';
 // W/S picks the track (which live rebuilds the world behind the menu).
 const ORBIT_SECONDS = 40;    // fallback orbit when the follow source is idle
 const ATTRACT_AFTER = 10;    // s without input → menu folds to logo + cycling
-const TRACK_CYCLE_S = 6;     // s each attract track is displayed
+// Operator 2026-12-14 round 3: "stay a bit longer on each track" — 6 s read
+// as a strobe behind the world rebuild; 12 s lets the stage actually land.
+const TRACK_CYCLE_S = 12;    // s each attract track is displayed
 const FOLLOW_S = 7;          // s before the camera cuts to the next random car
+// Slow orbit around the car in focus (operator round 3: "let the camera
+// slowly orbit the car in focus") — rad/s; a full circle in ~57 s.
+const FOLLOW_ORBIT_SPEED = 0.11;
+const FOLLOW_ORBIT_R = 8.5;
+const FOLLOW_ORBIT_H = 3.0;
 // insertion order, minus the drag strip (a mode-only world, not a menu track)
 const TRACK_ORDER = Object.keys(TRACKS).filter((id) => id !== 'drag');
 // Operator batch 2026-12-14 ("cool subtitle at the bottom with the name of
@@ -71,6 +78,11 @@ export class TitleScreen {
   private readonly tmpPos = new THREE.Vector3();
   private camCut = true;
   private followT = 0;
+  /** Continuous orbit angle around the followed car (rad). */
+  private orbitA = 0;
+  /** Fires when the menu folds to / wakes from the screensaver (main.ts dips
+   *  the screen fade over it — operator round 3: smooth screen changes). */
+  onScreenDip: (() => void) | null = null;
   private camPick: (() => void) | null = null;
   private camPose: ((outPos: THREE.Vector3) => number) | null = null;
   /** Host-dependent mode filter — e.g. an unreachable MP relay hides its entry. */
@@ -240,6 +252,7 @@ export class TitleScreen {
     this.overlay.classList.remove('attract');
     this.trackIndex = this.attractIdx;
     this.refresh();
+    this.onScreenDip?.();
   }
 
   private enterAttract(): void {
@@ -247,6 +260,7 @@ export class TitleScreen {
     this.attractIdx = this.trackIndex;
     this.attractT = 0;
     this.overlay.classList.add('attract');
+    this.onScreenDip?.();
   }
 
   /**
@@ -296,7 +310,11 @@ export class TitleScreen {
     const m = MODES[this.modeIndex];
     this.overlay.querySelector('#mode-name')!.textContent = m.name;
     this.overlay.querySelector('#mode-hint')!.textContent = m.hint;
-    const tdef = TRACKS[TRACK_ORDER[this.trackIndex]];
+    // The attract cycler advances attractIdx, NOT trackIndex — reading the
+    // latter froze the bottom strip on the boot track while the world cycled
+    // past it (operator 2026-12-14 round 4: "the subtitle is wrong" over a
+    // desert stage that read CITY LIGHTS · NEON GRID AFTER DARK).
+    const tdef = TRACKS[TRACK_ORDER[this.attract ? this.attractIdx : this.trackIndex]];
     this.overlay.querySelector('#track-name')!.textContent = tdef.name;
     // Bottom subtitle: track name + per-stage flourish (also rides the attract
     // cycler — update() refreshes on every cycle step).
@@ -430,11 +448,16 @@ export class TitleScreen {
       }
       const yaw = this.camPose(this.tmpPos);
       if (!Number.isNaN(yaw)) {
-        // behind = −forward × 7.5 m, up 2.8 m; forward(yaw) = (−sin, 0, −cos)
+        // Slow orbit around the car in focus (operator 2026-12-14 round 3):
+        // the angle drifts continuously and the pose chases it with the
+        // existing smoothing; a follow re-pick cuts to the new car at the
+        // CURRENT angle, so cuts never jump the orbit. (yaw kept for the
+        // NaN gate above — the orbit is yaw-independent by design.)
+        this.orbitA += FOLLOW_ORBIT_SPEED * dt;
         this.desiredPos.set(
-          this.tmpPos.x + Math.sin(yaw) * 7.5,
-          this.tmpPos.y + 2.8,
-          this.tmpPos.z + Math.cos(yaw) * 7.5,
+          this.tmpPos.x + Math.sin(this.orbitA) * FOLLOW_ORBIT_R,
+          this.tmpPos.y + FOLLOW_ORBIT_H,
+          this.tmpPos.z + Math.cos(this.orbitA) * FOLLOW_ORBIT_R,
         );
         this.desiredLook.set(this.tmpPos.x, this.tmpPos.y + 1.1, this.tmpPos.z);
         if (this.camCut) {

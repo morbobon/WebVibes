@@ -5,21 +5,22 @@ import type { TrackSpine } from './track';
 import { heightAt, mulberry32 } from './terrain';
 import { getProp } from './propAssets';
 import { buildOceanChunk } from '../render/shaders/ocean';
-import { getContactGeometry, makeContactMaterial, makePoolMaterial } from './lightPool';
+import { getContactGeometry, makeContactMaterial } from './lightPool';
 import { weatherSurface } from './props';
 
 // Week 8 — seaside dressing for "The Bay" (TDD §4.2): the animated ocean slice
 // on the +lateral side, low-poly instanced palms on the land side and the
-// sea-side promenade strip, warm boardwalk light pools along the promenade
-// edge, and a few dune-grass clumps. Parallels cityProps: seeded mulberry32
-// per chunk, scatter in (along, lateral) spline space, module-level shared
-// geometries/materials/textures flagged userData.shared so chunk teardown
-// never disposes them. Zero per-frame cost — the ocean's only animation is
-// the shared material's uTime, ticked by updateOcean() in main.
+// sea-side promenade strip, and a few dune-grass clumps. Parallels cityProps:
+// seeded mulberry32 per chunk, scatter in (along, lateral) spline space,
+// module-level shared geometries/materials/textures flagged userData.shared so
+// chunk teardown never disposes them. Zero per-frame cost — the ocean's only
+// animation is the shared material's uTime, ticked by updateOcean() in main.
 //
-// Bloom rule (TDD §3.1): the pools are additive radial-falloff quads (shared
-// lightPool FX) — they tint the promenade without crossing the pinned 1.0
-// threshold; nothing else on this track exceeds 1.
+// Operator 2026-12-14 round 4 ("baked lights on the sides on the land"): the
+// week-8 boardwalk light pools are GONE. The promenade strip they were meant
+// to tint was never built as geometry, so the additive discs sat on bare dune
+// sand with no lamp above them — orphaned warm blobs reading as baked lights
+// on the land (operator crop). Nothing on this track exceeds the pinned 1.0.
 
 // ── shared palm assets (phase 12) ─────────────────────────────────────────────
 // The week-8 cross-card read as a stick trunk with tiny painted fronds
@@ -83,20 +84,6 @@ palmMat.userData.shared = true;
 weatherSurface(palmMat, { repeat: [1, 1], strength: 0.42, tint: 0x6a6252, dirtBand: [0.5, 3.4] });
 const palmContactMat = makeContactMaterial(0.35);
 
-// ── shared boardwalk light-pool assets ───────────────────────────────────────
-let poolGeo: THREE.BufferGeometry | null = null;
-function getPoolGeometry(): THREE.BufferGeometry {
-  if (poolGeo) return poolGeo;
-  poolGeo = new THREE.CircleGeometry(1.6, 20);
-  poolGeo.rotateX(-Math.PI / 2); // lie flat, normal up
-  poolGeo.userData.shared = true;
-  return poolGeo;
-}
-
-// Phase 11: radial additive falloff from the shared light-pool FX — the
-// opaque emissive disc read as a flat cream sticker in screenshot review.
-const poolMat = makePoolMaterial(0xffb46b, 0.6);
-
 // ── shared dune-grass assets ─────────────────────────────────────────────────
 let grassGeo: THREE.BufferGeometry | null = null;
 function getGrassGeometry(): THREE.BufferGeometry {
@@ -113,8 +100,8 @@ grassMat.userData.shared = true;
 /**
  * One 256 m chunk of seaside dressing in (along, lateral) spline space: the
  * ocean slice on the +lateral side, palms on the land side and the promenade
- * strip, boardwalk light pools at ~30 m spacing, dune grass on the beach
- * shoulder (TDD §4.2). Build-time only; zero per-frame cost.
+ * strip, dune grass on the beach shoulder (TDD §4.2). Build-time only;
+ * zero per-frame cost.
  */
 export function buildBayPropsChunk(
   def: TrackDef, spine: TrackSpine, chunkIndex: number,
@@ -181,24 +168,8 @@ export function buildBayPropsChunk(
   instanced(getPalmGeometry(), palmMat, palms, true);
   if (palmContacts.length > 0) instanced(getContactGeometry(), palmContactMat, palmContacts, false);
 
-  // 3 — boardwalk light pools: warm emissive discs on the promenade edge,
-  //     ~30 m spacing, seeded subset (some slots skipped)
-  const poolStep = Math.max(1, Math.round(30 / def.sampleSpacing));
-  const poolLat = def.roadWidth / 2 + 3; // promenade edge, sea side
-  const pools: THREE.Matrix4[] = [];
-  for (let i = i0; i <= i1; i += poolStep) {
-    if (rnd() < 0.25) continue; // seeded subset — gaps read as lamp spacing
-    const sm = spine.samples[i];
-    const x = sm.x + sm.sx * poolLat;
-    const z = sm.z + sm.sz * poolLat;
-    const y = heightAt(x, z, def, poolLat, sm.bank) + 0.06; // just above ground
-    pos.set(x, y, z);
-    q.setFromAxisAngle(up, Math.atan2(sm.tx, sm.tz));
-    const s = 0.85 + rnd() * 0.3;
-    scl.set(s, 1, s);
-    pools.push(m.clone().compose(pos, q, scl));
-  }
-  instanced(getPoolGeometry(), poolMat, pools, false);
+  // 3 — (boardwalk light pools retired, operator round 4: orphaned additive
+  //     discs on bare dune sand read as baked lights on the land)
 
   // 4 — dune grass: small sandy cones on the beach shoulder (sea side,
   //     between promenade and water edge). GREEN & GROUND: clumps ×4 — the
