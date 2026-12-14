@@ -462,3 +462,47 @@ the memory was correct, and the regression was found and fixed
   nordic snow / desert dry) 0 page / 0 console errors; full-frame draw audit
   980 city / 364 nordic / 258 desert — all ≤ 2000.
 
+### Handling rework — tire force curve + Arcade/Simulation profiles
+### (operator 2026-12-15: "almost infinite grip at low speeds at no grip at
+### high speeds … lose grip and control when turning at speed") — landed
+
+- **Root cause:** the old power-slide cut gated rear grip on SPEED —
+  `slideMul = 1-(1-powerSlideMul)*speedFactor*(1-betaLim)` zeroed the slip-
+  angle term below ~10 m/s (rails: β irrelevant, grip maxed) and multiplied
+  rear μ by ×0.4 above ~30 m/s (any straight-line disturbance at speed was
+  an unrecoverable slide). Removed entirely.
+- **New model (Pacejka magic-formula shape):** per-wheel lateral force curve
+  — parabola rise `x*(2-x)` to `slipPeak`, linear descent to `slipPost`
+  over 3× the peak — evaluated from the per-wheel slip angle α (contact-
+  patch velocity incl. ω×r, steer-rotated wheel frame, 1.5 m/s floor) and
+  multiplied into Rapier `frictionSlip`. Grip is speed-independent (μ from
+  the SURFACE_FRICTION table); countersteer recovers because α falls back
+  under the peak once the car yawes into the slide.
+- **Spin-cascade fix:** the falling branch + load sensitivity formed
+  positive feedback (α↑ → ceiling↓ → slide↑ → α↑). Added per-profile
+  `yawDamp` (N·m per rad/s) via `applyTorqueImpulse` — note this Rapier
+  build has no `applyTorque`, and `addTorque` persists across steps —
+  faded by `(1-hbRamp)` so the handbrake overrides assists. Load
+  sensitivity from `wheelSuspensionForce(i)` vs static load, clamped
+  [0.45, 1.25].
+- **Profiles:** `PROFILES` carries everything handling-specific (vmax,
+  powerSlideMul, steerSpeedK, latGCapK, driftBeta1/2, handbrakeSlipMul,
+  slipPeak/slipPost, loadSens, tcSlip, yawAssist, yawDamp) — arcade =
+  fun/unrealistic/ultra-fast (traction control cuts drive past `tcSlip`,
+  loadSens 0), simulation = challenging/realistic/fast (softened:
+  slipPost 0.78, loadSens 0.12, latGCapK 1.0 — the demand cap rides the
+  tire peak so the limit feel is progressive, not a wall). KNOBS keeps the
+  car-agnostic forces (engine/brake/drag/maxSteer/muScale/baseSlip/
+  handbrake). Settings contract: `SettingsSave.handling: 'arcade'|
+  'simulation'` (default arcade), pause-menu HANDLING row, applied at boot,
+  in-menu, and via `__outrun.setSettings`.
+- **Verification:** lab sweep (reset + setLinvel + rAF sampling) —
+  straight-line 50 m/s both profiles: max β 0.013, rear lat slip 0.02
+  (the old ×0.4 straight-line cut is gone); full-lock turns at 15/30/50
+  m/s: max β ≤ 0.106 arcade / ≤ 0.073 simulation, settle β ≤ 0.138, 0
+  flips everywhere (the sim spin cascade at β 1.508 is dead); straight-
+  line β 0.002; HANDLING row live-verified in the pause menu (default
+  arcade, toggle flips `vehicle.handling`); three-track soak 999 city /
+  429 nordic / 258 desert draws — all ≤ 2000, 0 page / 0 console errors;
+  tsc strict clean.
+

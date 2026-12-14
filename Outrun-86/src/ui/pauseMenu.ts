@@ -35,6 +35,8 @@ export class PauseMenu {
   private readonly songSel: HTMLSelectElement;
   /** CAR row batch: hero car selector (PORSCHE GT3RS / AUDI R8). */
   private readonly carSel: HTMLSelectElement;
+  /** Handling profile row (Arcade / Simulation; operator 2026-12-15). */
+  private readonly handlingSel: HTMLSelectElement;
   /** Paint swatch strip (operator: "let's add color selection to the car"):
    *  one chip per PAINT_SWATCHES entry; the .sel ring follows car.paintHex. */
   private readonly paintChips: { el: HTMLButtonElement; hex: number }[] = [];
@@ -60,6 +62,7 @@ export class PauseMenu {
           <div class="set-row"><label>COLORBLIND STROBES</label><input type="checkbox" data-s="colorblind"></div>
           <div class="set-row"><label>QUALITY</label><select data-s="tier"><option value="auto">AUTO</option><option value="low">LOW</option><option value="medium">MEDIUM</option><option value="high">HIGH</option></select></div>
           <div class="set-row"><label>CAR</label><select data-s="car"><option value="porsche">PORSCHE GT3RS</option><option value="audi">AUDI R8</option></select></div>
+          <div class="set-row"><label>HANDLING</label><select data-s="handling"><option value="arcade">ARCADE</option><option value="simulation">SIMULATION</option></select></div>
           <div class="paint-row" data-paint-row><label>PAINT</label><span class="paint-row-chips" data-paint></span></div>
         </div>
       </div>`;
@@ -101,6 +104,7 @@ export class PauseMenu {
     this.tierSel = this.root.querySelector('[data-s="tier"]') as HTMLSelectElement;
     this.songSel = this.root.querySelector('[data-s="song"]') as HTMLSelectElement;
     this.carSel = this.root.querySelector('[data-s="car"]') as HTMLSelectElement;
+    this.handlingSel = this.root.querySelector('[data-s="handling"]') as HTMLSelectElement;
     // Populate MUSIC SOURCE from the song registry (title + id stay in sync
     // with songs.ts; adding a song there surfaces it here with no UI edit).
     for (const id of SONG_IDS) {
@@ -131,6 +135,12 @@ export class PauseMenu {
     this.carSel.addEventListener('change', () => {
       const id = this.carSel.value;
       if (id === 'porsche' || id === 'audi') this.hooks.setSettings({ car: id });
+    });
+    // Handling row (operator 2026-12-15): Arcade / Simulation swap the
+    // vehicle handling profile live — mid-drive switches apply next step.
+    this.handlingSel.addEventListener('change', () => {
+      const id = this.handlingSel.value;
+      if (id === 'arcade' || id === 'simulation') this.hooks.setSettings({ handling: id });
     });
     const bind = (act: string, fn: () => void): void => {
       this.root.querySelector(`[data-p="${act}"]`)!.addEventListener('pointerdown', (e) => { e.stopPropagation(); fn(); });
@@ -185,6 +195,7 @@ export class PauseMenu {
     this.tierSel.value = this.hooks.getTier();
     this.songSel.value = s.song;
     this.carSel.value = s.car;
+    this.handlingSel.value = s.handling;
     this.refreshPaint();
   }
 

@@ -9,7 +9,6 @@ import type { RibbonFrame, TrackSpine } from '../world/track';
 // browser, with telemetry. Exposed on window.__outrun for live poking.
 export const KNOBS = {
   engineForce: 4200,   // N per rear wheel at full throttle, low speed (RWD)
-  vmax: 80,            // m/s (~288 km/h) where the force taper bottoms out
   dragQuad: 0.22,      // quadratic drag coefficient
   dragRoll: 200,       // constant rolling resistance (N)
   // Rapier's brake is a velocity damper whose impulse is capped per step; these
@@ -25,32 +24,13 @@ export const KNOBS = {
   reverseVmax: 5,      // m/s (~18 km/h) reverse speed cap
   reverseEnter: 0.5,   // m/s: at/below this (or already backing) the pedal flips to reverse
   revRampK: 4,         // 1/s reverse ease-in (~0.25 s); ramp-out runs 2× faster
-  // Phase 3 — catchable handbrake drift (lab-tuned, r2 set @ 25 m/s entry).
-  // Baseline 120 N·s + mul 0.55: either no rotation (β 1.3°) or, with the
-  // reduction flat, a spin (β 88°, yaw −380°/s — same snap as the old
-  // 435°/s baseline). Fix: 80 N·s, reduction ramped in over ~1/hbRampK s (a
-  // human pull, not a step) and blended back toward 1 as |β| passes
-  // driftBeta1, so rotation self-limits around driftBeta2. Lab result:
-  // entry β 31°, counter-steer + throttle catches it (β → −4° → 0), net
-  // heading +11°, 0 resets / 0 flips / 0 kicks.
+  // Phase 3 — catchable handbrake drift (lab-tuned, r2 set @ 25 m/s entry):
+  // 80 N·s pull, ramped in over ~1/hbRampK s (a human pull, not a step); the
+  // rear-μ floor and spin governor now live in the handling PROFILES below.
+  // Lab result: entry β 31°, counter-steer + throttle catches it (β → −4° → 0),
+  // net heading +11°, 0 resets / 0 flips / 0 kicks.
   handbrakeForce: 80,
-  handbrakeSlipMul: 0.35,
-  driftBeta1: 0.17,   // rad (~10°): reduction starts blending back
-  driftBeta2: 0.52,   // rad (~30°): rear μ fully restored — spin governor
   hbRampK: 3,         // 1/s: handbrake pull-in ramp (~0.33 s to full effect)
-  // Power-slide drift induction — no handbrake needed. Operator: "the car
-  // would and should be drifting when turned a lot at high speeds." The old
-  // slip model was longitudinal-only, so hard steering at speed understeered /
-  // planted instead of sliding. Same self-limiting shape as hbMul: rear
-  // frictionSlip is cut toward this floor as β climbs past driftBeta1 and is
-  // fully restored by driftBeta2, so a big slide stays catchable (countersteer
-  // + throttle) instead of spinning out. speedFactor ramps the effect in over
-  // 10→30 m/s so parking-lot manoeuvres are untouched. Lab: 0.55 left rear |lat|
-  // slip at 0.31 (under the 0.35 skid gate, no ribbon) and burnout at 0.04; 0.4
-  // breaks traction into a sustained slide (β peaks 1.43 rad, rear |lat| 4.0,
-  // burnout 0.47) that counter-steer + throttle still catches (β settles ≈ −0.2,
-  // no spin reset).
-  powerSlideMul: 0.4,
   // Kinematic guardrail scrape rate, PER SECOND. Operator: "even touching the
   // barrier will sent the car flying because of insane friction." The old code
   // multiplied tangent speed by 0.88 EVERY step (60 Hz) — ~12%/step, i.e. all
@@ -61,8 +41,7 @@ export const KNOBS = {
   // retains 0.84 of entry speed (≥ 0.70 floor), 0 flips / 0 launches / con ≥ 2.
   // The 2.2 first-guess retained only 0.15 (e^−2.2 ≈ 0.11) — still a wall.
   scrapeK: 0.25,
-  maxSteer: 0.5,       // rad at a standstill
-  steerSpeedK: 0.075,  // steering falloff with speed (understeer feel)
+  maxSteer: 0.5,       // rad at a standstill (speed falloff per profile)
   // AAA phase 1 — real tire band. frictionSlip 8 measured μ_eff ≈ 4–7 g (lab
   // baseline: β never passed 5°, an 8 g sweep tripped the chassis instead of
   // sliding), so the car could not drift and hard steering was a roll hazard.
@@ -72,9 +51,9 @@ export const KNOBS = {
   // dirt 0.8, snow 0.6, ice 0.2 — real drift regimes instead of rail grip.
   baseSlip: 3.4,
   // Steering demand cap: δ_max(v) = min(speed falloff, wheelbase·aCap/v²) with
-  // aCap = latGCapK·μ·g — the car can never demand more turn than the tires
-  // can give, so the limit failure mode is progressive front slip, not a trip.
-  latGCapK: 0.9,       // fraction of available grip the steering may demand
+  // aCap = latGCapK·μ·g (latGCapK per handling profile) — the car can never
+  // demand more turn than the tires can give, so the limit failure mode is
+  // progressive front slip, not a trip.
   muScale: 0.5,        // frictionSlip → μ_eff calibration (lab-measured)
   stiffness: 60,
   compression: 7,
@@ -84,6 +63,92 @@ export const KNOBS = {
   density: 180,        // chassis collider density → ~1.4 t car
   linearDamping: 0.01,
 };
+
+// ── Handling profiles (operator 2026-12-15: "almost infinite grip at low
+// speeds and no grip at high speeds … look up how to do it properly and have
+// a setting Arcade / Simulation") ──────────────────────────────────────────
+// The old model gated rear grip on SPEED: the power-slide cut multiplied
+// (1 − powerSlideMul)·speedFactor·(1 − betaLim), and at β below driftBeta1
+// that last term is 1 — so ANY car above 30 m/s on a straight ran the driven
+// axle at 40% μ while parking-lot lock turned on rails. Proper tire
+// behaviour keys on SLIP ANGLE α instead: force rises with α (stiffest at 0),
+// peaks around 5-10°, then falls (Pacejka magic formula / brush model) —
+// grip is speed-independent (μ from the surface table), saturation is
+// progressive, and countersteer recovers it because α drops back under the
+// peak. Each profile shapes that curve plus the assists around it.
+export type HandlingId = 'arcade' | 'simulation';
+
+export interface HandlingProfile {
+  /** Identity of the profile (settings row value). */
+  id: HandlingId;
+  /** μ multiplier on baseSlip (arcade = unrealistically planted). */
+  gripMul: number;
+  /** Peak slip angle (rad) — grip ceiling before the falling branch. */
+  slipPeak: number;
+  /** Post-peak floor: fraction of peak force kept at full slip. */
+  slipPost: number;
+  /** Load sensitivity: μ lost per unit of (Fz / Fz_static − 1). */
+  loadSens: number;
+  /** Traction-control threshold on drive-wheel |lon| slip; 0 = off. */
+  tcSlip: number;
+  /** Yaw-assist torque, N·m per rad of body slip; 0 = off. */
+  yawAssist: number;
+  /** Yaw-rate damping, N·m per rad/s — tire yaw damping. Without it the
+   *  slip-curve falling branch is a positive feedback loop (α up → ceiling
+   *  down → slide up → α up) and a full-lock mid-speed turn cascades into a
+   *  spin instead of a progressive slide. */
+  yawDamp: number;
+  /** Steering falloff with speed (understeer feel). */
+  steerSpeedK: number;
+  /** Fraction of available grip the steering demand may ask for. */
+  latGCapK: number;
+  /** Top speed m/s where the force taper bottoms out. */
+  vmax: number;
+  /** Engine force multiplier. */
+  engineMul: number;
+  /** Handbrake rear-μ floor while pulling (spin governor blends back). */
+  hbSlipMul: number;
+  /** Handbrake spin governor: β rad where the cut starts / fully restores. */
+  driftBeta1: number;
+  driftBeta2: number;
+}
+
+export const PROFILES: Record<HandlingId, HandlingProfile> = {
+  // Simulation — challenging, realistic, fast: real-ish μ, magic-formula
+  // peak ~6°, load transfer bites the outer tyres, no assists, 288 km/h.
+  simulation: {
+    id: 'simulation',
+    gripMul: 0.9, slipPeak: 0.10, slipPost: 0.78, loadSens: 0.12,
+    tcSlip: 0, yawAssist: 0, yawDamp: 900, steerSpeedK: 0.075, latGCapK: 1.0,
+    vmax: 80, engineMul: 1, hbSlipMul: 0.35, driftBeta1: 0.17, driftBeta2: 0.52,
+  },
+  // Arcade — fun, unrealistic, ultra fast: planted grip, wide linear band,
+  // traction control + yaw assist, 360 km/h top end.
+  arcade: {
+    id: 'arcade',
+    gripMul: 1.35, slipPeak: 0.20, slipPost: 0.85, loadSens: 0,
+    tcSlip: 0.8, yawAssist: 3500, yawDamp: 1200, steerSpeedK: 0.045,
+    latGCapK: 1.05, vmax: 100, engineMul: 1.25, hbSlipMul: 0.3,
+    driftBeta1: 0.22, driftBeta2: 0.7,
+  },
+};
+
+/** Simplified Pacejka lateral-force curve, normalised 0..1: tangent
+ *  stiffness at zero slip, parabolic rise into the peak at slipPeak, then a
+ *  linear descent to the post-peak floor, flat beyond. The magic-formula
+ *  shape (linear rise → peak ~5-10° → falling branch) without the
+ *  sin/atan transcendental: branch-free, allocation-free, one call per wheel
+ *  per step. Rapier's frictionSlip is the friction-circle ceiling, so scaling
+ *  it by this curve IS the tire model. */
+function tireForceCurve(slipAbs: number, p: HandlingProfile): number {
+  const pk = p.slipPeak;
+  if (slipAbs <= pk) {
+    const x = slipAbs / pk;
+    return x * (2 - x);             // stiff at 0, flattens into the peak
+  }
+  const x = Math.min(1, (slipAbs - pk) / (pk * 3));
+  return 1 - (1 - p.slipPost) * x;  // falling branch → floor
+}
 
 export interface Controls {
   throttle: number; // 0..1
@@ -145,6 +210,11 @@ export class RapierVehicle {
   private readonly cpScratch = { x: 0, y: 0, z: 0 }; // wheelContactPoint target (zero-alloc)
   private hbHeld = false;  // isHandbrake() snapshot of the last sim step
   private burnout = 0;     // 0..1 sustained-slip intensity (EMA, getBurnout)
+  // ── handling profile (Arcade / Simulation setting): main.ts applies the
+  // meta-save value at boot and on every settings patch. Default arcade so a
+  // fresh save rides the fun profile until the operator switches. ──────────
+  private profile: HandlingProfile = PROFILES.arcade;
+  private staticLoad = 1; // N per wheel at rest (mass·g/4) — load-sens base
   // ── Step-split scalars: applyControls saves these for postStep so the
   // post-step half runs without the owner's Controls object (AI fleets call
   // postStep after the shared world.step, when their input is stale).
@@ -189,6 +259,8 @@ export class RapierVehicle {
       // Rapier's default cap (6 kN/wheel) clips under braking weight transfer.
       this.controller.setWheelMaxSuspensionForce(i, 15000);
     }
+    // Load-sensitivity base: static weight share per wheel (N).
+    this.staticLoad = (this.chassis.mass() * 9.81) / 4;
 
     this.capturePose();
     this.prevPos.copy(this.curPos);
@@ -252,6 +324,12 @@ export class RapierVehicle {
    *  deficit, ~0.33 s EMA) — drives tire smoke / surface dust. */
   getBurnout(): number { return this.burnout; }
 
+  /** Handling profile swap (settings contract): Arcade / Simulation. */
+  setHandling(id: HandlingId): void { this.profile = PROFILES[id]; }
+
+  /** Active handling profile id (telemetry / debug). */
+  get handling(): HandlingId { return this.profile.id; }
+
   /** Surface id under the car (spine surface at the chassis position). */
   getSurfaceUnder(): SurfaceId { return this.debug.surface; }
 
@@ -309,7 +387,8 @@ export class RapierVehicle {
     const speed = lv.x * this.forward.x + lv.z * this.forward.z;
 
     const spike = this.spikeT > 0;
-    const taper = Math.max(0, 1 - Math.abs(speed) / (KNOBS.vmax * (spike ? 0.45 : 1)));
+    const p = this.profile;
+    const taper = Math.max(0, 1 - Math.abs(speed) / (p.vmax * (spike ? 0.45 : 1)));
     // Arcade traction layer: Rapier's frictionSlip only bounds the traction
     // circle, so a 4 kN engine force never saturates it — even on ice. Scale
     // drive/brake by the driven axle's surface friction (floored so ice stays
@@ -318,7 +397,15 @@ export class RapierVehicle {
     const traction = Math.max(0.25,
       (SURFACE_FRICTION[this.wheelSurface[2]] + SURFACE_FRICTION[this.wheelSurface[3]]) / 2,
     );
-    const drive = c.throttle * KNOBS.engineForce * taper * traction;
+    // Traction control (profile-gated): cut drive once the rears already
+    // spin past tcSlip — arcade only; simulation leaves throttle-on slide
+    // to the driver. The slip telemetry is last step's; one frame of lag is
+    // invisible at 60 Hz.
+    const rearSpin = Math.max(Math.abs(this.wheelSlip[2]), Math.abs(this.wheelSlip[3]));
+    const tcCut = p.tcSlip > 0
+      ? THREE.MathUtils.clamp(1 - Math.max(0, rearSpin - p.tcSlip) * 2.5, 0.55, 1)
+      : 1;
+    const drive = c.throttle * KNOBS.engineForce * p.engineMul * taper * traction * tcCut;
     // Rapier steering: positive angle turns the wheels toward −X (left).
     // Input +1 = right ⇒ negate. AAA phase 1: the demand envelope is the min
     // of the speed falloff and a grip cap (δ ≤ wheelbase·latGCapK·μ·g / v²),
@@ -326,11 +413,11 @@ export class RapierVehicle {
     // instead of the old 8–10 g demand that tripped the chassis (lab: sweep
     // @45 m/s → roll 27.5°, contacts 4→2, off-ribbon reset).
     const wheelbase = 2.7; // m — 2 × the wheel z-offset in the constructor
-    const muFront = KNOBS.baseSlip * KNOBS.muScale * 0.5 *
+    const muFront = KNOBS.baseSlip * KNOBS.muScale * 0.5 * p.gripMul *
       (SURFACE_FRICTION[this.wheelSurface[0]] + SURFACE_FRICTION[this.wheelSurface[1]]);
-    const aCap = KNOBS.latGCapK * muFront * 9.81;
+    const aCap = p.latGCapK * muFront * 9.81;
     const deltaGrip = (wheelbase * aCap) / Math.max(speed * speed, 4);
-    const deltaSpeed = KNOBS.maxSteer / (1 + Math.abs(speed) * KNOBS.steerSpeedK);
+    const deltaSpeed = KNOBS.maxSteer / (1 + Math.abs(speed) * p.steerSpeedK);
     const steerAngle = -c.steer * Math.min(deltaSpeed, deltaGrip);
     // ── Reverse (brake-when-stopped) — player-only opt-in (Controls.allowReverse).
     // Holding brake with no throttle at a near-stop (or while already easing back)
@@ -357,35 +444,90 @@ export class RapierVehicle {
     // ── phase 3: catchable handbrake drift — see KNOBS comments ──────────
     this.hbHeld = c.handbrake; // FX-batch snapshot (isHandbrake)
     const vLat = lv.x * this.rightVec.x + lv.z * this.rightVec.z;
-    const betaAbs = Math.abs(Math.atan2(vLat, Math.max(Math.abs(speed), 0.5)));
+    const betaSigned = Math.atan2(vLat, Math.max(Math.abs(speed), 0.5));
+    const betaAbs = Math.abs(betaSigned);
     this.hbRamp = THREE.MathUtils.clamp(
       this.hbRamp + (c.handbrake ? dt * KNOBS.hbRampK : -dt * KNOBS.hbRampK * 2), 0, 1,
     );
     const betaLim = THREE.MathUtils.clamp(
-      (betaAbs - KNOBS.driftBeta1) / (KNOBS.driftBeta2 - KNOBS.driftBeta1), 0, 1,
+      (betaAbs - p.driftBeta1) / (p.driftBeta2 - p.driftBeta1), 0, 1,
     );
-    const hbMul = 1 - (1 - KNOBS.handbrakeSlipMul) * this.hbRamp * (1 - betaLim);
-    // Power-slide drift induction (non-handbrake rear cut) — same self-limiting
-    // shape as hbMul. speedFactor ramps the effect in over 10→30 m/s so slow
-    // manoeuvres are untouched; (1 − betaLim) restores rear grip as β climbs
-    // past driftBeta1 and is fully back by driftBeta2, so a big slide stays
-    // catchable (countersteer + throttle) instead of spinning out. Without this
-    // the slip model was longitudinal-only and hard steering at speed planted /
-    // understeered — operator: "the car would and should be drifting when
-    // turned a lot at high speeds."
-    const speedFactor = THREE.MathUtils.clamp((speed - 10) / 20, 0, 1);
-    const slideMul = 1 - (1 - KNOBS.powerSlideMul) * speedFactor * (1 - betaLim);
+    const hbMul = 1 - (1 - p.hbSlipMul) * this.hbRamp * (1 - betaLim);
+    // (The old speed-gated power-slide cut lived here: it deleted 60% of rear
+    // grip on ANY fast straight — with β below driftBeta1 the (1 − betaLim)
+    // term is 1, so a gripping car at 30+ m/s ran rear μ × powerSlideMul.
+    // That is the operator's "no grip at high speeds". Drift onset now comes
+    // from the per-wheel tire curve below, which keys on slip ANGLE, not
+    // speed, so a straight line keeps full grip at any velocity.)
 
+    // ── tire-curve pass: per-wheel slip angle → friction-circle ceiling ────
+    // α = contact-patch sideways speed over along-speed, in the wheel's own
+    // frame (steer-rotated for the front pair). The Pacejka-style curve turns
+    // |α| into a force ceiling; multiplied into frictionSlip (surface ×
+    // profile grip × load sensitivity × axle modifiers) it gives speed-
+    // independent grip, progressive saturation past the peak, and catchable
+    // slides (countersteer drops α back under the peak → ceiling restores).
+    const av0 = body.angvel();
     for (let i = 0; i < 4; i++) {
       const rear = i >= 2;
+      // Wheel offset from the chassis origin in world xz: side ±wx along the
+      // axle, ±wz along forward (front pair sits at local −Z = +forward).
+      const side = i % 2 === 0 ? -0.85 : 0.85;
+      const along = rear ? -1.35 : 1.35;
+      const rx = this.rightVec.x * side + this.forward.x * along;
+      const rz = this.rightVec.z * side + this.forward.z * along;
+      // Contact-patch velocity = chassis velocity + ω × r (ω = (0, w, 0)).
+      const wvx = lv.x + av0.y * rz;
+      const wvz = lv.z - av0.y * rx;
+      const delta = rear ? 0 : steerAngle;
+      const cd = Math.cos(delta);
+      const sd = Math.sin(delta);
+      const rdx = this.forward.x * cd - this.rightVec.x * sd;
+      const rdz = this.forward.z * cd - this.rightVec.z * sd;
+      const ltx = this.rightVec.x * cd + this.forward.x * sd;
+      const ltz = this.rightVec.z * cd + this.forward.z * sd;
+      const vLong = wvx * rdx + wvz * rdz;
+      const vLatW = wvx * ltx + wvz * ltz;
+      // 1.5 m/s floor: at a standstill α is meaningless — keep the ceiling
+      // full so parking manoeuvres stay planted-but-finite (the curve still
+      // caps full-lock push, which is what kills "infinite grip" too).
+      const alpha = Math.atan2(vLatW, Math.max(Math.abs(vLong), 1.5));
+      const curve = tireForceCurve(Math.abs(alpha), p);
+      // Load sensitivity (simulation): μ falls as a wheel carries more than
+      // its static share — outer tyres overload in a fast turn.
+      let loadMul = 1;
+      if (p.loadSens > 0) {
+        const fz = this.controller.wheelSuspensionForce(i);
+        if (fz !== null && fz > 0) {
+          loadMul = THREE.MathUtils.clamp(
+            1 - p.loadSens * (fz / this.staticLoad - 1), 0.45, 1.25,
+          );
+        }
+      }
+      const axleMul = (rear && c.handbrake ? hbMul : 1) * (rear && spike ? 0.3 : 1);
       this.controller.setWheelSteering(i, rear ? 0 : steerAngle);
       this.controller.setWheelEngineForce(i, rear ? engine : 0);
       this.controller.setWheelBrake(i, rear && c.handbrake ? KNOBS.handbrakeForce : brake);
-      // Rear: handbrake mul while pulling it, else the power-slide cut; spikes
-      // always bite the driven axle. Fronts keep full grip (they steer, not drift).
-      const slipMul = (rear ? (c.handbrake ? hbMul : slideMul) : 1)
-        * (rear && spike ? 0.3 : 1);
-      this.controller.setWheelFrictionSlip(i, KNOBS.baseSlip * SURFACE_FRICTION[this.wheelSurface[i]] * slipMul);
+      this.controller.setWheelFrictionSlip(
+        i,
+        KNOBS.baseSlip * SURFACE_FRICTION[this.wheelSurface[i]] *
+          p.gripMul * curve * loadMul * axleMul,
+      );
+    }
+
+    // ── stability assist (arcade only): yaw torque against body slip + yaw
+    // rate so a fast lane change settles instead of snap-spinning. Fades out
+    // with the handbrake ramp — pulling it overrides the assist, drifts stay
+    // player-driven. Sign: +β = velocity right of the nose and +ψ (angvel.y)
+    // turns the nose LEFT, so −k·β and −c·ω both oppose the slip.
+    if (p.yawAssist > 0 || p.yawDamp > 0) {
+      const tau = THREE.MathUtils.clamp(
+        -(p.yawAssist * betaSigned + p.yawDamp * av0.y) * (1 - this.hbRamp),
+        -2500, 2500,
+      );
+      // Impulse form (tau·dt): addTorque would persist across steps in this
+      // Rapier build (user torques only clear via resetTorques) and pile up.
+      body.applyTorqueImpulse({ x: 0, y: tau * dt, z: 0 }, true);
     }
 
     // drag + rolling resistance as impulses along the forward axis

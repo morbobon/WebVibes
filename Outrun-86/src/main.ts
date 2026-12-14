@@ -319,6 +319,9 @@ async function boot(): Promise<void> {
   const touch = new TouchControls(input);
   // ── meta-save + C64 / Synth mode (§3.8 / §7 W9) ───────────────────────────
   let saveData: SaveData = loadSave();
+  // Handling profile from the meta-save (Arcade / Simulation; vehicle built
+  // above, settings rows + __outrun.setSettings re-apply on every patch).
+  vehicle.setHandling(saveData.settings.handling);
   // CAR row batch: mount the persisted hero right away (the controller no
   // longer auto-mounts its default — the pick must not cost a wasted load).
   car.setCar(saveData.settings.car);
@@ -628,6 +631,8 @@ async function boot(): Promise<void> {
       applySong();
       // CAR row batch: a car pick swaps the mount + syncs the title row.
       if (patch.car !== undefined) { car.setCar(patch.car); title.setCarIndex(patch.car); }
+      // Handling row: swap the vehicle profile live (applies next sim step).
+      vehicle.setHandling(saveData.settings.handling);
     },
     getTier: () => saveData.tier,
     setTier: (tier) => { saveData = patchSave({ tier }); applyTier(tier); },
@@ -1142,6 +1147,7 @@ async function boot(): Promise<void> {
       saveData = patchSave({ settings: { ...saveData.settings, ...patch } });
       applyAudioSettings();
       applyAccessibility();
+      vehicle.setHandling(saveData.settings.handling);
     },
     get audioLevels() { return mix?.levels ?? null; },
     /** Week 14 test hook: launch a mode directly (multi-tab MP evidence). */

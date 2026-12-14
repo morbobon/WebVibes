@@ -5,6 +5,7 @@
 // key prefix carries the schema version so a shape change can never read
 // garbage back.
 import type { HeroCarId } from '../cars/heroModel';
+import type { HandlingId } from '../physics/vehicle';
 
 const SAVE_KEY = 'outrun86:save:v1';
 
@@ -40,6 +41,10 @@ export interface SettingsSave {
    *  GT3RS; the Audi R8 is the alternative). Paint swatches repaint the
    *  Audi only — the Porsche keeps its factory livery. */
   car: HeroCarId;
+  /** Handling profile (operator 2026-12-15): Arcade = fun/unrealistic/
+   *  ultra-fast (planted grip, TC, yaw assist); Simulation = challenging/
+   *  realistic/fast (slip-angle tire curve, load transfer, no assists). */
+  handling: HandlingId;
 }
 
 export interface SaveData {
@@ -59,7 +64,7 @@ const num = (v: unknown, d: number): number =>
 
 export const DEFAULT_SETTINGS: SettingsSave = {
   master: 1, music: 0.7, sfx: 0.9, reducedMotion: false, colorblind: false,
-  song: 'theme86', car: 'porsche',
+  song: 'theme86', car: 'porsche', handling: 'arcade',
 };
 
 const DEFAULTS: SaveData = {
@@ -87,6 +92,7 @@ export function loadSave(): SaveData {
         colorblind: s?.colorblind === true,
         song: s?.song === 'mss' ? 'mss' : 'theme86',
         car: s?.car === 'audi' ? 'audi' : 'porsche',
+        handling: s?.handling === 'simulation' ? 'simulation' : 'arcade',
       },
     };
   } catch {
