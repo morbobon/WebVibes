@@ -252,7 +252,7 @@ let patch12: Noise2D | null = null;   // ~12 m features (operator: "bland and
                                       // sterile" — the 40/120 m blotch alone
                                       // reads flat at road speed)
 
-/** Three octaves of patchiness (12 m + 40 m + 120 m), ±20% value multiplier.
+/** Three octaves of patchiness (12 m + 40 m + 120 m), ±26% value multiplier.
  *  Operator batch: "the landscape needs some love — bland and sterile". The
  *  old two-octave ±12% blotch read as flat paint at road speed; the mid
  *  octave breaks the shoulder into dirt patches and the amplitude lift makes
@@ -266,7 +266,8 @@ function macroPatch(x: number, z: number): number {
   const a = tileFbm(patch40, x / 2560, z / 2560, 2) - 0.5; // ≈ ±0.5
   const b = tileFbm(patch120, x / 7680, z / 7680, 2) - 0.5;
   const c = tileFbm(patch12, x / 768, z / 768, 2) - 0.5;
-  return (a * 0.5 + b * 0.22 + c * 0.28) * 0.4; // ≈ ±20%
+  // Round 5 ("they're too bland" — all terrains): ±20% → ±26% macro blotch.
+  return (a * 0.5 + b * 0.22 + c * 0.28) * 0.52;
 }
 
 let groundRough: THREE.DataTexture | null = null;
@@ -426,30 +427,40 @@ function makeFamilyTextures(fam: number): FamilyTextures {
       const macro = tileFbm(nMacro, u * 3, v * 3, 3) - 0.5;   // blotches
       const grain = tileFbm(nGrain, u * 16, v * 16, 2) - 0.5; // fine grain
       let m = 1, rough = 0.9, height = 0.5;
+      // Round 5 ("they're too bland" — ALL terrains): every family's albedo
+      // window widened ~×1.5 off the old near-flat multipliers, so each ground
+      // character carries visible patchwork instead of one flat tint.
       if (fam === FAM_ORGANIC) {
         // soil clods + patchy moss: mid-freq clump mask, matte roughness.
         const clump = tileFbm(nMid, u * 5, v * 5, 3);
         const cs = Math.min(1, Math.max(0, (clump - 0.42) / 0.34));
-        m = (0.93 + macro * 0.075 + grain * 0.055) * (0.94 + cs * 0.08);
+        m = (0.90 + macro * 0.11 + grain * 0.07) * (0.92 + cs * 0.10);
         rough = 0.87 + macro * 0.05 + grain * 0.05 - cs * 0.05;
         height = tileFbm(nMid, u * 6, v * 6, 3);
       } else if (fam === FAM_ROCK) {
         // cracked pavement / rock: wrapping crack grooves darken + roughen.
         const cr = cracks![y * size + x];
-        m = 0.915 + macro * 0.065 + grain * 0.055 - cr * 0.3;
+        m = 0.895 + macro * 0.10 + grain * 0.07 - cr * 0.32;
         rough = 0.885 + grain * 0.05 + cr * 0.09;
         height = tileFbm(nMid, u * 7, v * 7, 3) * 0.5 + (1 - cr) * 0.45;
       } else if (fam === FAM_SNOW) {
-        // wind-scoured drifts: very smooth albedo, patchy low roughness (ice).
+        // wind-scoured drifts: patchy low roughness (ice); round 5 lifts the
+        // albedo window off the old near-flat 0.985 ±1.5%.
         const scour = tileFbm(nMid, u * 2.5, v * 2.5, 2);
-        m = 0.985 + macro * 0.03 + grain * 0.025;
+        m = 0.965 + macro * 0.06 + grain * 0.045;
         rough = 0.56 + scour * 0.26 + grain * 0.05;
         height = tileFbm(nMid, u * 3, v * 3, 2) * 0.7 + grain * 0.15;
       } else {
         // arid: fine ripple banding in phase with the seed's wind axis.
+        // Round 5 ("clinical and artificial… variation in the textures on the
+        // terrain"): the old ±6% albedo window vanished under desert exposure —
+        // widened to ~±11% macro + 11% ripple banding so the dunes carry
+        // visible sun-facing/shadowed patchwork instead of one flat cream.
         const wob = tileFbm(nMid, u * 4, v * 4, 2) * 5;
-        const rip = 0.5 + 0.5 * Math.sin((u * ca + v * sa) * Math.PI * 14 + wob);
-        m = 0.9 + macro * 0.055 + grain * 0.045 + rip * 0.065;
+        // Round 5: 14 cycles/tile ≈ 0.6 m bands mip-blur away at road distance
+        // (the "flat cream" read); 5 cycles ≈ 1.6 m survives to ~80 m.
+        const rip = 0.5 + 0.5 * Math.sin((u * ca + v * sa) * Math.PI * 5 + wob);
+        m = 0.87 + macro * 0.11 + grain * 0.06 + rip * 0.13;
         rough = 0.885 + rip * 0.045 + grain * 0.03;
         height = rip * 0.55 + tileFbm(nGrain, u * 8, v * 8, 2) * 0.35;
       }
@@ -473,8 +484,9 @@ function makeFamilyTextures(fam: number): FamilyTextures {
   det.minFilter = THREE.LinearMipmapLinearFilter;
   det.magFilter = THREE.LinearFilter;
   det.userData.shared = true;
-  const strength = fam === FAM_SNOW ? 0.65 : fam === FAM_ROCK ? 1.25
-    : fam === FAM_ARID ? 0.95 : 1.1;
+  // Round 5: every family's relief lifted a notch with the albedo widening.
+  const strength = fam === FAM_SNOW ? 0.8 : fam === FAM_ROCK ? 1.25
+    : fam === FAM_ARID ? 1.2 : 1.2;
   const nrm = makeNormalFromHeight(hCanvas, strength); // wrap/mips/NoColorSpace
   nrm.userData.shared = true;
   return { det, nrm };
@@ -587,12 +599,15 @@ export function buildTerrainChunk(
         // flat cream wedge — ripple amplitude doubled, plus a macro-patch
         // crust mottle (warm sand ↔ pale crust) so the slope carries colour
         // variation at every distance, not just the near-field texture.
+        // Round 5 ("clinical and artificial"): ripple shading and the crust
+        // hue shift both deepened so the dunes carry sun-facing/shadowed
+        // patchwork at every distance, not just the near-field texture.
         const w = kw[iDunes];
-        const m = 1 - w * 0.17 * (0.5 + 0.5 * duneField(x, z, def.seed));
+        const m = 1 - w * 0.22 * (0.5 + 0.5 * duneField(x, z, def.seed));
         r *= m; g *= m; b *= m * 0.98;
         const cp = 0.5 + 0.5 * macroPatch(x * 0.35 + 7.7, z * 0.35 - 4.2);
         const cw = w * cp * 0.45;
-        r *= 1 + cw * 0.1; g *= 1 - cw * 0.06; b *= 1 - cw * 0.18;
+        r *= 1 + cw * 0.14; g *= 1 - cw * 0.08; b *= 1 - cw * 0.24;
       }
       if (iTundra >= 0 && kw[iTundra] > 0.01) {
         // patchy early snow on the tundra band.
