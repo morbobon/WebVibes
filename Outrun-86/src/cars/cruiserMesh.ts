@@ -5,7 +5,7 @@ import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
 // Contact shadow pool (operator 2026-12-14 round 3): lightPool's shared
 // radial kit — the sun shadow-map dies at dusk/night and ungrounded cars
 // read as floating. One module-level material for every cruiser.
-const CONTACT_MAT = makeContactMaterial(0.45);
+const CONTACT_MAT = makeContactMaterial(0.62); // operator: cars read ungrounded
 
 // Shared police-cruiser look (TDD §3.7 title props + §5.2 pursuit units):
 // one mesh builder and ONE pair of strobe materials, so every lightbar on

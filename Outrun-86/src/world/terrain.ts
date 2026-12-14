@@ -236,15 +236,25 @@ let groundNormal: THREE.CanvasTexture | null = null; // phase 8: shared tiled no
 // chunk-local) so patches stay stable across chunks and across the loop seam.
 let patch40: Noise2D | null = null;   // ~40 m features
 let patch120: Noise2D | null = null;  // ~120 m features
+let patch12: Noise2D | null = null;   // ~12 m features (operator: "bland and
+                                      // sterile" — the 40/120 m blotch alone
+                                      // reads flat at road speed)
 
-/** Two octaves of patchiness (40 m + 120 m), ±12% value multiplier. */
+/** Three octaves of patchiness (12 m + 40 m + 120 m), ±20% value multiplier.
+ *  Operator batch: "the landscape needs some love — bland and sterile". The
+ *  old two-octave ±12% blotch read as flat paint at road speed; the mid
+ *  octave breaks the shoulder into dirt patches and the amplitude lift makes
+ *  the variation readable without touching the zone tints. */
 function macroPatch(x: number, z: number): number {
   patch40 ??= valueNoise2D(4011, 64);
   patch120 ??= valueNoise2D(8612, 64);
-  // 64 lattice cells per unit: sampling at x/2560 → ~40 m cells, x/7680 → ~120 m.
+  patch12 ??= valueNoise2D(5331, 64);
+  // 64 lattice cells per unit: sampling at x/768 → ~12 m cells, x/2560 → ~40 m,
+  // x/7680 → ~120 m.
   const a = tileFbm(patch40, x / 2560, z / 2560, 2) - 0.5; // ≈ ±0.5
   const b = tileFbm(patch120, x / 7680, z / 7680, 2) - 0.5;
-  return (a * 0.65 + b * 0.35) * 0.24; // ≈ ±12%
+  const c = tileFbm(patch12, x / 768, z / 768, 2) - 0.5;
+  return (a * 0.5 + b * 0.22 + c * 0.28) * 0.4; // ≈ ±20%
 }
 
 let groundRough: THREE.DataTexture | null = null;
@@ -431,7 +441,7 @@ function makeFamilyTextures(fam: number): FamilyTextures {
         rough = 0.885 + rip * 0.045 + grain * 0.03;
         height = rip * 0.55 + tileFbm(nGrain, u * 8, v * 8, 2) * 0.35;
       }
-      m = Math.min(1, Math.max(0.72, m));
+      m = Math.min(1, Math.max(0.62, m)); // operator: widen the detail range
       rough = Math.min(1, Math.max(0.45, rough));
       const o = (y * size + x) * 4;
       const mb = Math.round(m * 255);
@@ -683,7 +693,8 @@ export function buildTerrainChunk(
     shader.uniforms.tFamNrm1 = { value: famNrm[1] };
     shader.uniforms.tFamNrm2 = { value: famNrm[2] };
     shader.uniforms.tFamNrm3 = { value: famNrm[3] };
-    shader.uniforms.uFamNrmScale = { value: 0.55 };
+    shader.uniforms.uFamNrmScale = { value: 0.75 }; // operator: "shading" —
+    // stronger per-family relief so the detail normals read on the shoulders
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
 attribute vec4 aFamW;
@@ -709,7 +720,7 @@ uniform float uFamNrmScale;`)
   famDet += texture2D(tFamDet1, vMapUv) * vFamW.g;
   famDet += texture2D(tFamDet2, vMapUv) * vFamW.b;
   famDet += texture2D(tFamDet3, vMapUv) * vFamW.a;
-  diffuseColor.rgb *= clamp(famDet.rgb, 0.55, 1.0);
+  diffuseColor.rgb *= clamp(famDet.rgb, 0.45, 1.0);
 }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 {

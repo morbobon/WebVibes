@@ -143,7 +143,7 @@ export class RenderKit {
 
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; // read by OutputPass
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.27; // +10% batch; applyMood overrides per mood
     this.renderer.shadowMap.enabled = true;
     // r187 removed PCFSoftShadowMap (it silently falls back to PCF) — TDD §3 note.
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -167,11 +167,18 @@ export class RenderKit {
     // white car (albedo × sun × sky-env legitimately > 1) halo whole; 1.35 caps
     // every bloom source's excess at 0.35 — neon (emissive 4) still glows, the
     // white R8 stays white instead of becoming a light source.
-    this.composer.addPass(createHdrClampPass(1.35));
+    // Operator batch ("the sun (bloom?) is way too much"): the clamp used to
+    // sit at 1.35, so the whole sky plateau near the sun lived inside the
+    // bloom band (1.0-1.35) and UnrealBloom sheeted it to white. 1.15 narrows
+    // the band to a sliver — lamps (1.02-1.1) keep their faint halo, the sun
+    // stops blowing out. Threshold stays pinned at 1.0.
+    this.composer.addPass(createHdrClampPass(1.15));
     // Strength 0.35, not 0.55: with the clamp at 1.35 a sunlit white car still
     // carries ~0.3 excess over threshold across its whole silhouette; 0.55
     // spread that into a halo. Neon (emissive 4) keeps a visible bloom.
-    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.35, 0.4, 1.0)); // strength, radius, HDR threshold
+    // strength 0.35→0.24, radius 0.4→0.3: the sun sheet is gone with the
+    // tighter clamp; lamps keep a faint halo at the reduced strength.
+    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.24, 0.3, 1.0)); // strength, radius, HDR threshold
     // Realism pass: lens flare AFTER bloom, BEFORE OutputPass — reads the
     // post-clamp/post-bloom linear HDR and additively composites base+flare
     // (needsSwap = true, the ShaderPass default). Never touches the bloom

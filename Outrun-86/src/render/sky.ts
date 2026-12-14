@@ -54,7 +54,7 @@ export const MOODS: Record<MoodId, Mood> = {
     // black so the near band stays dark but the far band melts into the sky.
     fog: { color: 0x131b2e, near: 150, far: 850 },
     background: 0x05070c,
-    exposure: 1.15,
+    exposure: 1.27, // operator batch: +10% across the moods (was 1.15)
     hemi: { sky: 0x35405e, ground: 0x0b0d12, intensity: 0.45 },
     sun: { color: 0xcfd8ff, intensity: 1.2, elevationDeg: 58, azimuthDeg: 56 },
     haze: { color: 0x1b2542, strength: 0.30 },
@@ -69,7 +69,7 @@ export const MOODS: Record<MoodId, Mood> = {
     // 0x3d1e2a read as a purple wall against it. Lifted toward the horizon.
     fog: { color: 0x46242f, near: 150, far: 850 },
     background: 0x3d1e2a,
-    exposure: 0.55,
+    exposure: 0.61, // +10% (was 0.55)
     hemi: { sky: 0x8a5560, ground: 0x24161c, intensity: 0.42 },
     // Light elevation is a deliberate compromise: the sky sun sits at 4°
     // (OutRun horizon), the key light at 26° so shadows stay readable.
@@ -92,7 +92,7 @@ export const MOODS: Record<MoodId, Mood> = {
     // Already horizon-matched (dome horizon 0x8f7f5e) — kept as tuned.
     fog: { color: 0x77694f, near: 50, far: 360 },
     background: 0x77694f,
-    exposure: 0.8,
+    exposure: 0.88, // +10% (was 0.8)
     hemi: { sky: 0x8f8468, ground: 0x3a332a, intensity: 0.6 },
     sun: { color: 0xffd9a0, intensity: 1.3, elevationDeg: 30, azimuthDeg: 230 },
     // Dust-haze mood: the strongest haze bands of the five.
@@ -109,7 +109,7 @@ export const MOODS: Record<MoodId, Mood> = {
     // Midway between the two keeps the aurora's green the coolest hue left.
     fog: { color: 0x2a2c4c, near: 110, far: 620 },
     background: 0x1a2438,
-    exposure: 1.05,
+    exposure: 1.16, // +10% (was 1.05)
     hemi: { sky: 0x5a6a92, ground: 0x2a3040, intensity: 0.55 },
     sun: { color: 0x9fb8ff, intensity: 0.9, elevationDeg: 12, azimuthDeg: 300 },
     haze: { color: 0x33305a, strength: 0.42 },
@@ -124,7 +124,7 @@ export const MOODS: Record<MoodId, Mood> = {
     // Fog color IS the dome horizon (0xd9c9a6) — exact match, kept.
     fog: { color: 0xd9c9a6, near: 200, far: 1300 },
     background: 0xd9c9a6,
-    exposure: 0.72,
+    exposure: 0.79, // +10% (was 0.72)
     hemi: { sky: 0xbfd4e6, ground: 0xc9b489, intensity: 0.7 },
     sun: { color: 0xfff2d0, intensity: 2.6, elevationDeg: 62, azimuthDeg: 140 },
     // Heat shimmer: warm sand haze hugging the road.

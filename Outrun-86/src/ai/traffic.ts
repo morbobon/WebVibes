@@ -6,6 +6,7 @@ import type { PhysicsWorld } from '../physics/world';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
 import { getCarBank, type CarUnit } from '../cars/glbCars';
 import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
+import { applyLensShade, bakeBoxLampShade, bakeClusterShade } from '../render/lensShade';
 
 // TDD §5.2 / Week 6 — civilian traffic + light phases; the ROAD & CIRCUIT
 // batch extends the fleet to OPPOSING FLOW on all six stage circuits. Civvies
@@ -290,14 +291,23 @@ const civTrimGeo = (() => {
 // Lamp bars hug the narrower GLB pack bodies (some span only ~1.5 m — a
 // ±0.80 outer edge hung in open air beside them, operator screenshot):
 // ±0.48 centres keep the outer edge at ±0.65, inside every variant.
+// Round 7 lens falloff: each lamp box carries a baked lensShade attribute
+// (centre 1.0 → corners 0.75) so the lit lens reads with depth instead of a
+// flat white sticker; baked centred, before the per-side translate.
 const civHeadGeo = (() => {
-  const lamp = (sx: number): THREE.BufferGeometry =>
-    new THREE.BoxGeometry(0.34, 0.10, 0.10).toNonIndexed().translate(sx * 0.48, 0.48, -2.16);
+  const lamp = (sx: number): THREE.BufferGeometry => {
+    const g = new THREE.BoxGeometry(0.34, 0.10, 0.10).toNonIndexed();
+    bakeBoxLampShade(g, 0.17, 0.05);
+    return g.translate(sx * 0.48, 0.48, -2.16);
+  };
   return mergeGeometries([lamp(-1), lamp(1)], false)!;
 })();
 const civTailGeo = (() => {
-  const lamp = (sx: number): THREE.BufferGeometry =>
-    new THREE.BoxGeometry(0.34, 0.10, 0.10).toNonIndexed().translate(sx * 0.48, 0.62, 2.20);
+  const lamp = (sx: number): THREE.BufferGeometry => {
+    const g = new THREE.BoxGeometry(0.34, 0.10, 0.10).toNonIndexed();
+    bakeBoxLampShade(g, 0.17, 0.05);
+    return g.translate(sx * 0.48, 0.62, 2.20);
+  };
   return mergeGeometries([lamp(-1), lamp(1)], false)!;
 })();
 // Operator 2026-12-14 round 4 ("if we know which parts are lights - just
@@ -349,6 +359,7 @@ export function splitLightGeo(unit: CarUnit, tail: boolean, re: RegExp): THREE.B
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   if (nor.length === pos.length) g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   else g.computeVertexNormals();
+  bakeClusterShade(g); // round 7: per-lens-piece falloff on the model's optics
   return g;
 }
 const civRubberMat = new THREE.MeshStandardMaterial({ color: 0x0e0f12, metalness: 0, roughness: 0.95 });
@@ -375,9 +386,12 @@ const civHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 
 // Contact shadow under every civvy: the sun shadow-map dies at dusk/night and
 // ungrounded cars read as floating (operator 2026-12-14 round 3) — same radial
 // kit the props use, one opacity for the whole fleet.
-const civContactMat = makeContactMaterial(0.45);
+// Operator batch: contact pools read too faint under the operator crops —
+// 0.45 → 0.62 grounds the fleet without stamping a black ellipse.
+const civContactMat = makeContactMaterial(0.62);
 for (const g of [civWheelGeo, civRimGeo, civTrimGeo, civHeadGeo, civTailGeo]) g.userData.shared = true;
 for (const m of [civRubberMat, civRimMat, civChromeMat, civGlassMat, civHeadMat, civTailMatDim, civTailMatBright]) m.userData.shared = true;
+for (const m of [civHeadMat, civTailMatDim, civTailMatBright]) applyLensShade(m);
 // One synchronized phase per material so every intersection reads the same
 // colour at the same instant (a city grid). Off-state intensity stays ≤ 1 so
 // unlit lamps never catch bloom; lit lamps jump past the 1.0 threshold.

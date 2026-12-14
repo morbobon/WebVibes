@@ -82,7 +82,7 @@ palmMat.userData.shared = true;
 // 0..7.6 palm; fronds sit above the band and stay clean). Diffuse-only mix —
 // no emissive anywhere on the bay track.
 weatherSurface(palmMat, { repeat: [1, 1], strength: 0.42, tint: 0x6a6252, dirtBand: [0.5, 3.4] });
-const palmContactMat = makeContactMaterial(0.35);
+const palmContactMat = makeContactMaterial(0.45);
 
 // ── shared dune-grass assets ─────────────────────────────────────────────────
 let grassGeo: THREE.BufferGeometry | null = null;

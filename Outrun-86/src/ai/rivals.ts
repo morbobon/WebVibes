@@ -7,6 +7,7 @@ import { getCarBank, type CarUnit } from '../cars/glbCars';
 import type { PhysicsWorld } from '../physics/world';
 import { RapierVehicle, type Controls } from '../physics/vehicle';
 import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
+import { applyLensShade, bakeBoxLampShade } from '../render/lensShade';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
 
 // TDD §5.2 / §6 — Quick Race AI rivals. PHYSICS-AI batch (operator: "at least
@@ -256,14 +257,22 @@ const rivalTrimGeo = (() => {
     bar(1.30, 0.14, 0.10, 0, 0.46, -2.18),
   ], false)!;
 })();
+// Round 7 lens falloff: baked lensShade per lamp box (centre 1.0 → corners
+// 0.75), centred before the per-side translate.
 const rivalHeadGeo = (() => {
-  const lamp = (sx: number): THREE.BufferGeometry =>
-    new THREE.BoxGeometry(0.40, 0.10, 0.10).toNonIndexed().translate(sx * 0.60, 0.48, -2.16);
+  const lamp = (sx: number): THREE.BufferGeometry => {
+    const g = new THREE.BoxGeometry(0.40, 0.10, 0.10).toNonIndexed();
+    bakeBoxLampShade(g, 0.20, 0.05);
+    return g.translate(sx * 0.60, 0.48, -2.16);
+  };
   return mergeGeometries([lamp(-1), lamp(1)], false)!;
 })();
 const rivalTailGeo = (() => {
-  const lamp = (sx: number): THREE.BufferGeometry =>
-    new THREE.BoxGeometry(0.40, 0.10, 0.10).toNonIndexed().translate(sx * 0.60, 0.62, 2.20);
+  const lamp = (sx: number): THREE.BufferGeometry => {
+    const g = new THREE.BoxGeometry(0.40, 0.10, 0.10).toNonIndexed();
+    bakeBoxLampShade(g, 0.20, 0.05);
+    return g.translate(sx * 0.60, 0.62, 2.20);
+  };
   return mergeGeometries([lamp(-1), lamp(1)], false)!;
 })();
 const rivalRubberMat = new THREE.MeshStandardMaterial({ color: 0x0e0f12, metalness: 0, roughness: 0.95 });
@@ -329,14 +338,18 @@ function bodyBarGeo(unit: CarUnit, tail: boolean): THREE.BufferGeometry {
   const w = THREE.MathUtils.clamp(xMax * 0.5, 0.18, 0.42);
   const cx = Math.max(0.2, xMax - w / 2 - 0.06);
   const cz = (tail ? zFace - 0.05 : zFace + 0.05);
-  const box = (sx: number): THREE.BufferGeometry =>
-    new THREE.BoxGeometry(w, 0.14, 0.1).toNonIndexed().translate(sx * cx, yC, cz);
+  const box = (sx: number): THREE.BufferGeometry => {
+    const g = new THREE.BoxGeometry(w, 0.14, 0.1).toNonIndexed();
+    bakeBoxLampShade(g, w / 2, 0.07); // round 7 falloff on the fallback bar
+    return g.translate(sx * cx, yC, cz);
+  };
   return mergeGeometries([box(-1), box(1)], false)!;
 }
 const rivalHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xcfe6ff, emissiveIntensity: 1.05 });
 const rivalTailMat = new THREE.MeshStandardMaterial({ color: 0x33060a, metalness: 0.2, roughness: 0.3, emissive: 0xff2233, emissiveIntensity: 1.05 });
 for (const g of [rivalWheelGeo, rivalRimGeo, rivalTrimGeo, rivalHeadGeo, rivalTailGeo]) g.userData.shared = true;
 for (const m of [rivalRubberMat, rivalRimMat, rivalChromeMat, rivalGlassMat, rivalHeadMat, rivalTailMat]) m.userData.shared = true;
+for (const m of [rivalHeadMat, rivalTailMat]) applyLensShade(m);
 
 // Per-frame scratch: matrices/quaternures/vectors reused by place(). Never
 // allocate in the render path (house rule).
@@ -352,7 +365,7 @@ const _mShadow = new THREE.Matrix4();
 const _shadowScale = new THREE.Vector3(1.4, 1, 2.7);
 // Soft radial ground shadow under every rival: the sun shadow-map dies at
 // dusk/night and ungrounded cars read as floating (operator round 3).
-const rivalContactMat = makeContactMaterial(0.45);
+const rivalContactMat = makeContactMaterial(0.62); // operator: cars read ungrounded
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _col = new THREE.Color();
 const WHEEL_OFFSETS: readonly (readonly [number, number])[] =

@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeGrainTexture } from '../render/textures';
+import { applyLensShade, bakeBoxLampShade } from '../render/lensShade';
 import { foldGlass, type CarUnitMesh } from './glbCars';
 
 // Phase 8 / direction (b): the hero car is a real asset (BlendSwap Audi R8 LMS,
@@ -658,10 +659,15 @@ function buildHeroExtras(
   const lensX = shoulderW - lensWid / 2 - 0.01;
   const lensY = 0.47;
   const lensZ = -1.78;
-  group.add(new THREE.Mesh(mark(mergeGeometries([
-    new THREE.BoxGeometry(lensWid, 0.07, 0.06).translate(-lensX, lensY, lensZ),
-    new THREE.BoxGeometry(lensWid, 0.07, 0.06).translate(lensX, lensY, lensZ),
-  ], false)!), lensMat));
+  // Round 7 lens falloff: baked lensShade per lens box (centre 1.0 → corners
+  // 0.75), centred before the per-side translate.
+  const lensBox = (sx: number): THREE.BufferGeometry => {
+    const g = new THREE.BoxGeometry(lensWid, 0.07, 0.06);
+    bakeBoxLampShade(g, lensWid / 2, 0.035);
+    return g.translate(sx * lensX, lensY, lensZ);
+  };
+  group.add(new THREE.Mesh(mark(mergeGeometries([lensBox(-1), lensBox(1)], false)!), lensMat));
+  applyLensShade(lensMat);
 
   const extras: HeroExtras & { readonly accentMat: THREE.MeshPhysicalMaterial } = {
     group,

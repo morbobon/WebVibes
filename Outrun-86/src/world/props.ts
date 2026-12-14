@@ -39,7 +39,7 @@ const pineMat = new THREE.MeshStandardMaterial({ color: 0x1d3323, roughness: 1 }
 const rockMat = new THREE.MeshStandardMaterial({ color: 0x4a4d52, roughness: 1 });
 pineMat.userData.shared = true;
 rockMat.userData.shared = true;
-const contactMat = makeContactMaterial(0.4); // module-level: never per chunk
+const contactMat = makeContactMaterial(0.5); // module-level: never per chunk
 
 // ── shared surface-weathering kit (GREEN & GROUND batch) ─────────────────────
 // makeWeatheringMask → roughnessMap (crevice-ish roughness break-up) +

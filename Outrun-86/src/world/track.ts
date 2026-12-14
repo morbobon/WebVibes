@@ -314,8 +314,11 @@ const ROAD_BASE: Record<SurfaceId, string> = {
   wet: '#343b47',     // rain-slicked, darker
   gravel: '#6b5f4c',
   dirt: '#6d563e',
-  snow: '#c9d3dd',    // packed snow
-  ice: '#a9c8da',     // frozen-lake blue
+  // Operator batch (Nordic crop): the old snow/ice albedos glowed like light
+  // boxes under the twilight rig — the ribbon read brighter than the sky.
+  // Darkened ~35%: still reads as packed snow / frozen ice in every mood.
+  snow: '#98a4b2',
+  ice: '#849cad',
 };
 // Phase 22: Poly Haven asphalt_02 (CC0; library record polyhaven/asphalt_02 at
 // C:\git\Assets\materials\asphalt_02) — real scanned grain under the asphalt
@@ -414,7 +417,14 @@ function makeRoadTexture(surf: SurfaceId, roadWidth: number): THREE.CanvasTextur
       for (let tx = -w; tx < 256; tx += w) g.drawImage(roadPhoto.diff, tx, ty, w, h);
     }
     if (surf === 'wet') {
-      g.fillStyle = 'rgba(8, 10, 14, 0.38)';
+      g.fillStyle = 'rgba(8, 10, 14, 0.45)';
+      g.fillRect(0, 0, 256, 512);
+    } else {
+      // Operator batch (Bay crop): the opaque 2k scan REPLACED the dark base
+      // fill, so the ribbon carried the scan's own mid-grey albedo and read
+      // pale-pink under sunset/overcast light. Re-darken over the scan; the
+      // grain still shows through at ~58%.
+      g.fillStyle = 'rgba(7, 9, 13, 0.42)';
       g.fillRect(0, 0, 256, 512);
     }
   }

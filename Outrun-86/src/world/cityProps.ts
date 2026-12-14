@@ -408,7 +408,7 @@ const streetPoolMat = makePoolMaterial(0xffc078, 0.55);
 const streetStreakMat = makePoolMaterial(0xffffff, 1);
 const lampStreakCol = new THREE.Color(0xffb46b).multiplyScalar(0.3);
 const windowStreakCol = new THREE.Color(0.32, 0.26, 0.17);
-const contactMat = makeContactMaterial(0.42);
+const contactMat = makeContactMaterial(0.55);
 const facadeJitterCol = new THREE.Color(); // phase 13: reused for setColorAt jitter
 
 // ── shared neon-sign assets ──────────────────────────────────────────────────

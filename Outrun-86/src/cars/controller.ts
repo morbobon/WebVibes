@@ -4,10 +4,11 @@ import type { Input } from '../core/input';
 import type { RapierVehicle } from '../physics/vehicle';
 import { KNOBS } from '../physics/vehicle';
 import { getContactGeometry, makeContactMaterial } from '../world/lightPool';
+import { applyLensShade, bakeBoxLampShade } from '../render/lensShade';
 
 // Contact shadow pool (operator 2026-12-14 round 3): lightPool's shared
 // radial kit at module level — never per car.
-const carContactMat = makeContactMaterial(0.45);
+const carContactMat = makeContactMaterial(0.62); // operator: cars read ungrounded
 import {
   loadHeroCar, loadHeroCarGeneric, paintRoughnessTexture, capNearWhite,
   LIVERY_SPECS, HERO_LIVERY_ORDER, HERO_CAR_URLS, type HeroCarId, type HeroCar,
@@ -421,11 +422,17 @@ export class Car {
 
     // Front = local −Z: slim headlights in the nose, full-width tail strip
     // (bloom threshold catches the emissive), chrome bumpers framing the ends.
+    // Round 7 lens falloff: centre ~100% → corners 75% on the player's own
+    // lamps too (baked centred; both head meshes share the one geometry).
     const lampGeo = new THREE.BoxGeometry(0.5, 0.1, 0.1);
+    bakeBoxLampShade(lampGeo, 0.25, 0.05);
     const hl = new THREE.Mesh(lampGeo, headMat); hl.position.set(-0.62, 0.42, -2.12);
     const hr = new THREE.Mesh(lampGeo, headMat); hr.position.set(0.62, 0.42, -2.12);
     const tailGeo = new THREE.BoxGeometry(1.5, 0.1, 0.08);
+    bakeBoxLampShade(tailGeo, 0.75, 0.05);
     const tail = new THREE.Mesh(tailGeo, tailMat); tail.position.set(0, 0.5, 2.12);
+    applyLensShade(headMat);
+    applyLensShade(tailMat);
     const bumperGeo = new THREE.BoxGeometry(1.72, 0.14, 0.3);
     const bumperF = new THREE.Mesh(bumperGeo, chromeMat); bumperF.position.set(0, 0.26, -2.02);
     const bumperR = new THREE.Mesh(bumperGeo, chromeMat); bumperR.position.set(0, 0.24, 2.04);

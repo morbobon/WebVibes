@@ -697,7 +697,7 @@ export function getVegContactMaterial(): THREE.MeshBasicMaterial {
     vegContactMat = new THREE.MeshBasicMaterial({
       color: 0x0a0d08,
       transparent: true,
-      opacity: 0.5,
+      opacity: 0.62, // operator batch: vegetation shadows read too faint
       map: getSoftContactTexture(),
       depthWrite: false,
       polygonOffset: true,
@@ -1140,7 +1140,9 @@ export function buildVegetationChunk(
     const { cum, total } = cumWeights(
       cands, sp.key, 1, sp.key === 'grass' ? grassCorridorBias : null,
     );
-    const count = Math.round(total);
+    // Operator batch: "some grass" — the corridor-biased mix read sterile off
+    // the ribbon. +45% tufts; still one instanced draw per chunk.
+    const count = Math.round(sp.key === 'grass' ? total * 1.45 : total);
     if (count === 0) continue;
     // Deterministic per species: seed + chunk·7919 + speciesSalt.
     const rnd = mulberry32(def.seed + chunkIndex * 7919 + sp.salt);
@@ -1266,7 +1268,7 @@ export function expectedInstanceCounts(
     } else {
       out[sp.key] = Math.round(cumWeights(
         cands, sp.key, 1, sp.key === 'grass' ? grassCorridorBias : null,
-      ).total);
+      ).total * (sp.key === 'grass' ? 1.45 : 1)); // mirrors the build-time boost
     }
   }
   return out;
