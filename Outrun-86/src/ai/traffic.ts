@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { RibbonFrame, TrackSpine } from '../world/track';
-import type { RapierVehicle } from '../physics/vehicle';
+import type { TrackSpine } from '../world/track';
+import { RapierVehicle } from '../physics/vehicle';
+import type { PhysicsWorld } from '../physics/world';
+import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
 import { getCarBank, type CarUnit } from '../cars/glbCars';
 
 // TDD §5.2 / Week 6 — civilian traffic + light phases; the ROAD & CIRCUIT
@@ -13,11 +15,18 @@ import { getCarBank, type CarUnit } from '../cars/glbCars';
 // (dir −1) positive ones — oncoming cars pass on the player's left, keeping
 // to their own right (±W/8, ±3W/8 on a 4-lane street, derived from
 // roadWidth/lanes, nothing width-specific stays hardcoded). Phase 21 also
-// ends the drive-through era: still no rigid bodies (sim stability stays),
-// but a world-space contact pass gives the player a cooldown-gated bump
-// impulse while the civvy startle-brakes and gets nudged out of the lane,
-// and a stopped player reads as an obstacle in car-follow. A soft car-follow
-// gap stops pile-ups.
+// ends the drive-through era with a soft car-follow gap.
+//
+// PHYSICS-TRAFFIC batch (operator 2026-12-14: "traffic should be avoiding
+// collisions and not penetrate each other. Maybe they need to be simulated
+// properly instead?"): every civvy is now a dynamic RapierVehicle chassis —
+// the same suspension + tyre model as the player, the rivals and the cops —
+// steered by the shared pure-pursuit driver (aiDrive.ts) at the pace/lane
+// directives this fleet already computed. Contacts are the solver's job: no
+// shell ever penetrates another, and the scripted bump pass is retired (the
+// solver's contact IS the bump). The model (light phases, car-follow, player
+// obstacle, lane changes, wander) is unchanged; only the motion substrate
+// moved from ribbon teleport to chassis integration.
 //
 // Deviation (2026-12-12): the original design had opposing traffic ignore the
 // light phases; the direction-aware mirrored scan below supersedes that —
@@ -41,9 +50,14 @@ import { getCarBank, type CarUnit } from '../cars/glbCars';
 // material language as the rivals at instanced cost: clearcoat metallic
 // paint (per-instance tint, capped near-white), dark tinted glass canopy,
 // chrome bumpers, rubber tyres + metallic rims, emissive head/tail lamps
-// (bloom house rule: white ≤0.85, coloured ≤1.1). Draws stay flat in car
-// count: 3 body + 3 glass (per variant) + wheels + rims + trim + head + tail
-// = 11 instanced draws (was 3), never per-civvy.
+// (bloom house rule: white ≤0.85, coloured ≤1.1). Operator batch 2026-12-14
+// ("add lights and break lights to traffic", "add more traffic", "the traffic
+// doesn't follow the angle of the road"): head bars stay lit, tail bars swap
+// per civvy between a dim cruise and a bright brake instanced mesh, density
+// rises to ~1 civvy / 55 m, and the car quaternion rolls with the ribbon's
+// superelevation instead of staying level on banked curves. Draws stay flat
+// in car count: 3 body + 3 glass (per variant) + wheels + rims + trim + head
+// + tail×2 = 12 instanced draws (was 3), never per-civvy.
 
 const CIV_COLORS = [0x8395a7, 0x576574, 0xc8d6e5, 0x62748a, 0xa4b0be, 0x4a6572];
 // Cruise bands: downtown keeps the old 11–16 m/s (~40–58 km/h); rural stages
@@ -54,34 +68,25 @@ const LIGHT_SPACING = 360;                // m between intersections (city only)
 const STOP_DIST = 55;                     // m at which a civvy starts braking for a red
 const GREEN_T = 5.0, YELLOW_T = 1.2, RED_T = 4.0;
 const CYCLE = GREEN_T + YELLOW_T + RED_T;
-const COUNT_PER_M = 110;                  // ~1 civvy per 110 m of spine
-const COUNT_MIN = 12, COUNT_MAX = 24;
-// Phase 21 — player contact (world-space, cooldown-gated, no rigid bodies):
-// centre distance that reads as a bump, per-civvy cooldown, lateral impulse
-// scale (m/s × mass — gentler than the police PIT's 1.8), startle-brake
-// duration. CAR_MASS matches the police PIT constant (same chassis).
-// MOTION batch (operator: "all traffic and opponents are moving in a very
-// unnatural fashion, and drive through everything including the players
-// car"): the old 3.0 m gate sat INSIDE the 4.4 m car length — the shells
-// interpenetrated before the bump ever fired, which read as ghosting. 4.0 m
-// fires at first shell contact; the kick rises 0.5 → 0.9 m/s-equivalent so
-// the response is visible, the yield scrub 0.45 → 0.35 and the startle
-// window 0.9 → 1.2 s so the brake reads. Impulse stays y: 0 — never
-// vertical (the operator's "car jump" complaint is about pops, not bumps).
-const BUMP_DIST = 4.0;                    // m between car centres
-const BUMP_CD = 0.9;                      // s between bumps per civvy
-const BUMP_LAT = 0.9;                     // lateral kick, m/s-equivalent
-const STUN_T = 1.2;                       // s the bumped civvy brakes for
-const CAR_MASS = 1400;                    // kg — the dynamic chassis mass
+// Operator batch 2026-12-14 ("add more traffic"): ~1 civvy per 35 m, floor
+// 26, cap 64 — the first pass (1/55 m, cap 40) still read as empty stretches
+// on the 2.3 km city loop. Draws stay flat in car count (everything is
+// instanced), so density is free against the draw budget; the O(n²)
+// car-follow / lane scans stay cheap at 64 civvies.
+const COUNT_PER_M = 35;
+const COUNT_MIN = 26, COUNT_MAX = 64;
+// PHYSICS-TRAFFIC retired the phase-21 contact pass entirely: the scripted
+// bump impulse / startle window existed because kinematic shells could not
+// collide. With real chassis the solver's contact is the bump.
 // Phase 23 — lane-change avoidance (operator: "make traffic more realistic
 // behaving - e.g. avoid other cars"): a civvy stuck behind a slow leader (or
 // a faster player closing from behind) slides into the adjacent lane when it
 // is clear, drifts back to its home lane once settled. Smooth speeds so the
 // move reads as a lane change, not a teleport; cooldowns keep the flow calm.
 const LC_CD = 3.0;                        // s between lane-change decisions
-const LC_RETURN_T = 6.0;                  // s in a changed lane before homing
-const LC_SPEED = 1.2;                     // m/s lateral drift toward the lane
-const LC_BIAS_DECAY = 0.9;                // 1/s — bump bias bleeds back to centre
+const LC_RETURN_T = 5.0;                  // s in a changed lane before homing
+const LC_SPEED = 1.6;                     // m/s lateral drift toward the lane
+const FOLLOW_A = 7.0;                     // m/s² — car-follow braking curve
 
 /** Lane centre for direction `dir` (+1 = player side, −1 = opposing), lane k.
  *  Derived from roadWidth/lanes: a 4-lane 18 m street → ±2.25 / ±6.75
@@ -104,17 +109,29 @@ interface Civilian {
   speed: number;
   cruise: number;
   wheelSpin: number; // rad, baked into wheel instance matrices
-  stun: number;      // s of startle-brake left after a player bump (phase 21)
+  brake: boolean;    // brake-light swap state (dim cruise vs bright tail bar)
   // Phase 23 lane state: laneK = the lane the smoothed centre sits in,
   // laneTarget = where it is drifting to, laneHome = the spawn lane,
-  // lanePos = smoothed lane centre, bias = bump offset that bleeds out.
+  // lanePos = smoothed lane centre.
   laneK: number;
   laneHome: number;
   laneTarget: number;
   lanePos: number;
-  bias: number;
   lcCd: number;
   lcT: number;
+  // Per-civvy randomness (operator 2026-12-14: "add some randomness to the
+  // traffic"): a slow lateral meander around the lane centre + a gentle pace
+  // jitter, so the fleet doesn't crawl in lockstep. Deterministic per-slot
+  // phases (golden-angle spread) — zero per-frame allocation.
+  wanderPh: number;
+  wanderFreq: number;
+  wanderAmp: number;
+  paceJit: number;
+  // PHYSICS-TRAFFIC: the simulated chassis + its driver/projection scratch.
+  veh: RapierVehicle;
+  st: AiScratch;
+  hint: number;      // projection hint (nearestIndex moving window)
+  proj: Projection;
 }
 
 /** Per-frame player snapshot for the contact/obstacle logic. main.ts owns the
@@ -125,6 +142,19 @@ export interface TrafficPlayer {
   arc: number;          // spine arc length (m)
   lateral: number;      // signed lateral offset (m, + = left of travel)
   speed: number;        // m/s, signed forward
+}
+
+/** Read-only civvy view for OTHER fleets' avoidance scans (the rival fleet).
+ *  TrafficFleet mutates its `Civilian` records in place, and the interface is
+ *  structural — the live civilians array passes straight through, zero copies,
+ *  zero per-frame allocation (house rule). Positions are one frame stale for
+ *  readers that run before traffic.update() (main's ordering); the scan gates
+ *  are metres-wide, so 16 ms of lag is invisible. */
+export interface CivvySnap {
+  s: number;          // spine arc length (m)
+  lateral: number;    // signed lateral offset (m)
+  speed: number;      // m/s, signed forward
+  dir: 1 | -1;        // +1 rides with the player's flow, −1 opposes
 }
 
 // Shared assets — one set, module-level, flagged so chunk/scene teardown never
@@ -256,19 +286,27 @@ const civTrimGeo = (() => {
     bar(1.30, 0.14, 0.10, 0, 0.46, -2.18),
   ], false)!;
 })();
+// Lamp bars hug the narrower GLB pack bodies (some span only ~1.5 m — a
+// ±0.80 outer edge hung in open air beside them, operator screenshot):
+// ±0.48 centres keep the outer edge at ±0.65, inside every variant.
 const civHeadGeo = (() => {
   const lamp = (sx: number): THREE.BufferGeometry =>
-    new THREE.BoxGeometry(0.40, 0.10, 0.10).toNonIndexed().translate(sx * 0.60, 0.48, -2.16);
+    new THREE.BoxGeometry(0.34, 0.10, 0.10).toNonIndexed().translate(sx * 0.48, 0.48, -2.16);
   return mergeGeometries([lamp(-1), lamp(1)], false)!;
 })();
 const civTailGeo = (() => {
   const lamp = (sx: number): THREE.BufferGeometry =>
-    new THREE.BoxGeometry(0.40, 0.10, 0.10).toNonIndexed().translate(sx * 0.60, 0.62, 2.20);
+    new THREE.BoxGeometry(0.34, 0.10, 0.10).toNonIndexed().translate(sx * 0.48, 0.62, 2.20);
   return mergeGeometries([lamp(-1), lamp(1)], false)!;
 })();
 const civRubberMat = new THREE.MeshStandardMaterial({ color: 0x0e0f12, metalness: 0, roughness: 0.95 });
 const civRimMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, metalness: 0.95, roughness: 0.22, envMapIntensity: 1.1 });
 const civChromeMat = new THREE.MeshStandardMaterial({ color: 0x84898f, metalness: 1.0, roughness: 0.16, envMapIntensity: 1.2 });
+// Tail bars come in two intensities so braking reads without a per-instance
+// emissive channel: dim cruise vs the bright brake swap (operator: "add
+// lights and break lights to traffic"). House bloom rule: coloured ≤ 1.1.
+const civTailMatDim = new THREE.MeshStandardMaterial({ color: 0x33060a, metalness: 0.2, roughness: 0.3, emissive: 0xff2233, emissiveIntensity: 0.55 });
+const civTailMatBright = new THREE.MeshStandardMaterial({ color: 0x33060a, metalness: 0.2, roughness: 0.3, emissive: 0xff2233, emissiveIntensity: 1.1 });
 const civGlassMat = new THREE.MeshPhysicalMaterial({
   color: 0x0c1220, metalness: 0, roughness: 0.1,
   transparent: true, opacity: 0.72, envMapIntensity: 1.1,
@@ -276,9 +314,8 @@ const civGlassMat = new THREE.MeshPhysicalMaterial({
 // Bloom house rule (threshold pinned 1.0): white lamps ≤0.85 (bright surface,
 // no halo), coloured ≤1.1 (faint excess — the night taillight glow).
 const civHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xcfe6ff, emissiveIntensity: 0.85 });
-const civTailMat = new THREE.MeshStandardMaterial({ color: 0x33060a, metalness: 0.2, roughness: 0.3, emissive: 0xff2233, emissiveIntensity: 1.05 });
 for (const g of [civWheelGeo, civRimGeo, civTrimGeo, civHeadGeo, civTailGeo]) g.userData.shared = true;
-for (const m of [civRubberMat, civRimMat, civChromeMat, civGlassMat, civHeadMat, civTailMat]) m.userData.shared = true;
+for (const m of [civRubberMat, civRimMat, civChromeMat, civGlassMat, civHeadMat, civTailMatDim, civTailMatBright]) m.userData.shared = true;
 // One synchronized phase per material so every intersection reads the same
 // colour at the same instant (a city grid). Off-state intensity stays ≤ 1 so
 // unlit lamps never catch bloom; lit lamps jump past the 1.0 threshold.
@@ -289,40 +326,36 @@ for (const m of [redMat, yellowMat, greenMat]) m.userData.shared = true;
 
 // Per-frame scratch (house rule: no allocation in the render path).
 const _m = new THREE.Matrix4();
-const _q = new THREE.Quaternion();
 const _qSpin = new THREE.Quaternion();
 const _p = new THREE.Vector3();
 const _off = new THREE.Vector3();
 const _one = new THREE.Vector3(1, 1, 1);
-const _up = new THREE.Vector3(0, 1, 0);
+const _zero = new THREE.Vector3(0, 0, 0); // hidden tail slot: degenerate scale
+const _qBase = new THREE.Quaternion();
+const _v1 = new THREE.Vector3();
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _col = new THREE.Color();
-// MOTION batch: continuous ribbon frame scratch — spine.sampleAt() writes
-// into it (zero-alloc contract: no per-frame RibbonFrame allocation).
-const _frame: RibbonFrame = { x: 0, z: 0, tx: 0, tz: 0, sx: 0, sz: 0, bank: 0 };
 const WHEEL_OFFSETS: readonly (readonly [number, number])[] =
   [[-0.82, -1.3], [0.82, -1.3], [-0.82, 1.3], [0.82, 1.3]];
 const IDENTITY_Q = new THREE.Quaternion();
 
 export interface TrafficOpts {
-  /** Override the derived fleet size (~1 civvy per 110 m, clamped 12–24). */
+  /** Override the derived fleet size (~1 civvy per 35 m, clamped 26–64). */
   civvyCount?: number;
-  /** Live player vehicle — enables the phase-21 bump contacts. Optional:
-   *  headless audits and the handling lab build fleets without one. */
-  vehicle?: RapierVehicle;
+  /** Shared physics world — every civvy rides a dynamic chassis. */
+  physics: PhysicsWorld;
 }
 
 export class TrafficFleet {
   private readonly scene: THREE.Scene;
   private readonly spine: TrackSpine;
   private readonly civilians: Civilian[] = [];
+
+  /** Read-only civvy view for OTHER fleets' avoidance scans (main.ts hands it
+   *  to the race fleet; structural CivvySnap — the live records, zero copies). */
+  get civiliansView(): readonly CivvySnap[] { return this.civilians; }
   private readonly lightIdx: number[] = [];   // sample index of each intersection
   private phaseT = 0;
-  private readonly vehicle: RapierVehicle | undefined;
-  /** Phase 21 contact state, allocated once per fleet: civvy world positions
-   *  (place() writes them every frame) + per-civvy bump cooldowns. */
-  private civPos: Float32Array = new Float32Array(0);
-  private bumpCd: Float32Array = new Float32Array(0);
 
   /** Phase 23: GLB variant templates from the car bank (null = procedural). */
   private readonly glb: CarUnit[] | null;
@@ -335,17 +368,18 @@ export class TrafficFleet {
   private wheelInst: THREE.InstancedMesh | null = null;
   private rimInst: THREE.InstancedMesh | null = null;
   private trimInst: THREE.InstancedMesh | null = null;
+  /** Shared lamp bars (both render paths): head + dim/bright tail pair. */
   private headInst: THREE.InstancedMesh | null = null;
-  private tailInst: THREE.InstancedMesh | null = null;
+  private tailDimInst: THREE.InstancedMesh | null = null;
+  private tailBrightInst: THREE.InstancedMesh | null = null;
   /** Per-car variant + slot index into that variant's instanced meshes. */
   private readonly variantOf: Uint8Array;
   private readonly slotOf: Int32Array;
   private readonly lightInsts: THREE.InstancedMesh[] = [];
 
-  constructor(scene: THREE.Scene, spine: TrackSpine, opts: TrafficOpts = {}) {
+  constructor(scene: THREE.Scene, spine: TrackSpine, opts: TrafficOpts) {
     this.scene = scene;
     this.spine = spine;
-    this.vehicle = opts.vehicle;
     const isCity = spine.def.id === 'city';
     const [cruiseMin, cruiseMax] = isCity ? CRUISE_CITY : CRUISE_RURAL;
     // ~1 civvy per 110 m of spine, clamped: short strips floor at 12, the
@@ -383,6 +417,17 @@ export class TrafficFleet {
         }
         this.glbInsts.push(insts);
       });
+      // Lamp bars ride the GLB path too: every unit normalizes to the same
+      // 4.4 m span, front −Z, ground y=0, so the shared head/tail geos (z ±2.2)
+      // land on each body's bumpers whatever its silhouette.
+      this.headInst = new THREE.InstancedMesh(civHeadGeo, civHeadMat, civvyCount);
+      this.tailDimInst = new THREE.InstancedMesh(civTailGeo, civTailMatDim, civvyCount);
+      this.tailBrightInst = new THREE.InstancedMesh(civTailGeo, civTailMatBright, civvyCount);
+      for (const inst of [this.headInst, this.tailDimInst, this.tailBrightInst]) {
+        inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        inst.frustumCulled = false; // instances move every frame
+        scene.add(inst);
+      }
     } else {
       // White base + per-instance colour: one paint material per fleet. Tints
       // capped near-white (heroModel capNearWhite) so sunlit albedo stays under
@@ -407,8 +452,10 @@ export class TrafficFleet {
       this.rimInst = new THREE.InstancedMesh(civRimGeo, civRimMat, civvyCount * 4);
       this.trimInst = new THREE.InstancedMesh(civTrimGeo, civChromeMat, civvyCount);
       this.headInst = new THREE.InstancedMesh(civHeadGeo, civHeadMat, civvyCount);
-      this.tailInst = new THREE.InstancedMesh(civTailGeo, civTailMat, civvyCount);
-      for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst]) {
+      this.tailDimInst = new THREE.InstancedMesh(civTailGeo, civTailMatDim, civvyCount);
+      this.tailBrightInst = new THREE.InstancedMesh(civTailGeo, civTailMatBright, civvyCount);
+      for (const inst of [this.wheelInst, this.rimInst, this.trimInst,
+        this.headInst, this.tailDimInst, this.tailBrightInst]) {
         inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         inst.frustumCulled = false; // instances move every frame
       }
@@ -423,7 +470,8 @@ export class TrafficFleet {
       }
       scene.add(
         ...this.bodyInsts, ...this.glassInsts,
-        this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst,
+        this.wheelInst, this.rimInst, this.trimInst,
+        this.headInst, this.tailDimInst, this.tailBrightInst,
       );
     }
 
@@ -463,9 +511,8 @@ export class TrafficFleet {
       }
     }
 
-    // Civvies spread along the track, half each direction, wrapped on the fly.
-    this.civPos = new Float32Array(civvyCount * 3);
-    this.bumpCd = new Float32Array(civvyCount);
+    // Civvies spread along the track, half each direction; closed circuits
+    // wrap through the projection, open ones respawn at the far mouth.
     // Lanes per direction: the def's lane count split by flow (2 on a 4-lane
     // street, 1 on the drag strip — the old (i>>1)%2 could park a civvy in a
     // lane the road does not have).
@@ -474,15 +521,27 @@ export class TrafficFleet {
       const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
       const k0 = ((i >> 1) % perDir);
       const lat = laneOffset(spine.def, dir, k0);
+      const s0 = (i / civvyCount) * spine.length;
+      // PHYSICS-TRAFFIC: stage a dynamic chassis on the ribbon at the spawn
+      // slot (placeAt zeroes velocity + resyncs the FX baselines). Oncoming
+      // civvies FACE their travel dir (flip) — otherwise pure pursuit steers
+      // them off backwards down the oncoming lane (operator crop 2026-12-14).
+      const veh = new RapierVehicle(opts.physics, spine);
+      veh.placeAt(s0, lat, dir === -1);
       this.civilians.push({
-        s: (i / civvyCount) * spine.length,
+        s: s0,
         lateral: lat,
         dir,
         speed: 0,
         cruise: THREE.MathUtils.lerp(cruiseMin, cruiseMax, (i * 0.618) % 1),
         wheelSpin: 0,
-        stun: 0,
-        laneK: k0, laneHome: k0, laneTarget: k0, lanePos: lat, bias: 0, lcCd: 0, lcT: 0,
+        brake: false,
+        laneK: k0, laneHome: k0, laneTarget: k0, lanePos: lat, lcCd: 0, lcT: 0,
+        wanderPh: (i * 2.3999632) % (Math.PI * 2),
+        wanderFreq: 0.22 + ((i * 37) % 11) * 0.05,
+        wanderAmp: 0.1 + ((i * 53) % 8) * 0.045,
+        paceJit: 0.93 + ((i * 29) % 13) * 0.012,
+        veh, st: newAiScratch(), hint: 0, proj: newProjection(),
       });
       this.place(i);
     }
@@ -505,7 +564,7 @@ export class TrafficFleet {
     return d;
   }
 
-  update(dt: number, player?: TrafficPlayer): void {
+  update(dt: number, player?: TrafficPlayer, center?: number): void {
     this.phaseT += dt;
     const st = this.state();
     redMat.emissiveIntensity = st === 'red' ? 4 : 0.12;
@@ -513,8 +572,61 @@ export class TrafficFleet {
     greenMat.emissiveIntensity = st === 'green' ? 4 : 0.12;
 
     const spacing = this.spine.def.sampleSpacing;
+    const L = this.spine.length;
+    const closed = this.spine.def.closed;
+    // PHYSICS-TRAFFIC confinement center: the ring builds road around the
+    // player (race) or the followed civvy (title); civvies outside that
+    // window have no colliders under their tyres.
+    const ctr = center ?? (player ? player.arc : 0);
     for (let i = 0; i < this.civilians.length; i++) {
       const c = this.civilians[i];
+      // PHYSICS-TRAFFIC: project the fresh chassis pose (the player's step
+      // already integrated last frame's queued forces) — the scan model
+      // below reads solver-fresh s/lateral, not ribbon teleport state.
+      const tp = c.veh.chassis.translation();
+      project(this.spine, tp.x, tp.z, c.hint, c.proj);
+      c.hint = c.proj.idx;
+      c.s = c.proj.arc;
+      c.lateral = c.proj.lateral;
+      // PHYSICS-TRAFFIC confinement: the chunk ring only builds road around
+      // its window (−2..+3 chunks ≈ −512/+768 m); a civvy outside it falls
+      // through the unbuilt world (operator probe: chassis at y −2.45, and
+      // the wrecks read as "penetrating" pairs). Recycle out-of-window and
+      // sunk civvies behind the center — the arcade "new traffic" trick.
+      // Jitter (i * 6) % 400 is UNIQUE per slot for i < 64 (64 × 6 = 384):
+      // the mod-7 version stacked every index pair sharing a remainder onto
+      // one exact point — perfectly coincident rigid bodies have degenerate
+      // contact normals and the solver CANNOT separate them (operator crop:
+      // the parked blue/grey stack, probe pairs 15/43 at identical xz).
+      let off = c.s - ctr;
+      if (closed) { const w = ((off % L) + L) % L; off = w > L / 2 ? w - L : w; }
+      // Stray rescue (operator probe 2026-12-14): a civvy scattered OFF the
+      // road by a pile-up (measured lateral +15.1 on an 18 m street — six
+      // metres of shoulder) never recovers on its own: pure pursuit aims it
+      // back, but curb/terrain contacts pin it and the s/y window never
+      // catches it. Lateral escape gets its own recycle trigger.
+      const stray = Math.abs(c.lateral) > this.spine.def.roadWidth / 2 + 3;
+      if (tp.y < -2 || off > 620 || off < -480 || stray) {
+        const jitter = (i * 6) % 400;
+        const behind = ctr - 60 - jitter;
+        // Open spines have no wrap: if "behind" would clip the start mouth
+        // (early race, ctr < 438), flip the slot forward instead — clamping
+        // would stack the whole wave on arc 0, the very bug we just fixed.
+        const back = closed
+          ? ((behind % L) + L) % L
+          : behind >= 0 ? behind : Math.min(L - 10, ctr + 60 + jitter);
+        // Re-home the lane state with the body: a recycled civvy kept its OLD
+        // laneTarget/lanePos (the stray especially can be metres off the
+        // ribbon), so the fresh chassis would immediately steer back off the
+        // road it was just rescued from.
+        c.laneK = c.laneHome; c.laneTarget = c.laneHome; c.lcCd = 0; c.lcT = 0;
+        c.lanePos = laneOffset(this.spine.def, c.dir, c.laneHome);
+        c.veh.placeAt(back, c.lanePos, c.dir === -1);
+        // Seed the hint at the PLACEMENT arc (was 0): a recycle into the
+        // hairpin zone would otherwise project from a hint 2 km away and
+        // re-lock the wrong branch on the very next frame.
+        c.hint = Math.round(back / this.spine.def.sampleSpacing);
+      }
       let target = c.cruise;
       // Brake for a red/yellow light ahead within STOP_DIST. Direction-aware:
       // opposing civvies (dir −1) scan the same synchronized grid MIRRORED —
@@ -528,39 +640,60 @@ export class TrafficFleet {
           break;
         }
       }
-      // Soft car-follow: don't rear into the civvy directly ahead in-lane
-      // (same direction only — opposing lanes sit ≥ W/4 apart anyway).
+      // Car-follow with a stopping curve (PHYSICS-TRAFFIC): the kinematic
+      // fleet got away with a 9 m arc gate and a leader-speed cap because
+      // contacts were cosmetic; real chassis rear-end at pace into a stopped
+      // leader inside that gate and jam the lane (operator probe 2026-12-14:
+      // two civvies 2 cm apart). Bumper gap 4.5 m + v²/2a braking curve.
       for (const o of this.civilians) {
         if (o === c || o.dir !== c.dir) continue;
         const d = c.dir > 0 ? this.gap(c.s, o.s) : this.gap(o.s, c.s);
-        if (d > 0 && d < 9 && Math.abs(o.lateral - c.lateral) < 1.4) {
-          target = Math.min(target, o.speed * 0.9);
+        if (d > 0 && d < 70 && Math.abs(o.lateral - c.lateral) < 1.4) {
+          const stop = d - 4.5;
+          target = Math.min(target, stop > 0
+            ? Math.min(o.speed * 0.9 + 2, Math.sqrt(2 * FOLLOW_A * stop))
+            : 0);
         }
       }
-      // Phase 21: the player reads as an obstacle in-lane — a stopped or slow
-      // car must not be run into (the old fleet drove through the chassis).
+      // The player reads as an obstacle in-lane — but ONLY when genuinely in
+      // the civvy's path. The old 2.6 m gate captured BOTH adjacent lanes
+      // (lane centres sit 2.25 m off the centre line where the player spawns),
+      // so an idle player froze every civvy within 10 m in BOTH directions —
+      // the start-line wall the operator called "congestion, a bit scared"
+      // (2026-12-14). 2.2 m ≈ shell half-widths (0.95 + 0.95 + margin): a
+      // centre-line player is passed, not feared; a player drifted INTO the
+      // lane still triggers the brake + the lane-change `want` below.
+      let fearPlayer = false;
       if (player) {
         const d = c.dir > 0 ? this.gap(c.s, player.arc) : this.gap(player.arc, c.s);
-        if (d > 0 && d < 10 && Math.abs(player.lateral - c.lateral) < 1.6) {
+        if (d > 0 && d < 10 && Math.abs(player.lateral - c.lateral) < 2.2) {
           target = Math.min(target, Math.max(0, player.speed) * 0.85);
+          // "a bit scared" (operator 2026-12-14): a slow or parked player in
+          // the lane is not just a brake cue — it is a reason to slide aside.
+          // The lane-change `want` below picks the flag up.
+          if (player.speed < 6) fearPlayer = true;
         }
       }
-      // Phase 21: a bumped civvy brakes hard for the stun window (startle).
-      if (c.stun > 0) { c.stun -= dt; target = Math.min(target, 0); }
       // Phase 23 — lane-change avoidance: a slow/stopped leader in-lane or a
       // faster player closing from behind moves the civvy aside when the
       // adjacent lane is clear; once settled in the new lane it drifts back
       // home. Smooth lateral drift (LC_SPEED) reads as a lane change.
+      // SCARED-AVOIDANCE pass (operator 2026-12-14: "traffic needs to be much
+      // more in avoidance mode - a bit scared"): the yield scan reaches
+      // further (16 m vs 9) and yields to slower leaders (≤70% of cruise vs
+      // 55%), and the player courtesy sees the overtake 25 m out instead of
+      // 12 — civvies give room EARLY instead of freezing into the queue they
+      // were meant to dodge (the start-line wall this batch retired).
       const perDir = Math.max(1, Math.floor(this.spine.def.lanes / 2));
       if (c.lcCd > 0) c.lcCd -= dt;
       c.lcT += dt;
-      let want = false;
+      let want = fearPlayer;
       if (perDir >= 2) {
         for (const o of this.civilians) {
           if (o === c || o.dir !== c.dir) continue;
           const d = c.dir > 0 ? this.gap(c.s, o.s) : this.gap(o.s, c.s);
-          if (d > 0 && d < 9 && Math.abs(o.lateral - c.lateral) < 1.4
-            && o.speed < c.cruise * 0.55) { want = true; break; }
+          if (d > 0 && d < 16 && Math.abs(o.lateral - c.lateral) < 1.4
+            && o.speed < c.cruise * 0.7) { want = true; break; }
         }
         if (!want && player) {
           // Courtesy: the PLAYER closing on the civvy from BEHIND (the civvy
@@ -568,7 +701,7 @@ export class TrafficFleet {
           // obstacle-side sign read this case as a negative gap and never
           // fired, so slow civvies sat in the overtaking lane.
           const d = c.dir > 0 ? this.gap(player.arc, c.s) : this.gap(c.s, player.arc);
-          if (d > 0 && d < 12 && Math.abs(player.lateral - c.lateral) < 1.6
+          if (d > 0 && d < 25 && Math.abs(player.lateral - c.lateral) < 1.6
             && player.speed > c.speed + 1.5) want = true;
         }
         if (want && c.lcCd <= 0 && c.laneTarget === c.laneK) {
@@ -585,60 +718,38 @@ export class TrafficFleet {
           }
         }
       }
-      // Smoothed lane centre + decaying bump bias = the civvy's lateral.
+      // Smoothed lane centre = the commanded racing line the driver aims at;
+      // the MEASURED lateral (projection above) is what the scans read.
       const centre = laneOffset(this.spine.def, c.dir, c.laneTarget);
       const drift = LC_SPEED * dt;
       c.lanePos += THREE.MathUtils.clamp(centre - c.lanePos, -drift, drift);
       if (Math.abs(centre - c.lanePos) < 0.04) { c.lanePos = centre; c.laneK = c.laneTarget; }
-      c.bias *= Math.max(0, 1 - LC_BIAS_DECAY * dt);
-      const half = this.spine.def.roadWidth / 2 - 1.0;
-      c.lateral = THREE.MathUtils.clamp(c.lanePos + c.bias, -half, half);
-      c.speed += THREE.MathUtils.clamp(target - c.speed, -14 * dt, 7 * dt);
-      c.s += c.dir * c.speed * dt;
-      const L = this.spine.length;
-      if (c.s >= L) c.s -= L;
-      if (c.s < 0) c.s += L;
+      // Brake lights: the tail bar swaps to the bright instanced mesh while
+      // the civvy sheds speed (red light / slow leader / player) or sits
+      // still — a stopped car keeps its brake lamps lit, like the real thing.
+      // target < speed − 0.8 m/s separates coasting from braking.
+      c.brake = target < c.speed - 0.8 || (c.speed < 1.2 && target < 1.2);
+      // ── drive: pure pursuit on the commanded line at the directed pace;
+      // forces land in the NEXT frame's single step (aiDrive frame contract),
+      // postStep reads the pose the step just integrated. `dir` puts the
+      // lookahead point ahead in the TRAVEL direction (opposing civvies
+      // pursue backwards otherwise); the per-civvy meander/pace jitter adds
+      // the randomness the operator asked for (deterministic phases).
+      const meander = Math.sin(this.phaseT * c.wanderFreq + c.wanderPh) * c.wanderAmp;
+      driveAi(this.spine, c.veh, c.st, c.s, c.lanePos + meander,
+        Math.max(0, target * c.paceJit), c.dir);
+      c.veh.applyControls(dt, c.st.ctl);
+      c.veh.syncSuspension(dt);
+      c.veh.postStep(dt);
+      c.speed = c.veh.forwardSpeed;
       c.wheelSpin -= (c.speed * dt) / 0.32;
-      if (this.bumpCd[i] > 0) this.bumpCd[i] -= dt;
+      // Open spines have no loop: a civvy that runs off one mouth respawns at
+      // the other (closed circuits wrap through the projection instead).
+      if (!closed && c.s > L - 20) { c.veh.placeAt(10, c.lateral, c.dir === -1); c.hint = Math.round(10 / this.spine.def.sampleSpacing); }
+      else if (!closed && c.s < 20) { c.veh.placeAt(L - 10, c.lateral, c.dir === -1); c.hint = this.spine.samples.length - 1; }
       this.place(i);
     }
-    // Phase 21 — player contact pass (world-space distance, cooldown-gated).
-    if (player && this.vehicle) this.contactPass(player);
     this.flush();
-  }
-
-  /** One cooldown-gated bump per civvy: shove the player chassis laterally
-   *  away from the contact, kill some civvy speed, startle-brake it and nudge
-   *  it out of the player's lane. Impulse maths follows the police PIT
-   *  precedent (N·s = m/s × CAR_MASS); the impulse literal is event-gated by
-   *  BUMP_CD, not allocated per frame. */
-  private contactPass(player: TrafficPlayer): void {
-    const px = player.pos.x, pz = player.pos.z;
-    const chassis = this.vehicle!.chassis;
-    for (let i = 0; i < this.civilians.length; i++) {
-      if (this.bumpCd[i] > 0) continue;
-      const dx = px - this.civPos[i * 3];
-      const dz = pz - this.civPos[i * 3 + 2];
-      const d2 = dx * dx + dz * dz;
-      if (d2 > BUMP_DIST * BUMP_DIST || d2 < 1e-6) continue;
-      this.bumpCd[i] = BUMP_CD;
-      const c = this.civilians[i];
-      const d = Math.sqrt(d2);
-      const nx = dx / d, nz = dz / d;            // civvy → player, XZ
-      const lv = chassis.linvel();
-      chassis.applyImpulse({
-        x: lv.x * -0.05 + nx * BUMP_LAT * CAR_MASS,
-        y: 0,
-        z: lv.z * -0.05 + nz * BUMP_LAT * CAR_MASS,
-      }, true);
-      c.speed *= 0.35;   // MOTION: 0.45 → 0.35 — the yield has to read at speed
-      c.stun = STUN_T;
-      // Nudge the civvy away from the player's line: the phase-23 bias rides
-      // on top of the smoothed lane centre and bleeds out (LC_BIAS_DECAY),
-      // so the shove reads without fighting the lane logic.
-      const away = Math.sign(c.lateral - player.lateral) || 1;
-      c.bias = THREE.MathUtils.clamp(c.bias + away * 0.45, -1.2, 1.2);
-    }
   }
 
   /** Phase 23: is lane `k` (for civvy `c`'s direction) clear enough to move
@@ -653,59 +764,52 @@ export class TrafficFleet {
     }
     if (player) {
       const d = c.dir > 0 ? this.gap(c.s, player.arc) : this.gap(player.arc, c.s);
-      if (d > -4 && d < 14 && Math.abs(player.lateral - lat) < 1.6) return true;
+      if (d > -4 && d < 14 && Math.abs(player.lateral - lat) < 2.6) return true;
     }
     return false;
   }
 
-  /** Write civvy #i's instance matrices onto the ribbon at its arc + lane. */
+  /** PHYSICS-TRAFFIC: compose civvy #i's instance matrices from its chassis
+   *  pose — the same hang the rivals use (ground-referenced template below
+   *  rideDrop; the full chassis quaternion carries suspension attitude AND
+   *  the road's bank, so civvies lean into corners like real cars). */
   private place(i: number): void {
     const c = this.civilians[i];
-    // MOTION fix (operator: "stop motion and jumping/jagged/glitching choppy
-    // movements"): the old Math.round(c.s / spacing) lookup snapped every
-    // civvy to an integer sample each frame — at 12–30 m/s on 2 m samples
-    // that's a 0.2–0.5 m hop per frame. sampleAt() linearly interpolates the
-    // enclosing samples (closed spines wrap across the seam internally, open
-    // spines clamp), so placement is continuous in s.
-    this.spine.sampleAt(c.s, _frame);
-    const x = _frame.x + _frame.sx * c.lateral;
-    const z = _frame.z + _frame.sz * c.lateral;
-    const y = 0.02 + Math.sin(_frame.bank) * c.lateral;
-    // Phase 21: the contact pass reads world positions from here (no
-    // re-derivation); place() runs for every civvy every frame.
-    this.civPos[i * 3] = x;
-    this.civPos[i * 3 + 1] = y;
-    this.civPos[i * 3 + 2] = z;
-    // Face the direction of travel: +s civvies read −tangent, opposing read +tangent.
-    _q.setFromAxisAngle(_up, c.dir > 0 ? Math.atan2(-_frame.tx, -_frame.tz) : Math.atan2(_frame.tx, _frame.tz));
-
+    const t = c.veh.chassis.translation();
+    const q = c.veh.chassis.rotation();
+    _qBase.set(q.x, q.y, q.z, q.w);
+    const x = t.x, y = t.y - c.veh.rideDrop, z = t.z;
     _p.set(x, y, z);
-    _m.compose(_p, _q, _one);
-    // Body-space parts share the car matrix: variant body + glass, plus the
-    // canonical trim / lamp geos (all variants span the same length).
+    _m.compose(_p, _qBase, _one);
     const v = this.variantOf[i], slot = this.slotOf[i];
     if (this.glb) {
       // GLB variants: every material bucket of the car shares the one car
       // matrix; wheels are baked into the model (static — no spin insts).
       for (const inst of this.glbInsts[v]) inst.setMatrixAt(slot, _m);
-      return;
-    }
-    this.bodyInsts[v].setMatrixAt(slot, _m);
-    this.glassInsts[v].setMatrixAt(slot, _m);
-    this.trimInst!.setMatrixAt(i, _m);
-    this.headInst!.setMatrixAt(i, _m);
-    this.tailInst!.setMatrixAt(i, _m);
+    } else {
+      this.bodyInsts[v].setMatrixAt(slot, _m);
+      this.glassInsts[v].setMatrixAt(slot, _m);
+      this.trimInst!.setMatrixAt(i, _m);
 
-    _qSpin.setFromAxisAngle(_xAxis, c.wheelSpin);
-    _qSpin.premultiply(_q); // yaw, then spin about the (yawed) axle
-    for (let w = 0; w < 4; w++) {
-      const [wx, wz] = WHEEL_OFFSETS[w];
-      _off.set(wx, 0.32, wz).applyQuaternion(_q);
-      _p.set(x + _off.x, y + _off.y, z + _off.z);
-      _m.compose(_p, _qSpin, _one);
-      this.wheelInst!.setMatrixAt(i * 4 + w, _m);
-      this.rimInst!.setMatrixAt(i * 4 + w, _m);
+      _qSpin.setFromAxisAngle(_xAxis, c.wheelSpin);
+      _qSpin.premultiply(_qBase); // attitude, then spin about the (turned) axle
+      for (let w = 0; w < 4; w++) {
+        const [wx, wz] = WHEEL_OFFSETS[w];
+        _off.set(wx, 0.32, wz).applyQuaternion(_qBase);
+        _p.set(x + _off.x, y + _off.y, z + _off.z);
+        _m.compose(_p, _qSpin, _one);
+        this.wheelInst!.setMatrixAt(i * 4 + w, _m);
+        this.rimInst!.setMatrixAt(i * 4 + w, _m);
+      }
     }
+    // Lamp bars (both paths): heads stay lit; the tail pair swaps — the
+    // inactive bar gets a degenerate zero-scale matrix (no per-frame alloc).
+    this.headInst!.setMatrixAt(i, _m);
+    const tailOn = c.brake ? this.tailBrightInst! : this.tailDimInst!;
+    const tailOff = c.brake ? this.tailDimInst! : this.tailBrightInst!;
+    tailOn.setMatrixAt(i, _m);
+    _m.compose(_p, _qBase, _zero);
+    tailOff.setMatrixAt(i, _m);
   }
 
   private flush(): void {
@@ -716,7 +820,54 @@ export class TrafficFleet {
     if (this.rimInst) this.rimInst.instanceMatrix.needsUpdate = true;
     if (this.trimInst) this.trimInst.instanceMatrix.needsUpdate = true;
     if (this.headInst) this.headInst.instanceMatrix.needsUpdate = true;
-    if (this.tailInst) this.tailInst.instanceMatrix.needsUpdate = true;
+    if (this.tailDimInst) this.tailDimInst.instanceMatrix.needsUpdate = true;
+    if (this.tailBrightInst) this.tailBrightInst.instanceMatrix.needsUpdate = true;
+  }
+
+  // ── phase 24: attract-mode follow target (title camera) ───────────────────
+  // pickFollowCar chooses a random civvy; followPose writes its world position
+  // into the caller's vector and returns its travel yaw (the same heading math
+  // place() bakes into the instance matrices). Zero-alloc: the spine tangent
+  // comes from the module-level _frame scratch; NaN signals "no cars".
+  private followIdx = 0;
+
+  pickFollowCar(): void {
+    const n = this.civilians.length;
+    if (n > 0) this.followIdx = (Math.random() * n) | 0;
+  }
+
+  /** Arc of the followed civvy (title confinement center + ring tracking). */
+  followArc(): number {
+    const c = this.civilians[this.followIdx];
+    return c ? c.s : 0;
+  }
+
+  /** Sample index of the followed civvy (−1 = none): the title ring rides
+   *  this so the built chunk window stays under the attract camera — the old
+   *  spawn-locked window left the world void beyond its horizon ("some tracks
+   *  are empty in some places", black band, operator 2026-12-14). */
+  followSampleIndex(): number {
+    const c = this.civilians[this.followIdx];
+    if (!c) return -1;
+    const L = this.spine.length;
+    let s = c.s % L;
+    if (s < 0) s += L;
+    const idx = Math.round(s / this.spine.arcStep);
+    return this.spine.def.closed
+      ? ((idx % this.spine.uniqueCount) + this.spine.uniqueCount) % this.spine.uniqueCount
+      : Math.min(idx, this.spine.samples.length - 1);
+  }
+
+  followPose(outPos: THREE.Vector3): number {
+    const c = this.civilians[this.followIdx];
+    if (!c) return NaN;
+    const t = c.veh.chassis.translation();
+    outPos.set(t.x, t.y - c.veh.rideDrop, t.z);
+    // travel yaw off the chassis forward (model front −Z)
+    const r = c.veh.chassis.rotation();
+    _qBase.set(r.x, r.y, r.z, r.w);
+    _v1.set(0, 0, -1).applyQuaternion(_qBase);
+    return Math.atan2(-_v1.x, -_v1.z);
   }
 
   /** Instanced draws the fleet contributes: GLB mode = one draw per material
@@ -725,8 +876,8 @@ export class TrafficFleet {
    *  City Lights (empty elsewhere). */
   getDrawCount(): number {
     const carDraws = this.glb
-      ? this.glbInsts.reduce((n, a) => n + a.length, 0)
-      : 11;
+      ? this.glbInsts.reduce((n, a) => n + a.length, 0) + 3 // head + tail×2
+      : 12;
     return carDraws + this.lightInsts.length;
   }
 
@@ -736,7 +887,8 @@ export class TrafficFleet {
     }
     this.glbInsts.length = 0;
     const all = [...this.bodyInsts, ...this.glassInsts];
-    for (const inst of [this.wheelInst, this.rimInst, this.trimInst, this.headInst, this.tailInst]) {
+    for (const inst of [this.wheelInst, this.rimInst, this.trimInst,
+      this.headInst, this.tailDimInst, this.tailBrightInst]) {
       if (inst) all.push(inst);
     }
     if (all.length) {
@@ -745,6 +897,8 @@ export class TrafficFleet {
     }
     for (const inst of this.lightInsts) { this.scene.remove(inst); inst.dispose(); }
     this.lightInsts.length = 0;
+    // PHYSICS-TRAFFIC: chassis + vehicle controllers leave the shared world.
+    for (const c of this.civilians) c.veh.dispose();
     this.paintMat?.dispose(); // fleet-owned; geo + shared materials are module-level
     this.civilians.length = 0;
     this.lightIdx.length = 0;

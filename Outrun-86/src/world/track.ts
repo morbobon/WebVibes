@@ -215,7 +215,14 @@ export class TrackSpine {
       return { index: best, dist: bestD };
     };
     let found = scan(hint - 16, hint + 16);
-    if (found.dist > 120 * 120) found = scan(0, nu - 1);
+    // 30 m sanity bound (was 120): at a hairpin where two ribbon branches run
+    // close, a stale hint locks the window onto the WRONG branch — the wrong
+    // branch sits 45-67 m away (operator probe 2026-12-14: civvies projecting
+    // lateral -45..-67 while physically ON the road at trueDist 2-8 m, which
+    // fed the stray-rescue recycle a ping-pong of frozen cars). No chassis
+    // legitimately lives >30 m from its own ribbon; past that, rescan ALL
+    // samples and take the true nearest branch.
+    if (found.dist > 30 * 30) found = scan(0, nu - 1);
     return found.index;
   }
 
@@ -508,7 +515,77 @@ export const reflectUniforms = {
   tSsr: { value: null as THREE.Texture | null },
   uSsrStrength: { value: 0 },
   uResolution: { value: new THREE.Vector2(1, 1) },
+  // Operator batch 2026-12-14 ("Real vs Ours — ours is too perfect … the
+  // glossiness-to-bumpy ratio should vary over the texture — some places are
+  // puddles, others slightly less glossy with the bumpmaps appearing"): the
+  // mirror/SSR mix used to be UNIFORM across the slick ribbon — every metre
+  // reflected every lamp at full strength. A world-space puddle mask (fixed
+  // to the GROUND, not the ribbon UVs — real puddles do not travel with the
+  // strip texture) now breaks the ribbon into puddle films (low roughness,
+  // full-strength reflection) and damp patches (scan roughness kept, so the
+  // normal-map aggregate relief reads, reflection damped), and the overall
+  // mix is scaled 0.8 — the requested ~20% toning-down.
+  tPuddle: { value: null as THREE.Texture | null },
+  uPuddleScales: { value: new THREE.Vector2(1 / 14, 1 / 4.7) },
 };
+
+/** Tileable fbm value-noise puddle mask (module lazy singleton, shared).
+ *  4 octaves on wrapping lattices (3/6/12/24 cells across the tile) threshold
+ *  into blobby water films; the shader samples it at two world scales so the
+ *  14 m tile period never reads as a repeat. */
+let puddleMask: THREE.CanvasTexture | null = null;
+function getPuddleMask(): THREE.CanvasTexture {
+  if (puddleMask) return puddleMask;
+  const N = 256;
+  const c = document.createElement('canvas');
+  c.width = N; c.height = N;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(N, N);
+  const hash = (x: number, y: number, s: number): number => {
+    let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 1442695041);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  // Value noise on a `lat`-cell lattice that wraps modulo lat → seamless tile.
+  const noise = (x: number, y: number, lat: number, s: number): number => {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const fx = x - xi, fy = y - yi;
+    const wx = fx * fx * (3 - 2 * fx), wy = fy * fy * (3 - 2 * fy);
+    const x0 = ((xi % lat) + lat) % lat, x1 = (x0 + 1) % lat;
+    const y0 = ((yi % lat) + lat) % lat, y1 = (y0 + 1) % lat;
+    const a = hash(x0, y0, s), b = hash(x1, y0, s);
+    const cc = hash(x0, y1, s), d = hash(x1, y1, s);
+    return a + (b - a) * wx + (cc - a) * wy + (a - b - cc + d) * wx * wy;
+  };
+  const sstep = (e0: number, e1: number, x: number): number => {
+    const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  for (let py = 0; py < N; py++) {
+    for (let px = 0; px < N; px++) {
+      const u = px / N, v = py / N;
+      let f = 0, amp = 0.5, lat = 3;
+      for (let o = 0; o < 4; o++) {
+        f += amp * noise(u * lat, v * lat, lat, 7 + o * 131);
+        amp *= 0.5; lat *= 2;
+      }
+      // Threshold into films: ~a third of the ribbon reads as standing water,
+      // the rest damp asphalt (soft edges — no hard puddle outlines).
+      const m = sstep(0.5, 0.72, f);
+      const i = (py * N + px) * 4;
+      const bv = Math.round(m * 255);
+      img.data[i] = bv; img.data[i + 1] = bv; img.data[i + 2] = bv; img.data[i + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  puddleMask = new THREE.CanvasTexture(c);
+  puddleMask.wrapS = puddleMask.wrapT = THREE.RepeatWrapping;
+  puddleMask.colorSpace = THREE.NoColorSpace;
+  puddleMask.minFilter = THREE.LinearMipmapLinearFilter;
+  puddleMask.generateMipmaps = true;
+  puddleMask.userData.shared = true; // module singleton: chunk teardown never owns it
+  return puddleMask;
+}
 function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMaterial {
   // gen in the key: a bake that landed before the photo set settled re-bakes
   // once after (the strip carries the photo base now).
@@ -530,12 +607,16 @@ function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMat
         ? clonePhotoTile(roadPhoto.normal, roadWidth)
         : makeTileableNormalMap(SURFACE_SEED[surf], 256, 1.1),
       normalScale: new THREE.Vector2(photo ? 0.8 : 0.55, photo ? 0.8 : 0.55),
-      envMapIntensity: surf === 'wet' ? 1.15 : 1,
+      // 1.15 → 0.92: the operator's ~20% toning-down of the wet sheen (the
+      // mirror/SSR mix carries its own 0.8 factor below — both sides of the
+      // reflection budget come down together).
+      envMapIntensity: surf === 'wet' ? 0.92 : 1,
     });
     if (photo && roadPhoto.rough) {
       m.roughnessMap = clonePhotoTile(roadPhoto.rough, roadWidth);
     }
     if (slick) {
+      if (!reflectUniforms.tPuddle.value) reflectUniforms.tPuddle.value = getPuddleMask();
       // Phase 14: mirror-plan reflection mix (see reflectUniforms above).
       // Mixed before tonemapping so both sides of the mix are linear HDR:
       // the RT pass and the composer render to targets, where three skips
@@ -546,6 +627,8 @@ function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMat
         shader.uniforms.tSsr = reflectUniforms.tSsr;
         shader.uniforms.uSsrStrength = reflectUniforms.uSsrStrength;
         shader.uniforms.uResolution = reflectUniforms.uResolution;
+        shader.uniforms.tPuddle = reflectUniforms.tPuddle;
+        shader.uniforms.uPuddleScales = reflectUniforms.uPuddleScales;
         shader.vertexShader = shader.vertexShader
           .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
           .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
@@ -554,16 +637,31 @@ function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMat
 varying vec3 vWPos;
 uniform sampler2D tReflect;
 uniform sampler2D tSsr;
+uniform sampler2D tPuddle;
+uniform vec2 uPuddleScales;
 uniform float uReflectStrength;
 uniform float uSsrStrength;
 uniform vec2 uResolution;`)
+          // Puddle film mask (world XZ — ground-fixed, two scales so the tile
+          // period never reads): damp patches keep the scan roughness (the
+          // normal-map aggregate bump reads there), puddle films drop to a
+          // water-slick roughness. Feeds both the roughness and the mix below.
+          .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      float pmA = texture2D(tPuddle, vWPos.xz * uPuddleScales.x).r;
+      float pmB = texture2D(tPuddle, vWPos.xz * uPuddleScales.y + 0.37).r;
+      float puddle = clamp(pmA * 0.72 + pmB * 0.38, 0.0, 1.0);
+      roughnessFactor *= mix(1.0, 0.45, puddle);`)
           .replace('#include <tonemapping_fragment>', `
       vec3 vdir = normalize(cameraPosition - vWPos);
       float fres = pow(1.0 - clamp(vdir.y, 0.0, 1.0), 2.0);
       float fade = 1.0 - clamp(distance(vWPos, cameraPosition) / 80.0, 0.0, 1.0);
+      // Operator 2026-12-14: reflection toned 20% overall (0.8) AND broken up
+      // spatially — damp patches (puddle→0) reflect at 30% of the old uniform
+      // strength while puddle films keep the full (toned) mix.
+      float wetVar = 0.8 * mix(0.3, 1.0, puddle);
       if (uReflectStrength > 0.001) {
         vec3 refl = texture2D(tReflect, gl_FragCoord.xy / uResolution).rgb;
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, uReflectStrength * fade * (0.3 + 0.7 * fres));
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, uReflectStrength * fade * (0.3 + 0.7 * fres) * wetVar);
       }
       if (uSsrStrength > 0.001) {
         // 2×2 diffusion: raw SSR hits are sharper than a microfacet water
@@ -576,7 +674,7 @@ uniform vec2 uResolution;`)
         vec4 s2 = texture2D(tSsr, base + vec2(-so.x, so.y));
         vec4 s3 = texture2D(tSsr, base + vec2(so.x, so.y));
         vec4 ssr = (s0 + s1 + s2 + s3) * 0.25;
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, ssr.rgb, uSsrStrength * fade * (0.3 + 0.7 * fres) * ssr.a);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, ssr.rgb, uSsrStrength * fade * (0.3 + 0.7 * fres) * ssr.a * wetVar);
       }
       #include <tonemapping_fragment>`);
       };
@@ -815,7 +913,14 @@ export class ChunkRing<A = unknown> {
     // visually dead, not because of budget.
     // Closed circuits wrap the window modulo the chunk count (the chunk one
     // behind the car across the seam is chunk count−1, not nonexistent −1).
-    const back = 1, ahead = 3;
+    // PHYSICS-AI: TWO chunks behind, not one — a chunk is 256 m, so a single
+    // trailing chunk only guarantees road under the car back to the start of
+    // its own chunk (0 m behind when the car enters a chunk). The AI field
+    // (dynamic chassis: rivals lag up to the 180 m re-stage, police spawn 76 m
+    // behind and cull at 240 m) needs real colliders ≥256 m behind or the
+    // chassis falls through unbuilt road. The extra chunk stays invisible: it
+    // sits behind the camera plane (frustum-culled), only its colliders live.
+    const back = 2, ahead = 3;
     const count = this.spine.chunkCount;
     const closed = this.spine.def.closed;
     const win = new Set<number>();

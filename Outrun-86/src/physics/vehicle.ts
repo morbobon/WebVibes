@@ -3,7 +3,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from './world';
 import { SURFACE_FRICTION } from './world';
 import type { SurfaceId } from '../world/trackDef';
-import type { TrackSpine } from '../world/track';
+import type { RibbonFrame, TrackSpine } from '../world/track';
 
 // Feel knobs (TDD §5.1) — data, not code: Week-2 tuning happens here, in the
 // browser, with telemetry. Exposed on window.__outrun for live poking.
@@ -91,6 +91,8 @@ const AXLE = { x: 1, y: 0, z: 0 };
 const FORWARD_LOCAL = new THREE.Vector3(0, 0, -1);
 // Right-hand axis of the chassis (local +X) — spike pull + pit knock direction.
 const RIGHT_LOCAL = new THREE.Vector3(1, 0, 0);
+// placeAt() ribbon-frame scratch (zero-alloc house rule).
+const _placeFrame: RibbonFrame = { x: 0, z: 0, tx: 0, tz: 0, sx: 0, sz: 0, bank: 0 };
 
 export class RapierVehicle {
   readonly chassis: RAPIER.RigidBody;
@@ -128,6 +130,13 @@ export class RapierVehicle {
   private readonly cpScratch = { x: 0, y: 0, z: 0 }; // wheelContactPoint target (zero-alloc)
   private hbHeld = false;  // isHandbrake() snapshot of the last sim step
   private burnout = 0;     // 0..1 sustained-slip intensity (EMA, getBurnout)
+  // ── Step-split scalars: applyControls saves these for postStep so the
+  // post-step half runs without the owner's Controls object (AI fleets call
+  // postStep after the shared world.step, when their input is stale).
+  private pThrottle = 0;
+  private pSteerAngle = 0;
+  private pTraction = 1;
+  private pSpeed = 0;
 
   constructor(private readonly physics: PhysicsWorld, private track: TrackSpine) {
     this.hint = track.def.spawnIndex;
@@ -181,6 +190,19 @@ export class RapierVehicle {
   get forwardSpeed(): number {
     const lv = this.chassis.linvel();
     return lv.x * this.forward.x + lv.z * this.forward.z;
+  }
+
+  /** Vertical offset (m) from the chassis origin to the ground plane: mean
+   *  suspension extension + wheel radius. Renderers hang ground-referenced
+   *  templates (GLB bank units, procedural silhouettes, cruisers) this far
+   *  below the chassis pose so the body sits on its wheels at any suspension
+   *  state (the hero shell hangs the same way — controller.ts applyShellHang).
+   *  Airborne wheels extend toward the rest length so the body drops with
+   *  them; clamped against solver spikes. */
+  get rideDrop(): number {
+    let sum = 0;
+    for (let i = 0; i < 4; i++) sum += this.controller.wheelSuspensionLength(i) ?? KNOBS.rest;
+    return THREE.MathUtils.clamp(sum / 4 + KNOBS.radius, KNOBS.radius * 0.8, KNOBS.rest * 2 + KNOBS.radius);
   }
 
   // ── Realism pass: FX-batch getters (READ-ONLY — the FX layer never writes
@@ -243,10 +265,29 @@ export class RapierVehicle {
     this.spikeSide = side === 0 ? 1 : Math.sign(side);
   }
 
+  /** Full single-vehicle frame (player / lab / soak): controls → suspension
+   *  → the ONE world.step → post-step bookkeeping. Multi-vehicle frames
+   *  (rivals + police sharing this world) never call this: the owner runs
+   *  applyControls + syncSuspension for every vehicle, then ONE world.step,
+   *  then postStep for every vehicle. */
   step(dt: number, c: Controls): void {
-    const body = this.chassis;
+    this.applyControls(dt, c);
+    this.syncSuspension(dt);
+    this.physics.world.step();
+    this.postStep(dt);
+  }
 
-    // ── control → wheels ─────────────────────────────────────────────
+  /** Suspension pass for this vehicle's wheels (raycasts + forces). Must run
+   *  after applyControls and before the shared world.step. */
+  syncSuspension(dt: number): void {
+    this.controller.updateVehicle(dt, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
+  }
+
+  /** Pre-step controls: wheel steering / engine / brake / friction setup +
+   *  drag and spike impulses. The owner follows with syncSuspension +
+   *  world.step + postStep. Saves the scalars the post-step half reads. */
+  applyControls(dt: number, c: Controls): void {
+    const body = this.chassis;
     const lv = body.linvel();
     this.quatToForward(body.rotation());
     this.rightVec.copy(RIGHT_LOCAL).applyQuaternion(this.tmpQuat);
@@ -333,8 +374,21 @@ export class RapierVehicle {
       this.spikeT = Math.max(0, this.spikeT - dt);
     }
 
-    this.controller.updateVehicle(dt, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
-    this.physics.world.step();
+    // Save the scalars the post-step half reads (telemetry + debug).
+    this.pThrottle = c.throttle;
+    this.pSteerAngle = steerAngle;
+    this.pTraction = traction;
+    this.pSpeed = speed;
+  }
+
+  /** Post-step bookkeeping (surfaces, auto-net, guardrail scrape, telemetry,
+   *  pose capture). Reads the control scalars applyControls saved — no `c`
+   *  needed, so post-step can run after the owner's input object is stale. */
+  postStep(dt: number): void {
+    const body = this.chassis;
+    const steerAngle = this.pSteerAngle;
+    const traction = this.pTraction;
+    const speed = this.pSpeed;
 
     // ── post-step: surfaces, flip / off-track auto-reset, telemetry ──
     let contacts = 0;
@@ -466,7 +520,7 @@ export class RapierVehicle {
       // threshold sits just under the skid gate so smoke leads the ribbon.
       const latRear = Math.max(Math.abs(this.wheelLatSlip[2]), Math.abs(this.wheelLatSlip[3]));
       const latI = THREE.MathUtils.clamp((latRear - 0.20) / 0.65, 0, 1);
-      const spin = Math.max(0, c.throttle)
+      const spin = Math.max(0, this.pThrottle)
         * THREE.MathUtils.clamp((0.8 - traction) / 0.55, 0, 1);
       const target = Math.max(lockI, spin, latI);
       this.burnout += (target - this.burnout) * Math.min(1, dt * 3); // ~0.33 s EMA
@@ -518,6 +572,51 @@ export class RapierVehicle {
     this.capturePose();
     this.prevPos.copy(this.curPos);
     this.prevQuat.copy(this.curQuat);
+  }
+
+  /**
+   * Teleport onto the ribbon at arc length `arc` (m) + signed lateral offset
+   * (m), zeroing every velocity and re-syncing the FX baselines. No spawn
+   * clamp — AI fleets stage behind the line (grid stagger, police restage,
+   * catch-up re-seeds); the player-facing reset() keeps its clamp.
+   * `flip` points the chassis against the tangent: opposing-direction fleets
+   * (traffic's oncoming flow) must FACE their travel dir, or pure pursuit
+   * steers them away from it (operator 2026-12-14: oncoming civvies drove
+   * off backwards in the oncoming lane, tails first).
+   */
+  placeAt(arc: number, lateral: number, flip = false): void {
+    this.track.sampleAt(arc, _placeFrame);
+    const x = _placeFrame.x + _placeFrame.sx * lateral;
+    const z = _placeFrame.z + _placeFrame.sz * lateral;
+    const yaw = Math.atan2(-_placeFrame.tx, -_placeFrame.tz) + (flip ? Math.PI : 0);
+    const q = this.tmpQuat.setFromAxisAngle(UP, yaw);
+    // Slightly above ride height: the grid settles the last ~10 cm instead of
+    // dropping from the player's 1.0 m spawn (a visible bob on the line).
+    this.chassis.setTranslation({ x, y: 0.75, z }, true);
+    this.chassis.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+    this.chassis.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.chassis.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this.flipTimer = 0;
+    this.hint = this.track.nearestIndex(x, z, this.hint);
+    // FX telemetry: a teleport is a discontinuity — resync the wheel-rotation
+    // baselines and zero slip/burnout so the stage leaves no spike behind.
+    this.burnout = 0;
+    this.wheelSlip.fill(0);
+    this.wheelLatSlip.fill(0);
+    for (let i = 0; i < 4; i++) {
+      this.prevWheelRot[i] = this.controller.wheelRotation(i) ?? 0;
+    }
+    this.capturePose();
+    this.prevPos.copy(this.curPos);
+    this.prevQuat.copy(this.curQuat);
+  }
+
+  /** Remove chassis + vehicle controller from the shared world (AI fleet
+   *  teardown: rivals, police cruisers). The player's vehicle lives for the
+   *  app lifetime and is never disposed. */
+  dispose(): void {
+    this.physics.world.removeVehicleController(this.controller);
+    this.physics.world.removeRigidBody(this.chassis);
   }
 
   /** Interpolated render pose between the last two sim states (TDD §1). */

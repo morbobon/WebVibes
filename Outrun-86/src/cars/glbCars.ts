@@ -63,6 +63,12 @@ const LEN_POLICE = 4.7;
 // Traffic variant picks from the pack bodies (name-filtered, deterministic);
 // kit cars fill in when the pack yields fewer than four.
 const TRAFFIC_PICK = /sedan|wagon|pickup|minivan|suv|coupe|hatch/i;
+// Probe-verified exception table (operator report 2026-12-14: "some traffic
+// drives backwards"): the unsuffixed wheel name — the pack's only front
+// hint — sits on the REAR axle for these two bodies, on the front for all
+// eight others (side-view probe render of all ten). The pack is a committed
+// repo asset; if it is ever swapped, re-run the probe before trusting this.
+const UNS_WHEEL_ON_REAR = new Set(['SUV Body', 'Wagon Body']);
 
 let bank: CarBank | null = null;
 
@@ -114,8 +120,10 @@ function bake(nodes: THREE.Object3D[]): THREE.Mesh[] {
   return out;
 }
 
-/** Fold transmission glass to the house opacity blend (no transmission pass). */
-function foldGlass(mat: THREE.Material): THREE.Material {
+/** Fold transmission glass to the house opacity blend (no transmission pass).
+ *  Exported for the generic hero path (heroModel.ts): the house bans
+ *  transmission passes on cars, cruiserMesh precedent. */
+export function foldGlass(mat: THREE.Material): THREE.Material {
   const pm = mat as THREE.MeshPhysicalMaterial;
   if ((pm.isMeshPhysicalMaterial || (mat as THREE.MeshStandardMaterial).isMeshStandardMaterial)
     && 'transmission' in pm && pm.transmission > 0) {
@@ -167,8 +175,23 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
   const box = new THREE.Box3();
   for (const e of entries) { e.geo.computeBoundingBox(); box.union(e.geo.boundingBox!); }
   if (box.isEmpty()) return { meshes: [], lightbar: null };
-  const sz = box.getSize(new THREE.Vector3());
-  const extent = sz.x * Math.abs(dir.x) + sz.z * Math.abs(dir.z);
+  // Scale by the TRUE extent along the front axis, measured from the actual
+  // vertices. The old AABB support (sz.x·|dx| + sz.z·|dz|) overestimates for
+  // diagonal fronts — the empty AABB corners aren't body — so bodies landed
+  // SHORT of targetLen (3.6–3.9 m measured vs the 4.4 contract) while the
+  // shared traffic lamp bars sit at z ±2.2: the lamps hung in open air off
+  // the bumpers (operator crop 2026-12-14: "lights hanging in mid air").
+  const dirX = dir.x, dirZ = dir.z;
+  let lo = Infinity, hi = -Infinity;
+  for (const e of entries) {
+    const pos = e.geo.attributes.position;
+    for (let v = 0; v < pos.count; v++) {
+      const p = pos.getX(v) * dirX + pos.getZ(v) * dirZ;
+      if (p < lo) lo = p;
+      if (p > hi) hi = p;
+    }
+  }
+  const extent = Number.isFinite(lo) ? hi - lo : 0;
   const s = targetLen / Math.max(extent, 0.001);
   const theta = Math.atan2(dir.x, -dir.z);
   // lightbar anchor: world position through the SAME scale + yaw + recenter
@@ -223,18 +246,37 @@ function packUnits(gltf: THREE.Group): (UnitSpec & { name: string })[] {
     }
     let front: THREE.Vector3 | null = null;
     if (wheels.length === 4) {
+      // Axle-vs-side discriminator (probe-verified on all ten bodies): BOTH the
+      // axle split (FL,FR)+(RL,RR) and the side split (FL,RL)+(FR,RR) pass the
+      // parallel/equal-length geometry check — the side split's pair vectors
+      // (wheelbase 2.4-3.2) are as parallel and equal as the axle split's
+      // (track 1.15-1.47). The old first-valid loop therefore baked a SIDE
+      // split whenever traversal order put the unsuffixed wheel next to a
+      // rear wheel — 9 of 10 bodies resolved sideways/diagonal (operator:
+      // "some cars are sideways"). Pick the valid pairing with the SHORTEST
+      // pair vectors instead: wheelbase/track ≈ 1.6-2.2 across the pack, so
+      // the min-length pairing is the axle split at any model scale. The uns
+      // wheel's pair is then the front axle (probe: the digit-less wheel sits
+      // at the front corners), and front = mid(front pair) − mid(rear pair).
       const pairings: [number, number][][] = [[[0, 1], [2, 3]], [[0, 2], [1, 3]], [[0, 3], [1, 2]]];
+      let best: { p1: [number, number]; p2: [number, number]; len: number } | null = null;
       for (const [p1, p2] of pairings) {
         const v1 = wheels[p1[1]].c.clone().sub(wheels[p1[0]].c);
         const v2 = wheels[p2[1]].c.clone().sub(wheels[p2[0]].c);
-        const cross = Math.abs(v1.x * v2.z - v1.z * v2.x);
-        if (Math.abs(v1.length() - v2.length()) > 0.05) continue;
-        if (cross / (v1.length() * v2.length() || 1) > 0.02) continue;
+        const l1 = v1.length(), l2 = v2.length();
+        if (Math.abs(l1 - l2) > 0.05) continue;
+        if (Math.abs(v1.x * v2.z - v1.z * v2.x) / (l1 * l2 || 1) > 0.02) continue;
+        const len = Math.min(l1, l2);
+        if (!best || len < best.len) best = { p1, p2, len };
+      }
+      if (best) {
+        const { p1, p2 } = best;
         const midA = wheels[p1[0]].c.clone().add(wheels[p1[1]].c).multiplyScalar(0.5);
         const midB = wheels[p2[0]].c.clone().add(wheels[p2[1]].c).multiplyScalar(0.5);
         const frontA = wheels[p1[0]].uns || wheels[p1[1]].uns;
-        front = (frontA ? midA.clone().sub(midB) : midB.clone().sub(midA)).setY(0);
-        if (front.lengthSq() < 1e-8) front = null; else { front.normalize(); break; }
+        const f = (frontA ? midA.clone().sub(midB) : midB.clone().sub(midA)).setY(0);
+        if (f.lengthSq() >= 1e-8) front = f.normalize();
+        if (front && UNS_WHEEL_ON_REAR.has(b.name)) front.negate();
       }
     }
     const nodes: THREE.Object3D[] = [b];

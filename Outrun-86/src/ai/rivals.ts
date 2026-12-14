@@ -1,16 +1,25 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { RibbonFrame, TrackSpine } from '../world/track';
+import type { TrackSpine } from '../world/track';
 import { mulberry32 } from '../world/terrain';
-import type { TrafficPlayer } from './traffic';
+import type { TrafficPlayer, CivvySnap } from './traffic';
 import { getCarBank, type CarUnit } from '../cars/glbCars';
+import type { PhysicsWorld } from '../physics/world';
+import { RapierVehicle, type Controls } from '../physics/vehicle';
+import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
 
-// TDD §5.2 / §6 — Quick Race AI rivals. Kinematic cars that ride the spline at
-// a curvature-scaled target speed with ±rubber-banding toward the player, so a
-// solo race stays close without physics cheats. No rigid bodies: rivals are
-// visual + progress-only (the race director orders them by distance), which
-// keeps the sim stable and the draw cost tiny. A soft lateral separation keeps
-// them from stacking on the same line.
+// TDD §5.2 / §6 — Quick Race AI rivals. PHYSICS-AI batch (operator: "at least
+// all the opponents and the cops should drive in a simulated car like the
+// user"): every rival is a dynamic RapierVehicle chassis — the same suspension
+// + tyre model the player drives — steered by a pure-pursuit ribbon driver
+// (aiDrive.ts) at the curvature-scaled target pace, so the field corners,
+// bumps and recovers like real cars instead of riding the spline as ghosts.
+// The pace model is UNCHANGED: ±rubber-banding toward the player keeps a solo
+// race close, personalities + logged mistakes stay seeded/replayable, and the
+// race director still orders the field by distance (aiDrive projection feeds
+// r.s every frame). Rendering stays instanced (three body variants + shared
+// wheel/trim/lamp meshes, or the GLB bank templates) — matrices now compose
+// from the chassis pose (ride-drop hang) instead of the ribbon frame.
 //
 // Week 9 (TDD §6.2 Championship): each rival carries a personality —
 // aggressive / steady / erratic — and the fleet a difficulty multiplier that
@@ -35,11 +44,11 @@ import { getCarBank, type CarUnit } from '../cars/glbCars';
 // = 11 instanced draws (was 3), never per-rival.
 //
 // ROAD & CIRCUIT batch: on CLOSED circuits rivals never park at a finish
-// line — arc positions wrap modulo trackLength, the rubber-band gap and the
-// stacking probe wrap the short way round the loop, and the curvature
-// lookahead wraps modulo the unique sample count (the seam is just another
-// corner). Grid stagger and racing-line clamps derive from roadWidth/2
-// (fractions of the old 12 m ribbon's half-width), never hardcoded metres.
+// line — arc positions wrap modulo trackLength, the rubber-band gap wraps the
+// short way round the loop, and the curvature lookahead wraps modulo the
+// unique sample count (the seam is just another corner). Grid stagger and
+// racing-line clamps derive from roadWidth/2 (fractions of the old 12 m
+// ribbon's half-width), never hardcoded metres.
 
 const RIVAL_COLORS = [0x2e86de, 0xf6b93b, 0x00cec9, 0xe17055, 0xa29bfe];
 export const RIVAL_NAMES = ['VIPSER', 'HORNET', 'KESTREL', 'BANSHI', 'RAZOR'];
@@ -55,31 +64,22 @@ export type RivalPersonality = 'aggressive' | 'steady' | 'erratic';
 // launch reactions, back-off when the player closes, and an honest ±5% band
 // (was ±10% with an aggressive ×1.7 = +17% snap-back: uncatchable and
 // teleport-y). All randomness is seeded per rival → deterministic replays.
-const BASE_SPEED = 46;      // m/s target on the straight (~165 km/h)
-const MIN_SPEED = 20;       // m/s through the tightest corner
+const BASE_SPEED = 42;      // m/s target on the straight (~150 km/h)
+const MIN_SPEED = 18;       // m/s through the tightest corner
 const CURV_K = 900;         // speed loss per |curvature|
 const LOOKAHEAD = 26;       // m of spline scanned for the binding curvature
-const ACCEL = 14;           // m/s² toward target
 const RUBBER = 0.05;        // one-sided: ≤0, brake-side only (DoD ceiling ±5%)
 const RUBBER_RANGE = 120;   // m over which the band saturates
+const CIV_FOLLOW_A = 6.5;   // m/s² — stopping curve for the civvy car-follow
+const CIV_SCAN = 34;        // m — how far ahead a rival reads civvy leaders
 
-// MOTION batch (operator: "all traffic and opponents are moving in a very
-// unnatural fashion, and drive through everything including the players
-// car"): rivals had ZERO contact code — pure ghosts the player (and the
-// player's chassis) drove straight through. Mirroring traffic's phase-21
-// contact pass: a world-space distance gate (3.6 m between centres — rivals
-// and the player are both ~4.4 m long, so the gate fires at first shell
-// contact), a 1.2 s per-rival cooldown, and a lateral-only player kick
-// (0.6 m/s-equivalent — gentler than the police PIT's 1.8; y stays 0, never
-// vertical). RivalFleet is built WITHOUT the chassis (main.ts /
-// championship.makeFleet pass no vehicle), so the kick goes through a
-// callback QuickRace registers via setPlayerKick; the fleet computes the
-// contact normal, the owner converts it into the impulse. CAR_MASS matches
-// traffic/police (same chassis).
-const RIVAL_BUMP_DIST = 3.6;       // m between car centres
-const RIVAL_BUMP_CD = 1.2;         // s between bumps per rival
-export const RIVAL_BUMP_LAT = 0.6; // lateral kick, m/s-equivalent (QuickRace applies it)
-export const CAR_MASS = 1400;      // kg — the dynamic chassis mass
+// PHYSICS-AI batch: the MOTION-era scripted contact pass (distance gate +
+// cooldown + lateral player kick through a setPlayerKick callback) is RETIRED —
+// every rival now carries a real dynamic chassis with colliders, so rival↔
+// player and rival↔rival contact is the solver's job (stable dynamic-dynamic
+// hits; the old kinematic-teleport "car jump" cannot happen to a dynamic
+// body). The pace model below is untouched; only the motion substrate moved
+// from spline integration to RapierVehicle.
 
 /** Personality → pace + mistake profile (per-rival seeded jitter on top). */
 const PERSONALITY: Record<RivalPersonality, { skill: number; errRate: number; errMag: number }> = {
@@ -104,10 +104,17 @@ interface Rival {
   personality: RivalPersonality;
   /** Erratic wobble phase (per-rival offset so the field doesn't pulse in unison). */
   phase: number;
-  s: number;          // arc position (m) along the spine
-  lateral: number;    // signed racing-line offset (m)
+  /** Projected arc position (m) along the spine — re-derived from the chassis
+   *  pose every frame (PHYSICS-AI); the director's distance feed reads it. */
+  s: number;
+  /** Projected signed lateral offset (m) — the measured racing line. */
+  lateral: number;
+  /** Commanded racing-line offset (m) the pure-pursuit driver aims at. */
   lateralTarget: number;
+  /** Measured forward speed (m/s) off the chassis (was integrated). */
   speed: number;
+  /** Directed pace for this frame (m/s) — the AI model's output. */
+  targetSpeed: number;
   /** Accumulated wheel rotation (rad); baked into the wheel instance matrices. */
   wheelSpin: number;
   finished: boolean;
@@ -120,6 +127,10 @@ interface Rival {
   band: number;       // last applied band factor (evidence stats)
   bandPeak: number;   // most-negative band seen this race (DoD proof)
   errors: { t: number; kind: string; mag: number }[]; // logged pace mistakes (DoD)
+  // ── PHYSICS-AI: the simulated chassis + driver scratch ──
+  veh: RapierVehicle;
+  st: AiScratch;
+  proj: Projection;   // projection scratch (per-rival: hints persist)
 }
 
 // ── parametric car silhouette (realism pass, CARS batch) ────────────────────
@@ -276,12 +287,8 @@ const _qSpin = new THREE.Quaternion();
 const _p = new THREE.Vector3();
 const _off = new THREE.Vector3();
 const _one = new THREE.Vector3(1, 1, 1);
-const _up = new THREE.Vector3(0, 1, 0);
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _col = new THREE.Color();
-// MOTION batch: continuous ribbon frame scratch — spine.sampleAt() writes
-// into it (zero-alloc contract: no per-frame RibbonFrame allocation).
-const _frame: RibbonFrame = { x: 0, z: 0, tx: 0, tz: 0, sx: 0, sz: 0, bank: 0 };
 const WHEEL_OFFSETS: readonly (readonly [number, number])[] =
   [[-0.82, -1.3], [0.82, -1.3], [-0.82, 1.3], [0.82, 1.3]];
 
@@ -310,18 +317,9 @@ export class RivalFleet {
   /** Per-car variant + slot index into that variant's instanced meshes. */
   private readonly variantOf: Uint8Array;
   private readonly slotOf: Int32Array;
-  /** MOTION contact state, allocated once per fleet (mirrors traffic): rival
-   *  world positions (place() writes them every frame) + per-rival bump
-   *  cooldowns. */
-  private rivalPos: Float32Array;
-  private bumpCd: Float32Array;
-  /** QuickRace registers the horizontal player-kick callback here (RivalFleet
-   *  is built without the chassis); null = no owner, the rival-side reaction
-   *  still runs. */
-  private playerKick: ((nx: number, nz: number) => void) | null = null;
 
   constructor(
-    scene: THREE.Scene, spine: TrackSpine, count: number,
+    scene: THREE.Scene, physics: PhysicsWorld, spine: TrackSpine, count: number,
     personalities?: RivalPersonality[], difficulty = 1,
   ) {
     this.scene = scene;
@@ -402,10 +400,6 @@ export class RivalFleet {
       );
     }
 
-    // MOTION contact state (mirrors traffic's civPos/bumpCd allocation).
-    this.rivalPos = new Float32Array(count * 3);
-    this.bumpCd = new Float32Array(count);
-
     for (let i = 0; i < count; i++) {
       const personality = personalities?.[i % personalities.length] ?? 'steady';
       const rnd = mulberry32(this.spine.def.seed + i * 7919 + 104729);
@@ -414,7 +408,7 @@ export class RivalFleet {
         color: RIVAL_COLORS[i % RIVAL_COLORS.length],
         personality,
         phase: i * 2.13,
-        s: 0, lateral: 0, lateralTarget: 0, speed: 0, wheelSpin: 0,
+        s: 0, lateral: 0, lateralTarget: 0, speed: 0, targetSpeed: 0, wheelSpin: 0,
         finished: false,
         rnd,
         // Phase 4: skill capped at 1.0 — the clean-ideal drive is the pace
@@ -427,24 +421,39 @@ export class RivalFleet {
         skill: Math.min(1, PERSONALITY[personality].skill * (0.985 + rnd() * 0.03)),
         mistake: null, mistakeCd: 2 + rnd() * 4,
         reaction: 0, band: 0, bandPeak: 0, errors: [],
+        // PHYSICS-AI: the rival's simulated chassis (constructed at the spine
+        // spawn; reset() stages the grid) + its driver/projection scratch.
+        veh: new RapierVehicle(physics, spine),
+        st: newAiScratch(),
+        proj: newProjection(),
       });
     }
   }
 
   /** Standing grid: everyone on the start line, lateral stagger (fair sprint).
-   *  Stagger fractions of roadWidth/2 — the old hardcoded metres ([2.6, −2.6,
-   *  4.8, −4.8, 6.0] on the 12 m ribbon) scale with the wider circuits. */
+   *  RIGHT-HAND TRAFFIC (operator 2026-12-14): the grid lives on the PLAYER's
+   *  carriageway — the NEGATIVE half of the ribbon (the spine side vector is
+   *  the LEFT normal of travel); the positive half belongs to the oncoming
+   *  civvy flow. The old full-width stagger ([0.43, −0.43, 0.8, −0.8, 1.0]·half)
+   *  parked two of three rivals IN the oncoming lanes — they welded to the
+   *  opposing queue at the line and jammed the start (operator probe). Slots
+   *  spread evenly from one shell-width off the centre line out to 0.9 m
+   *  inside the road edge; the step shrinks when the field outgrows the band
+   *  (shells then brush at launch — the solver sorts it out in the first
+   *  seconds, as it always did). */
   reset(startArc: number): void {
     const half = this.spine.def.roadWidth / 2;
-    const stagger = [0.43 * half, -0.43 * half, 0.8 * half, -0.8 * half, 1.0 * half];
+    const n = this.rivals.length;
+    const inner = -1.4;
+    const edge = -half + 0.9;
+    const step = n > 1 ? Math.min(2.3, (inner - edge) / (n - 1)) : 0;
     this.started = false;
     this.clock = 0;
-    this.bumpCd.fill(0); // MOTION: fresh race, fresh contact cooldowns
     this.rivals.forEach((r, i) => {
-      r.s = startArc;
-      r.lateral = stagger[i % stagger.length];
+      r.lateral = inner - i * step;
       r.lateralTarget = r.lateral;
       r.speed = 0;
+      r.targetSpeed = 0;
       r.wheelSpin = 0;
       r.finished = false;
       r.mistake = null;
@@ -453,16 +462,24 @@ export class RivalFleet {
       r.band = 0;
       r.bandPeak = 0;
       r.errors.length = 0;
+      // PHYSICS-AI: stage the chassis on the ribbon at the grid slot; the
+      // projection re-derives s/lateral from the placed pose (the director's
+      // first feed reads r.s, so it must be exact).
+      r.veh.placeAt(startArc, r.lateral);
+      this.project(r);
       this.place(r, i);
     });
     this.flush();
   }
 
-  /** MOTION: QuickRace lends its chassis to the contact pass — the fleet
-   *  computes the contact normal (rival → player, XZ), the owner converts it
-   *  into the impulse on the dynamic chassis. */
-  setPlayerKick(kick: (nx: number, nz: number) => void): void {
-    this.playerKick = kick;
+  /** PHYSICS-AI: project the rival's fresh chassis pose onto the spine —
+   *  r.s (wrapped arc) + r.lateral (signed) from the chassis translation;
+   *  the projection hint carries to the next frame via r.proj.idx. */
+  private project(r: Rival): void {
+    const t = r.veh.chassis.translation();
+    project(this.spine, t.x, t.z, r.proj.idx, r.proj);
+    r.s = r.proj.arc;
+    r.lateral = r.proj.lateral;
   }
 
   /** Binding |curvature| over the lookahead window, from the arc position.
@@ -496,30 +513,63 @@ export class RivalFleet {
     return d;
   }
 
-  update(dt: number, playerArc: number, playerSpeed: number, racing: boolean, player?: TrafficPlayer): void {
-    if (!racing) return; // standing grid until GO (reset() already placed us)
+  update(dt: number, playerArc: number, playerSpeed: number, racing: boolean, player?: TrafficPlayer, civvies?: readonly CivvySnap[]): void {
+    void player;      // PHYSICS-AI: contact is the solver's job now (chassis
+    void playerSpeed; // colliders) — the MOTION scripted pass is retired.
+    // `civvies` (optional, structural CivvySnap view of the traffic fleet —
+    // main.ts passes traffic.civilians straight through) feeds the CIVVY-AWARE
+    // avoidance scan below. RemoteFleet's 5-param update stays assignable.
+    const n = this.rivals.length;
+    const trackLength = this.spine.length;
+    const closed = this.spine.def.closed;
+
+    // ── 1. project the fresh chassis poses: this frame's world.step (the
+    // player's) already integrated the forces queued last frame, so the
+    // arcs/latentials below are solver-fresh. ─────────────────────────────
+    for (let i = 0; i < n; i++) this.project(this.rivals[i]);
+
+    if (!racing) {
+      // Grid hold: the shared world keeps stepping for the player, so the
+      // field must keep its suspension alive — brake, zero steer, sync pose.
+      for (let i = 0; i < n; i++) {
+        const r = this.rivals[i];
+        const c = r.st.ctl;
+        c.throttle = 0; c.brake = 1; c.steer = 0; c.handbrake = false;
+        r.veh.applyControls(dt, c);
+        r.veh.syncSuspension(dt);
+        r.veh.postStep(dt);
+        this.place(r, i);
+      }
+      this.flush();
+      return;
+    }
+
     if (!this.started) {
       // Phase 4: staggered launch reactions — humans don't all hit GO together.
       this.started = true;
       for (const r of this.rivals) r.reaction = 0.12 + r.rnd() * 0.55;
     }
     this.clock += dt;
-    const trackLength = this.spine.length;
-    const closed = this.spine.def.closed;
-    // Racing-line clamps as fractions of roadWidth/2 (the old ±3.4/±3.6 m
-    // were the 12 m ribbon's numbers; 0.567/0.6 scale them onto 16–18 m).
-    const softClamp = (this.spine.def.roadWidth / 2) * 0.567;
-    const hardClamp = (this.spine.def.roadWidth / 2) * 0.6;
-    const accel = ACCEL * this.difficulty;
-    for (let idx = 0; idx < this.rivals.length; idx++) {
-      const r = this.rivals[idx];
-      // MOTION: tick the contact cooldown on every path (finished / launch-
-      // reaction rivals included — the gate must expire even while they sit).
-      if (this.bumpCd[idx] > 0) this.bumpCd[idx] -= dt;
-      if (r.finished) { r.speed *= 0.96; r.s = Math.min(trackLength, r.s + r.speed * dt); this.place(r, idx); continue; }
+    // Racing-line band — RIGHT-HAND TRAFFIC (operator 2026-12-14: "traffic is
+    // on the wrong side" + "congestion … much more in avoidance mode"): rivals
+    // race the PLAYER's carriageway, the NEGATIVE half of the ribbon (the side
+    // vector is the LEFT normal of travel). The positive half belongs to the
+    // oncoming civvy flow (lanes at ±W/8, ±3W/8) — a rival wandering across
+    // the centre line wedges into oncoming traffic and jams both streams
+    // (probe: two of three rivals started on positive stagger slots and
+    // welded to the oncoming queue at the line). Band: one shell-width off
+    // the centre line out to 0.9 m inside the road edge.
+    const half = this.spine.def.roadWidth / 2;
+    const latLo = -half + 0.9;
+    const latHi = -1.4;
 
-      // Phase 4: launch-reaction countdown — the rival sits on the tacho.
-      if (r.reaction > 0) { r.reaction -= dt; this.place(r, idx); continue; }
+    // ── 2. think: the pace model is unchanged (curvature target, one-sided
+    // band, skill, seeded mistakes, wander + stacking avoidance) — it now
+    // outputs a directed speed + racing line; the chassis does the moving. ─
+    for (let idx = 0; idx < n; idx++) {
+      const r = this.rivals[idx];
+      if (r.reaction > 0) r.reaction -= dt;
+      if (r.finished) continue; // coast-to-a-stop is handled in the drive phase
 
       // Target speed from the corner ahead, rubber-banded toward the player.
       const k = this.curvatureAhead(r.s);
@@ -560,7 +610,7 @@ export class RivalFleet {
           target *= m.t > 1.0 ? 1 + m.mag : 1 - m.mag * 1.6;
           if (m.t <= 1.0 && m.dir !== 0) {
             r.lateralTarget = THREE.MathUtils.clamp(
-              r.lateralTarget + m.dir * (1.2 + m.mag * 6), -hardClamp, hardClamp);
+              r.lateralTarget + m.dir * (1.2 + m.mag * 6), latLo, latHi);
             m.dir = 0; // push once
           }
         }
@@ -580,77 +630,148 @@ export class RivalFleet {
           // (lab: at 0.45 bay's VIPSER won WITH 7 wide mistakes logged —
           // the scrub was too weak to cost real time).
           const dir = r.rnd() < 0.5 ? -1 : 1;
-          r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + dir * (1.6 + mag * 8), -hardClamp, hardClamp);
+          r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + dir * (1.6 + mag * 8), latLo, latHi);
           target *= 1 - mag * 0.85;
         }
       }
 
-      target = THREE.MathUtils.clamp(target * (1 + band) * this.difficulty, MIN_SPEED, BASE_SPEED * 1.15);
-      // A rival well ahead eases so the pack bunches; one behind presses.
-      r.speed += THREE.MathUtils.clamp(target - r.speed, -accel * dt, accel * dt);
-      r.s += r.speed * dt;
+      // PHYSICS-AI stream-window safety: the chunk ring builds −256..+1024 m
+      // around the player; a stranded rival drifting past the behind edge
+      // would fall through unbuilt road (the old kinematic riders didn't
+      // need road under them). Catch-up pace keeps the field inside the
+      // window WITHOUT teleporting — the director's distance feed never
+      // sees a phantom jump.
+      if (gap > 100) target *= 1.5;
+
+      // CIVVY-AWARE avoidance (operator 2026-12-14: "congestion — traffic
+      // needs to be much more in avoidance mode - a bit scared"): civvies are
+      // REAL chassis with colliders — a rival that cannot see them rear-ends
+      // the slow flow / red-light queue and welds itself to it (probe: rival
+      // speed 0.1 m/s against a 40.8 target, stopped civvy 4.4 m ahead).
+      // Same-flow civvies ahead read as a car-follow leader (stopping curve,
+      // 5 m bumper gap) AND, when crawling, as a dodge cue — the scan gate is
+      // CIV_SCAN m so a 42 m/s rival sheds speed in ~1.6 s instead of
+      // arriving as a bumper. Oncoming (dir −1) civvies are excluded: the
+      // latHi band keeps the field a lane apart from their flow. Positions
+      // are one frame stale (traffic.update runs after the fleet in main's
+      // loop); the gates are metres-wide, so the lag is invisible.
+      // The cap is applied AFTER the MIN_SPEED floor below — a pace floor
+      // would otherwise launch the rival into the queue at 18 m/s.
+      let followCap = Infinity;
+      if (civvies) {
+        for (let ci = 0; ci < civvies.length; ci++) {
+          const o = civvies[ci];
+          if (o.dir !== 1) continue;
+          const dS = closed ? this.wrapGap(o.s - r.s) : o.s - r.s;
+          // 2.6 m gate (was 1.8): a rival WEDGED in a crawling crowd (probe:
+          // six same-flow civvies within 9 m at laterals 2.2-5.7 m off — all
+          // outside the old gate, none "seen", rival frozen at 0.3 m/s vs a
+          // 38 target) must read the whole pack, not just its own line.
+          if (dS <= 0 || dS > CIV_SCAN || Math.abs(o.lateral - r.lateral) > 2.6) continue;
+          const stop = dS - 5.0;
+          followCap = Math.min(followCap, stop > 0
+            ? Math.min(o.speed * 0.9 + 2, Math.sqrt(2 * CIV_FOLLOW_A * stop))
+            : 0);
+          if (o.speed < 8) {
+            // Crawling leader → slide aside (away from its line, the same
+            // push the rival-stack dodge uses); the band clamp keeps the
+            // move on the player's side of the ribbon.
+            r.lateralTarget = THREE.MathUtils.clamp(
+              r.lateral + (r.lateral <= o.lateral ? -1.8 : 1.8), latLo, latHi);
+          }
+        }
+      }
+
+      r.targetSpeed = THREE.MathUtils.clamp(target * (1 + band) * this.difficulty, MIN_SPEED, BASE_SPEED * 1.15);
+      // Far ahead (player parked/stalled): crawl below the MIN_SPEED floor
+      // until the player returns — keeps a lapped field near the window's
+      // ahead edge instead of lapping into unbuilt road.
+      if (gap < -900) r.targetSpeed = Math.max(5, r.targetSpeed * 0.25);
+      // Civvy car-follow wins over both floors: a queued field is stopped
+      // traffic, not a pace hint.
+      if (followCap < r.targetSpeed) r.targetSpeed = followCap;
+
+      // PHYSICS-AI safety net: catch-up pace can't save a genuinely STRANDED
+      // rival (wall-pin, spin-out recovery) — past ~180 m behind the player
+      // it is drifting toward the ring's −256 m unbuilt edge and would fall
+      // through the road. Re-stage it 60 m behind the player instead; the
+      // projection re-derives r.s from the placed pose, so the director's
+      // distance feed stays honest (a stranded rival loses the place it
+      // would have lost anyway).
+      if (gap > 180) {
+        const restage = closed
+          ? ((playerArc - 60) % trackLength + trackLength) % trackLength
+          : Math.max(0, playerArc - 60);
+        r.veh.placeAt(restage, r.lateral);
+        r.proj.idx = this.arcToIndex(restage);
+        this.project(r);
+      }
+
+      // Forward twin of the stranded net (operator probe 2026-12-14): a rival
+      // that outruns the built chunk window while the player sits still ends
+      // up on unbuilt road / a chunk seam and FREEZES there (measured: two
+      // rivals at +860 m ahead, target 35.5, speed 0, nothing within 10 m —
+      // pinned, not queued). Past ~800 m ahead AND slow, re-stage behind the
+      // player like the behind case; a legitimately queued rival inside the
+      // built window (≤768 m) is never touched.
+      const offAhead = closed ? this.wrapGap(r.s - playerArc) : r.s - playerArc;
+      if (offAhead > 800 && r.speed < 6) {
+        const restage = closed
+          ? ((playerArc - 60) % trackLength + trackLength) % trackLength
+          : Math.max(0, playerArc - 60);
+        r.veh.placeAt(restage, THREE.MathUtils.clamp(r.lateral, latLo, latHi));
+        r.proj.idx = this.arcToIndex(restage);
+        this.project(r);
+      }
 
       // Gentle lane changes to avoid stacking; bias away from other rivals.
       // Seeded (r.rnd, phase 4) so replays stay deterministic.
       const wander = r.personality === 'aggressive' ? 0.30 : r.personality === 'erratic' ? 0.22 : 0.15;
       const span = r.personality === 'erratic' ? 4.5 : 3.0;
       if (r.rnd() < dt * wander) {
-        r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + (r.rnd() - 0.5) * span, -softClamp, softClamp);
+        r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + (r.rnd() - 0.5) * span, latLo, latHi);
       }
       for (const o of this.rivals) {
         if (o === r) continue;
         const dS = closed ? this.wrapGap(o.s - r.s) : o.s - r.s;
         if (Math.abs(dS) < 6 && Math.abs(o.lateral - r.lateral) < 1.6) {
           r.lateralTarget = THREE.MathUtils.clamp(
-            r.lateral + (r.lateral <= o.lateral ? -1.8 : 1.8), -hardClamp, hardClamp);
+            r.lateral + (r.lateral <= o.lateral ? -1.8 : 1.8), latLo, latHi);
         }
       }
-      r.lateral += THREE.MathUtils.clamp(r.lateralTarget - r.lateral, -2.2 * dt, 2.2 * dt);
 
-      if (closed) {
-        // Lap circuit: no park-at-finish — the arc wraps and the race director
-        // accrues laps from total distance (race.ts).
-        r.s %= trackLength;
-        if (r.s < 0) r.s += trackLength;
-      } else if (r.s >= trackLength - 6) { r.finished = true; r.s = trackLength - 6; }
+      // Open-track finish: the projected arc reaches the line → finished
+      // (the director stops feeding; the drive phase coasts to a stop).
+      // Closed circuits wrap in the projection — no park-at-finish.
+      if (!closed && r.s >= trackLength - 6) r.finished = true;
+    }
+
+    // ── 3. drive: pure pursuit + directed pace → Controls → chassis forces.
+    // Runs after the player's world.step: the queued suspension/drive forces
+    // land in the NEXT frame's single step (a 16 ms input latency at 60 Hz,
+    // invisible in an arcade racer); postStep right after reads the pose the
+    // step just integrated. ────────────────────────────────────────────────
+    for (let idx = 0; idx < n; idx++) {
+      const r = this.rivals[idx];
+      let c: Controls;
+      if (r.finished || r.reaction > 0) {
+        c = r.st.ctl;
+        c.throttle = 0;
+        c.brake = r.finished ? 0.2 : 1; // finished: coast down; reaction: hold on the tacho
+        c.steer = 0;
+        c.handbrake = false;
+      } else {
+        driveAi(this.spine, r.veh, r.st, r.s, r.lateralTarget, r.targetSpeed);
+        c = r.st.ctl;
+      }
+      r.veh.applyControls(dt, c);
+      r.veh.syncSuspension(dt);
+      r.veh.postStep(dt);
+      r.speed = r.veh.forwardSpeed; // measured (evidence + wheel spin)
       r.wheelSpin -= (r.speed * dt) / 0.33;
       this.place(r, idx);
     }
-    // MOTION: player contact pass (world-space distance, cooldown-gated) —
-    // mirrors traffic's pass so rivals stop driving through the player.
-    if (player) this.contactPass(player);
     this.flush();
-    void playerSpeed;
-  }
-
-  /** MOTION: one cooldown-gated bump per rival — mirrors traffic's contact
-   *  pass. The player gets a lateral-only kick through the callback QuickRace
-   *  registered (the fleet has no chassis of its own); the rival scrubs 40 %
-   *  of its speed and is nudged off the player's line, clamped to the ribbon
-   *  (the update()'s hardClamp). Zero-alloc: plain number maths over the
-   *  preallocated rivalPos / bumpCd. */
-  private contactPass(player: TrafficPlayer): void {
-    const px = player.pos.x, pz = player.pos.z;
-    const half = (this.spine.def.roadWidth / 2) * 0.6;
-    for (let i = 0; i < this.rivals.length; i++) {
-      if (this.bumpCd[i] > 0) continue;
-      const dx = px - this.rivalPos[i * 3];
-      const dz = pz - this.rivalPos[i * 3 + 2];
-      const d2 = dx * dx + dz * dz;
-      if (d2 > RIVAL_BUMP_DIST * RIVAL_BUMP_DIST || d2 < 1e-6) continue;
-      this.bumpCd[i] = RIVAL_BUMP_CD;
-      const r = this.rivals[i];
-      const d = Math.sqrt(d2);
-      const nx = dx / d, nz = dz / d;            // rival → player, XZ
-      this.playerKick?.(nx, nz);
-      r.speed *= 0.6;
-      // Nudge the rival away from the player's line, kept on the ribbon.
-      // lateralTarget moves with it so the lane-change smoothing doesn't
-      // cancel the whole reaction between two frames.
-      const away = Math.sign(r.lateral - player.lateral) || 1;
-      r.lateral = THREE.MathUtils.clamp(r.lateral + away * 0.45, -half, half);
-      r.lateralTarget = THREE.MathUtils.clamp(r.lateralTarget + away * 0.45, -half, half);
-    }
   }
 
   /**
@@ -668,27 +789,21 @@ export class RivalFleet {
   }
 
   /**
-   * Snap rival #idx onto the banked ribbon at its arc + lateral, writing the
-   * variant body + glass matrices, the 4 wheel matrices (yaw × spin, shared
-   * with the rims) and the canonical trim / lamp matrices.
+   * PHYSICS-AI: compose rival #idx's instance matrices from its chassis pose.
+   * The ground-referenced template hangs rideDrop below the chassis origin
+   * (the same hang the hero shell uses — controller.ts applyShellHang), the
+   * full chassis quaternion carries the suspension attitude, and the
+   * procedural wheels bake attitude × spin at the body offsets. Writes the
+   * variant body + glass matrices, the 4 wheel matrices (shared with the
+   * rims) and the canonical trim / lamp matrices.
    */
   private place(r: Rival, idx: number): void {
-    // MOTION fix (operator: "stop motion and jumping/jagged/glitching choppy
-    // movements"): the old samples[arcToIndex(r.s)] snapped every rival to an
-    // integer sample each frame — a whole-sample hop at racing speed.
-    // sampleAt() interpolates the enclosing samples continuously (closed
-    // spines wrap across the seam internally); arcToIndex stays for
-    // curvatureAhead's index math.
-    this.spine.sampleAt(r.s, _frame);
-    const x = _frame.x + _frame.sx * r.lateral;
-    const z = _frame.z + _frame.sz * r.lateral;
-    const y = 0.02 + Math.sin(_frame.bank) * r.lateral;
-    // MOTION: the contact pass reads world positions from here (no
-    // re-derivation); place() runs for every rival every frame.
-    this.rivalPos[idx * 3] = x;
-    this.rivalPos[idx * 3 + 1] = y;
-    this.rivalPos[idx * 3 + 2] = z;
-    _qBase.setFromAxisAngle(_up, Math.atan2(-_frame.tx, -_frame.tz));
+    const t = r.veh.chassis.translation();
+    const q = r.veh.chassis.rotation();
+    _qBase.set(q.x, q.y, q.z, q.w);
+    const x = t.x;
+    const y = t.y - r.veh.rideDrop;
+    const z = t.z;
 
     _p.set(x, y, z);
     _m.compose(_p, _qBase, _one);
@@ -705,7 +820,7 @@ export class RivalFleet {
     this.tailInst!.setMatrixAt(idx, _m);
 
     _qSpin.setFromAxisAngle(_xAxis, r.wheelSpin);
-    _qSpin.premultiply(_qBase); // yaw, then spin about the (yawed) axle
+    _qSpin.premultiply(_qBase); // attitude, then spin about the (turned) axle
     for (let w = 0; w < 4; w++) {
       const [wx, wz] = WHEEL_OFFSETS[w];
       _off.set(wx, 0.33, wz).applyQuaternion(_qBase);
@@ -729,6 +844,9 @@ export class RivalFleet {
   }
 
   dispose(): void {
+    // PHYSICS-AI: the rival chassis + vehicle controllers leave the shared
+    // world (the player's vehicle lives on — app lifetime).
+    for (const r of this.rivals) r.veh.dispose();
     for (const insts of this.glbInsts) {
       for (const inst of insts) { this.scene.remove(inst); inst.dispose(); }
     }

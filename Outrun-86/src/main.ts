@@ -94,7 +94,9 @@ async function boot(): Promise<void> {
   window.addEventListener('resize', () => kit.resize());
 
   // ── world: spine + chunk ring (TDD §4) ────────────────────────────────────
-  let spine = new TrackSpine(TRACKS.mountains);
+  // Phase 24: the title screen is a view of CITY at sunset (operator) — boot
+  // builds the city world first; W/S still cycles every stage track.
+  let spine = new TrackSpine(TRACKS.city);
   const physics = new PhysicsWorld();
   const builder: ChunkBuilder = (def, sp, chunkIndex) => {
     const road = buildRoadChunk(def, sp, chunkIndex);
@@ -205,15 +207,20 @@ async function boot(): Promise<void> {
     document.title = `OUTRUN // 86 — ${spine.def.name}`;
   };
 
-  // Signature title look (§3.7): sunset over the mountains. The flat, open
-  // city horizon puts the low sun in frame and blows out under bloom, so the
-  // downtown menu rides its night mood instead. The ridge ring stays on every
-  // track — it is the horizon filler behind the start-line void.
-  const titleMood = (def: TrackDef): MoodId => (def.id === 'mountains' ? 'sunset' : def.mood);
+  // Signature title look (§3.7 + phase 24 operator: "a view of the city at
+  // sunset clear sky"): EVERY menu track rides the sunset mood — the low sun
+  // is the signature, the track mood only lives inside a race. The ridge ring
+  // stays on every track — it is the horizon filler behind the start-line void.
+  const titleMood = (): MoodId => 'sunset';
 
-  /** Week 8 weather particles per track (TDD §5): Nordic blizzard, city shower. */
+  /** Week 8 weather particles per track (TDD §5): Nordic blizzard, city shower.
+   *  Phase 24: the title menu always rides a CLEAR sky (operator) — particles
+   *  return with the track mood when a mode starts. `mode` is initialized
+   *  before any call site runs (boot settles → loop), so the title check is
+   *  safe from this closure defined above the state block. */
   const applyWeather = (trackId: string): void => {
-    if (trackId === 'nordic') weather.setWeather('snow', 1);
+    if (mode === 'title') weather.setWeather('none', 0);
+    else if (trackId === 'nordic') weather.setWeather('snow', 1);
     else if (trackId === 'city') weather.setWeather('rain', 0.5);
     else weather.setWeather('none', 0);
   };
@@ -235,6 +242,9 @@ async function boot(): Promise<void> {
   const touch = new TouchControls(input);
   // ── meta-save + C64 / Synth mode (§3.8 / §7 W9) ───────────────────────────
   let saveData: SaveData = loadSave();
+  // CAR row batch: mount the persisted hero right away (the controller no
+  // longer auto-mounts its default — the pick must not cost a wasted load).
+  car.setCar(saveData.settings.car);
   let chiptune: Chiptune | null = null;
   const setC64 = (on: boolean): void => {
     saveData = patchSave({ c64: on });
@@ -309,11 +319,10 @@ async function boot(): Promise<void> {
   };
 
   /** Week 11 accessibility: reduced motion pins the chase-cam FOV; the CVD-safe
-   *  strobe palette reaches the title cruisers and any live pursuit units. */
+   *  strobe palette reaches any live pursuit units. */
   const applyAccessibility = (): void => {
     const s = saveData.settings;
     cam.setReducedMotion(s.reducedMotion);
-    title.setStrobePalette(s.colorblind);
     mw?.setStrobePalette(s.colorblind);
   };
 
@@ -323,6 +332,20 @@ async function boot(): Promise<void> {
   let mw: MostWanted | null = null;
   let qr: QuickRace | null = null;
   let traffic: TrafficFleet | null = null;
+  // Phase 24 — the title attract fleet: a dense civvy flow rides behind the
+  // menu (the follow camera chases one of its cars). Kept separate from the
+  // race `traffic` so startMode can respawn with race-tuned counts. Built
+  // WITHOUT a vehicle reference: the parked hero must never take bump
+  // impulses from passing civvies while the menu is up (civvies still read it
+  // as a lane obstacle — they brake and change lanes around it).
+  let titleTraffic: TrafficFleet | null = null;
+  const TITLE_CIVVIES = 60;   // "lots of traffic" (race derives 26–64)
+  const spawnTitleTraffic = (): void => {
+    titleTraffic?.dispose();
+    titleTraffic = spine.def.id === 'drag'
+      ? null
+      : new TrafficFleet(scene, spine, { physics, civvyCount: TITLE_CIVVIES });
+  };
   let mp: MPClient | null = null;
   let tt: TimeTrial | null = null;
   let drag: DragRace | null = null;
@@ -370,13 +393,16 @@ async function boot(): Promise<void> {
     activeModeId = modeId;
     mode = 'drive';
     applyMood(spine.def.mood);
+    applyWeather(spine.def.id); // phase 24: the race restores its track weather
     setDocTitle();
     hud.setGameplay(true);
     hud.banner(null);
     hud.hideResults();
     car.idleBob(null);
+    car.group.visible = true; // the player car rides again outside the title
     cam.snap();
     teardownModes();
+    titleTraffic?.dispose(); titleTraffic = null; // attract fleet yields to the race fleet
     resultShown = false;
     touch.setDragMode(modeId === 'drag');
 
@@ -442,14 +468,14 @@ async function boot(): Promise<void> {
       // mistake-prone) gives each grid slot a character.
       const persona = (['aggressive', 'steady', 'steady', 'erratic'] as RivalPersonality[])
         .slice(0, info.rivals);
-      qr = new QuickRace(spine, vehicle, new RivalFleet(scene, spine, info.rivals, persona),
+      qr = new QuickRace(spine, vehicle, new RivalFleet(scene, physics, spine, info.rivals, persona),
         spineIsClosed(spine) ? LAP_CONFIG(2) : SPRINT_CONFIG);
       qr.start(playerArc());
     }
     // Phase 18 — civvies + opposing flow ride along on EVERY stage track
     // (rural cruise band, roadWidth-derived lanes/counts, light grid city-only).
     // (Championship rounds already line traffic up inside startRound.)
-    if (spine.def.id !== 'drag' && !traffic) traffic = new TrafficFleet(scene, spine, { vehicle });
+    if (spine.def.id !== 'drag' && !traffic) traffic = new TrafficFleet(scene, spine, { physics });
   };
 
   /** Championship: line up round N's race on its venue track (§6.2). */
@@ -459,10 +485,11 @@ async function boot(): Promise<void> {
     if (spine.def.id !== trackId) rebuildWorld(TRACKS[trackId]);
     qr?.dispose(); qr = null;
     traffic?.dispose();
-    traffic = spine.def.id !== 'drag' ? new TrafficFleet(scene, spine, { vehicle }) : null;
+    traffic = spine.def.id !== 'drag' ? new TrafficFleet(scene, spine, { physics }) : null;
     mode = 'drive';
     activeModeId = 'championship';
     applyMood(spine.def.mood);
+    applyWeather(spine.def.id); // phase 24: per-round venue weather
     hud.setGameplay(true);
     hud.banner(null); // the previous round's DONE/CHAMPION banner must not linger
     hud.hideResults();
@@ -472,7 +499,7 @@ async function boot(): Promise<void> {
     car.idleBob(null);
     cam.snap();
     resultShown = false;
-    qr = new QuickRace(spine, vehicle, champ.makeFleet(scene, spine), champ.raceConfig(spine));
+    qr = new QuickRace(spine, vehicle, champ.makeFleet(scene, physics, spine), champ.raceConfig(spine));
     qr.start(playerArc());
   };
 
@@ -483,13 +510,16 @@ async function boot(): Promise<void> {
     mode = 'title';
     hud.setGameplay(false);
     hud.banner(null);
-    applyMood(titleMood(spine.def));
+    applyMood(titleMood());          // phase 24: sunset menu look on every track
+    applyWeather(spine.def.id);      // → clear sky (title branch)
+    spawnTitleTraffic();             // the attract flow rides again
     vehicle.reset(spine.def.spawnIndex);
     for (let i = 0; i < 90; i++) {
       vehicle.step(STEP, { throttle: 0, brake: 0, steer: 0, handbrake: false });
     }
     car.applyRenderPose(1);
-    title.enter(car.renderPos, car.renderYaw, spine.def.name);
+    car.group.visible = false; // the attract world is traffic-only
+    title.enter(car.renderPos, car.renderYaw, spine.def.id);
   };
 
   // ── Week 11: pause + settings overlay (§7 W11) ────────────────────────────
@@ -501,6 +531,8 @@ async function boot(): Promise<void> {
       applyAudioSettings();
       applyAccessibility();
       applySong();
+      // CAR row batch: a car pick swaps the mount + syncs the title row.
+      if (patch.car !== undefined) { car.setCar(patch.car); title.setCarIndex(patch.car); }
     },
     getTier: () => saveData.tier,
     setTier: (tier) => { saveData = patchSave({ tier }); applyTier(tier); },
@@ -596,14 +628,35 @@ async function boot(): Promise<void> {
     if (!def || def.id === spine.def.id) return;
     if (mode !== 'title' && !force) return;
     rebuildWorld(def);
-    applyMood(titleMood(def));
-    if (mode === 'title') title.rebuildScene(car.renderPos, car.renderYaw);
+    applyMood(titleMood()); // phase 24: every menu track rides the sunset
+    if (mode === 'title') {
+      spawnTitleTraffic();  // new spine → fresh attract flow (old fleet disposed inside)
+      title.rebuildScene(car.renderPos, car.renderYaw);
+      title.refollow();     // fresh fleet → re-pick + ring pre-stream on the new spine
+    }
   };
 
   // Week 13 — credits / attribution screen (TDD risk §4): manifest-driven,
   // opened from the title (C key or the CREDITS link).
   const credits = new Credits();
   const title = new TitleScreen(scene, camera, startMode, loadTrack, () => { void credits.open(); });
+  // Phase 24: the attract camera rides the title fleet — pick a random civvy,
+  // then follow its pose every frame (NaN while the fleet is absent → the
+  // TitleScreen falls back to its hero orbit).
+  title.setFollowSource(
+    () => {
+      titleTraffic?.pickFollowCar();
+      // Re-target the chunk ring to the new civvy and pre-stream its window
+      // (the boot ritual, synchronously) so the camera cut never lands on
+      // unbuilt road — the title window used to stay spawn-locked.
+      const fi = titleTraffic?.followSampleIndex() ?? -1;
+      if (fi >= 0) {
+        ring.setCarIndex(fi);
+        for (let k = 0; k < 10; k++) ring.update();
+      }
+    },
+    (outPos) => (titleTraffic ? titleTraffic.followPose(outPos) : NaN),
+  );
   // Paint selection (operator: "let's add color selection to the car"): both
   // menus' swatch strips read/write the car's body color. Deliberately NOT
   // persisted: save.ts is a typed schema with no generic key/value meta bag
@@ -612,6 +665,17 @@ async function boot(): Promise<void> {
   /** L cycles the scheme while a menu is open: re-ring both strips (the
    *  scheme paint doubles as a swatch, so the ring lands on it). */
   const syncPaintRings = (): void => { title.refreshPaint(); pauseMenu.refreshPaint(); };
+  // CAR row batch: the title selector fires the same swap the pause select
+  // does — mount the pick, persist it, re-ring the paint strips (the strip
+  // dims when the Porsche's factory livery is mounted).
+  title.onCarChange = (id) => {
+    car.setCar(id);
+    if (saveData.settings.car !== id) {
+      saveData = patchSave({ settings: { ...saveData.settings, car: id } });
+    }
+    syncPaintRings();
+  };
+  title.setCarIndex(saveData.settings.car);
   // The title ignores input while the pause menu OR credits covers it (qlex
   // audit #3: Enter would otherwise launch a race behind the open menu).
   const syncTitleBlocked = (): void => { title.blocked = paused || credits.isOpen; };
@@ -644,9 +708,11 @@ async function boot(): Promise<void> {
     vehicle.step(STEP, { throttle: 0, brake: 0, steer: 0, handbrake: false });
   }
   car.applyRenderPose(1); // refresh renderPos/renderYaw off the settled pose
-  applyMood(titleMood(spine.def)); // the signature OutRun preset (§3.7)
-  applyWeather(spine.def.id);
-  title.enter(car.renderPos, car.renderYaw, spine.def.name);
+  car.group.visible = false; // no player car on the title (operator 2026-12-14)
+  applyMood(titleMood()); // phase 24: the signature sunset menu look (§3.7)
+  applyWeather(spine.def.id); // → clear sky (the title branch of applyWeather)
+  spawnTitleTraffic(); // phase 24: the dense attract flow behind the menu
+  title.enter(car.renderPos, car.renderYaw, spine.def.id);
   setDocTitle();
   applyAccessibility(); // Week 11: meta-save toggles live from the first frame
 
@@ -658,7 +724,28 @@ async function boot(): Promise<void> {
   const loop = new Loop(
     (dt) => {
       if (lab.hold) return; // the handling lab owns the sim during manual runs
-      if (mode === 'title') return; // parked: no sim while the menu orbits
+      if (mode === 'title') {
+        // Phase 24: no player sim behind the menu, but the attract fleet keeps
+        // flowing. The parked hero feeds a standstill snapshot so civvies read
+        // it as an obstacle (brake + lane-change around it) without ever
+        // taking a bump impulse (the fleet is built without a vehicle ref).
+        const tp = vehicle.chassis.translation();
+        playerPos.set(tp.x, tp.y, tp.z);
+        const ts = spine.samples[vehicle.sampleIndex];
+        trafficPlayer.arc = ts.s;
+        trafficPlayer.lateral = (playerPos.x - ts.x) * ts.sx + (playerPos.z - ts.z) * ts.sz;
+        trafficPlayer.speed = 0;
+        // center = the followed civvy's arc: the confinement window rides the
+        // ring, which rides the follow target.
+        titleTraffic?.update(dt, trafficPlayer, titleTraffic.followArc());
+        // Keep the built window under the attract camera: the ring used to
+        // stay locked to the spawn chunk while the follow camera roamed the
+        // whole spine — beyond it the world was void ("some tracks are empty
+        // in some places", black band on the horizon, operator 2026-12-14).
+        const fi = titleTraffic?.followSampleIndex() ?? -1;
+        if (fi >= 0) { ring.setCarIndex(fi); ring.update(); }
+        return;
+      }
       if (paused) return; // Week 11: sim frozen behind the pause panel
       if (input.consumeReset()) {
         vehicle.reset();
@@ -682,9 +769,10 @@ async function boot(): Promise<void> {
       // branches used to duplicate it; traffic contact needs it in all modes).
       const t = vehicle.chassis.translation();
       playerPos.set(t.x, t.y, t.z);
-      // Phase 22: fill the contact snapshot BEFORE the mode branch — rivals
-      // (qr) now read it too, and a frame-stale arc/lateral would gate their
-      // contact pass a sample behind the car.
+      // Phase 22: fill the contact snapshot BEFORE the mode branch — traffic
+      // reads it every frame. PHYSICS-AI: rivals no longer gate a scripted
+      // contact pass on it (their chassis colliders own contact now), but the
+      // snapshot still feeds traffic + travels to the race fleet structurally.
       const sm = spine.samples[vehicle.sampleIndex];
       trafficPlayer.arc = sm.s;
       trafficPlayer.lateral = (playerPos.x - sm.x) * sm.sx + (playerPos.z - sm.z) * sm.sz;
@@ -699,9 +787,13 @@ async function boot(): Promise<void> {
           throttle: input.throttle,
         });
       } else if (qr) {
-        // Phase 22: 4th arg = the fresh player snapshot; rivals' contact pass
-        // (MOTION batch) gates on world distance from trafficPlayer.pos.
-        qr.update(dt, playerArc(), vehicle.forwardSpeed, trafficPlayer);
+        // PHYSICS-AI: 4th arg = the fresh player snapshot — structural only
+        // now (rivals' chassis colliders own contact; remote fleets ignore it).
+        // 5th arg = the live civvy snapshots (structural CivvySnap view, zero
+        // copies): the rival fleet's CIVVY-AWARE scan reads them one frame
+        // stale (traffic.update runs below) — gates are metres-wide, invisible.
+        qr.update(dt, playerArc(), vehicle.forwardSpeed, trafficPlayer,
+          traffic ? traffic.civiliansView : undefined);
       } else if (tt && mode === 'drive') {
         tt.update(dt, playerArc(), playerPos, car.renderYaw, vehicle.forwardSpeed);
       }
@@ -907,6 +999,8 @@ async function boot(): Promise<void> {
     get paused() { return paused; }, get pauseMenuOpen() { return pauseMenu.open; },
     get race() { return qr; }, get activeMode() { return activeModeId; },
     get traffic() { return traffic; }, get mp() { return mp; },
+    /** Phase 24: the title attract fleet (null outside the title). */
+    get titleTraffic() { return titleTraffic; },
     get mw() { return mw; },
     get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },
     get spine() { return spine; }, get ring() { return ring; },
