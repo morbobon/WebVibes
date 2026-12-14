@@ -154,3 +154,42 @@ renderPos/speed samples.
 - Earlier in the batch (commits 8791795 / 42959c8): rain-only reflection
   kit on ice/snow, traffic recycle occupancy guard, dome-sun wiring, pine
   lift, haze taper, seam fringe + distance mottle.
+
+## Headlight kit + layer-gate post-mortem (round 6, 2026-12-14)
+
+Operator: "would be nice with headlights..." (oncoming civvies), "the
+player and opponents cars should have real lights", then "We used to
+have actual lights on ... At least hero" — the last one was the key:
+the memory was correct, and the regression was found and fixed
+(`f4809f9` pools, `1c76105` cone restore).
+
+- **Layer-gate trap (do not re-add):** three.js has NO per-object light
+  layers. `WebGLRenderer`'s light gather only tests
+  `light.layers.test(camera.layers)` (three.module.js gatherLights), so
+  a light whose layers miss the camera's is dropped from the render
+  state entirely. The 9ecda84 "sourceless roof-beam" fix put every car
+  cone on `layers.set(1)` while the camera rode layer 0 alone: cones
+  were on in the scene graph and illuminated nothing anywhere. Roof
+  blobs are cone geometry's job (converging targets, tight half-angle,
+  low penumbra), never light layers.
+- **Cone tuning (by crop):** 110 cd @ decay 1.5 landed under the
+  twilight ambient (read as OFF); 260 cd @ 1.25 blew the near ribbon
+  to a white sheet. Settled: hero 2×110 cd, rival 90 cd, decay 1.25,
+  half-angle 0.32 (rivals 0.34), penumbra 0.35, targets converging
+  ±0.9 @ −17 — beam wedge with road markings showing through, lane
+  neighbour rooflines outside the cone, shoulders/facades still kiss.
+- **Ground pools:** `lightPool.ts getHeadPoolTexture` (tight core:
+  0.6 alpha → 0.3 @ 35 % → 0.07 @ 70 %) + `makeHeadPoolMaterial`;
+  the prop street radial dies too slowly and read as a grey fog
+  sheet at car footprint. One additive disc per car ahead of the nose
+  (hero twin warm 0.45 @ z −4.3, rival warm 0.5 @ −4.2, civvy cool
+  blue 0.5 @ −4.5), flat-to-chassis hang, draw budget +4 (≈258 vs the
+  2000 line).
+- **Gate:** `moodLightsOn` = night/twilight/sunset, re-applied at
+  fleet spawn in `runMode` (the race traffic fleet is created AFTER
+  `applyMood` ran) and in `spawnTitleTraffic`; day moods keep pools +
+  cones shut (desert sweep: 0 lit spots).
+- **Verification:** nordic-twilight grid + running frames (attached
+  wedge, pools, no sheet/roof blobs), night mountains + sunset bay
+  frames, desert day gate shut, seven-track soak 0 errors / all
+  finite, tsc clean.
