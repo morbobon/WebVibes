@@ -52,6 +52,10 @@ const HALF_W = BOX_W / 2;
 const HALF_H = BOX_H / 2;
 const HALF_D = BOX_D / 2;
 
+// 2200 drops in the 56×36×56 camera box ≈ 0.019 drops/m³. The mid-round
+// bumps (3200–4400) read as whiteout stick-storms on top of additive
+// blending; the density that works with the final alpha lives here. Still
+// one instanced draw call; setDensity() halves .count on Low.
 const RAIN_COUNT = 2200;
 const SPLASH_COUNT = 160;
 const SNOW_COUNT = 1200;
@@ -72,8 +76,8 @@ const SNOW_COUPLING = 0.75;
 // Vertex: bounded sawtooth fall (per-drop speed + frozen phase), sideways
 // wind, camera-relative mod wrap, then the quad is stretched along the
 // screen-space direction of the drop's motion relative to the camera.
-// Fragment: cool white with a head-bright trail fade and NORMAL blending
-// (streaks must read against both dark asphalt and bright skies).
+// Fragment: cool white with a head-bright trail fade and ADDITIVE blending
+// (glows on dark asphalt, saturates on bright skies — reads on both).
 const RAIN_VERT = /* glsl */ `
 uniform float uTime;
 uniform vec3 uCam;
@@ -84,6 +88,8 @@ attribute float aLen;
 attribute float aRand;
 varying float vFade;
 varying float vTrail;
+varying float vRnd;
+varying vec2 vQuad;
 void main() {
   // Bounded sawtooth fall: each drop cycles the box height at its own
   // speed with a frozen phase offset, so the column never synchronises and
@@ -114,21 +120,38 @@ void main() {
   float jc = cos(ja);
   float js = sin(ja);
   dir = vec2(dir.x * jc - dir.y * js, dir.x * js + dir.y * jc);
-  // Motion-blur stretch (~1× parked → ~3.2× at 45 m/s) and a SCREEN-CONSTANT
+  // Motion-blur stretch (~1× parked → ~2.3× at 45 m/s) and a SCREEN-CONSTANT
   // width: wid scales with the drop's view depth, so a drop 2 m from the lens
-  // stays a thin 2–5 px slash instead of blooming into a world-space ribbon
-  // (constant-width quads are sub-pixel far away and huge up close — the
-  // "lightsabre" look). The speed term smears the width a touch at speed.
+  // stays a thin 1.7–3.7 px slash instead of blooming into a world-space
+  // ribbon (constant-width quads are sub-pixel far away and huge up close —
+  // the "lightsabre" look). The speed term smears the width a touch at speed.
   float spd = length(uVel);
-  float stretch = 1.0 + min(spd, 50.0) * 0.045;
+  float stretch = 1.0 + min(spd, 45.0) * 0.014;
   float zc = max(0.5, -mv.z);
-  float wid = (0.0050 + aRand * 0.0040) * zc * (1.0 + min(spd, 50.0) * 0.005);
-  mv.xy += dir * (position.y * aLen * stretch) + vec2(-dir.y, dir.x) * (position.x * wid);
-  // Head-bright trail (the streak streams tail-first), a gentle near gate
-  // (only the innermost ~2 m, unlike the old 4.5 m cutoff that ate the
-  // readable near field), and a far dissolve before sub-pixel shimmer.
-  vTrail = 0.15 + 0.85 * smoothstep(-0.5, 0.45, position.y);
-  vFade = smoothstep(0.4, 1.8, -mv.z) * (1.0 - smoothstep(44.0, 58.0, -mv.z));
+  float wid = (0.0035 + aRand * 0.0030) * zc * (1.0 + min(spd, 45.0) * 0.005);
+  // Screen-constant streak length: a world-space quad projects longer the
+  // closer it is, so near drops became 20%-of-screen slashes (operator crop
+  // 2026-12-15). Scaling world length by view depth (ref 8 m) keeps every
+  // streak a few percent of screen height at any distance — same trick the
+  // width already uses, applied to the streak axis.
+  float lenScale = clamp(zc / 8.0, 0.35, 2.2);
+  mv.xy += dir * (position.y * aLen * stretch * lenScale)
+          + vec2(-dir.y, dir.x) * (position.x * wid);
+  // Head-bright trail (the streak streams tail-first). The near gate starts
+  // at 0.9 m and dissolves by 2.8 m: the innermost drops project to giant
+  // slashes (operator crop 2026-12-15: "that looks awful"), and film rain
+  // never shows drops closer than a few metres anyway. Far dissolve keeps
+  // the distant field off sub-pixel shimmer.
+  vTrail = 0.22 + 0.78 * smoothstep(-0.5, 0.45, position.y);
+  vFade = smoothstep(0.9, 2.8, -mv.z) * (1.0 - smoothstep(36.0, 52.0, -mv.z));
+  // Per-drop alpha variation so the field never reads as stamped confetti.
+  vRnd = 0.7 + 0.6 * aRand;
+  // Quad-local coords for the fragment-side soft profile. The soft fade
+  // MUST be per-fragment: a quad has only 4 corner vertices, all sitting
+  // at |x| = 0.5 where the width fade is exactly 0 — a per-vertex vSoft
+  // interpolated four zeros into zero and made every streak invisible
+  // (found by bisection, 2026-12-15).
+  vQuad = position.xy;
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -136,8 +159,15 @@ const RAIN_FRAG = /* glsl */ `
 uniform float uOpacity;
 varying float vFade;
 varying float vTrail;
+varying float vRnd;
+varying vec2 vQuad;
 void main() {
-  gl_FragColor = vec4(0.66, 0.78, 0.90, uOpacity * vFade * vTrail);
+  // Soft smear profile, per-fragment: fade across the width (hard quad
+  // edges read as paper bars) and round off just the tip so no streak has
+  // a hard cap.
+  float soft = (1.0 - smoothstep(0.18, 0.5, abs(vQuad.x)))
+             * (1.0 - smoothstep(0.44, 0.5, vQuad.y));
+  gl_FragColor = vec4(0.62, 0.72, 0.86, uOpacity * vFade * vTrail * vRnd * soft);
 }
 `;
 
@@ -286,7 +316,10 @@ export class WeatherSystem {
       head[i3 + 1] = (rnd() * 2 - 1) * HALF_H;
       head[i3 + 2] = (rnd() * 2 - 1) * HALF_D;
       speed[i] = 16 + rnd() * 8; // 16–24 m/s fall
-      len[i] = 1.0 + rnd() * 1.0; // 1.0–2.0 m base streak
+      len[i] = 0.26 + rnd() * 0.29; // 0.26–0.55 m at the 8 m reference depth
+                                    // (lenScale below keeps on-screen length
+                                    // ~constant; world-constant streaks read
+                                    // as white slashes up close)
       rand[i] = rnd(); // phase, jitter, width variation — all frozen
     }
     this.rainGeo.setAttribute('aHead', new THREE.InstancedBufferAttribute(head, 3));
@@ -308,7 +341,13 @@ export class WeatherSystem {
       // perp, dir) has determinant -1, so triangle winding flips and
       // FrontSide culls every streak (caught by bisection in the old round).
       side: THREE.DoubleSide,
-      blending: THREE.NormalBlending,
+      // Additive, not normal: a 2–4 px streak at normal-blend alpha ~0.15 is
+      // invisible against night asphalt (the 2026-12-15 "looks awful" round
+      // chased this — the geometry was fine, the alpha math was not).
+      // Additive streaks GLOW against dark surfaces and saturate toward
+      // white against bright skies, so they read on both; peak added
+      // luminance stays well under the 1.0 bloom threshold.
+      blending: THREE.AdditiveBlending,
     });
     this.rainMat.userData.shared = false; // per-instance: dispose() owns it
     this.rain = new THREE.InstancedMesh(this.rainGeo, this.rainMat, RAIN_COUNT);
@@ -457,11 +496,17 @@ export class WeatherSystem {
       const ru = this.rainMat.uniforms;
       ru.uTime.value = this.time;
       this.rainCam.set(cx, cy, cz);
-      // 0.72 base × trail fade keeps the average streak alpha in the
-      // readable-but-not-confetti band at city's 0.5 intensity — the
-      // screen-constant width cut per-streak pixel coverage, so the base
-      // rose to compensate (thin-and-faint was the old complaint).
-      ru.uOpacity.value = 0.72 * this.rainIntensity;
+      // Additive base, so this is added luminance, not coverage: ~0.42 ×
+      // intensity 0.5 × the ~0.6–0.9 trail/rnd/soft product puts streak
+      // cores at ~0.13–0.19 added — a readable shimmer on dark wet road
+      // that never approaches the 1.0 bloom threshold. The 2026-12-15
+      // "that looks awful" confetti was geometry (1–2 m world-space
+      // slashes), fixed by screen-constant length/width + near gate; the
+      // invisible-dots round that followed was the per-vertex soft profile
+      // (four corner vertices, all zeros), fixed per-fragment; the
+      // whiteout-stick rounds were too much alpha+count on top of additive
+      // over an already-lit city.
+      ru.uOpacity.value = 0.42 * this.rainIntensity;
       // Splash decals ride the slick road just under the car; tire spray
       // scales with speed (0.5× parked → full at ~35 m/s).
       this.splash.visible = true;

@@ -506,3 +506,34 @@ the memory was correct, and the regression was found and fixed
   429 nordic / 258 desert draws — all ≤ 2000, 0 page / 0 console errors;
   tsc strict clean.
 
+### Rain retune — screen-constant streaks, per-fragment soft profile, additive
+### (operator crop 2026-12-15: "that looks awful" — white confetti slashes) — landed
+
+- **What the crop caught:** 1–2 m world-space streaks (up to ~6 m with the
+  speed stretch) at 0.72 alpha — white confetti slashes on night asphalt.
+- **Geometry fix:** screen-constant streak length (`lenScale = depth/8`
+  reference, clamped 0.35–2.2 — same trick the width already used, applied
+  to the streak axis) + thinner screen-constant width + near gate
+  (0.9–2.8 m dissolve) + far dissolve (36–52 m). Every streak is now a few
+  percent of screen height at any depth, wind-tilted parked, radiating
+  from the vanishing point at speed.
+- **The real kill (found by shader bisection):** the soft smear profile was
+  computed PER-VERTEX — a quad has only 4 corner vertices, all sitting at
+  |x| = 0.5 where the width fade is exactly 0, so the interpolated vSoft
+  was zero everywhere and every streak was invisible at any alpha (the
+  "looks awful → invisible dots" whiplash). Fixed by passing quad-local
+  coords through a `vQuad` varying and evaluating the profile per-fragment.
+  Diagnosis path worth keeping: forced-red fragment (geometry OK) →
+  per-varying colour viz (vSoft = 0 at every vertex) → constant-alpha
+  control (pipeline OK).
+- **Blending + level:** NORMAL → ADDITIVE (streaks glow on dark asphalt,
+  saturate toward white on bright skies — read on both); base 0.42 ×
+  intensity keeps streak-core added luminance ~0.13–0.19, well under the
+  1.0 bloom threshold; count stays 2200 (mid-round 3200–4400 bumps read
+  as whiteout stick-storms on top of additive over an already-lit city).
+- **Verification:** city captures parked / 30 / 45 m/s at native crop
+  (soft-edged thin streaks, wind tilt, radial speed pattern); tsc strict
+  clean; 0 console errors across every round; draw calls unchanged (one
+  instanced mesh — still one draw); wet-road rule untouched
+  (`rainLevel` contract intact).
+
