@@ -1,0 +1,562 @@
+// src/edit/mapDoc.ts — the map document model (build plan S4; plan §5 format,
+// §3.12 save/load mechanics, §3.4 starter factory). Pure logic — no scene
+// changes, no DOM beyond localStorage.
+//
+// Slug rule (§3.12): slug = lowercased meta.name mapped to [a-z0-9-_]
+// (runs of other characters collapse to a single '-', trimmed, capped 32);
+// a slug colliding with a built-in id (city, nordic, drag, …) or another
+// taken slug gets -2, -3, … counter suffixes (the suffix keeps the total
+// ≤ 32 chars). The slug is ALWAYS derived from the name + the taken set —
+// a file's own meta.slug is never trusted (parse re-derives it).
+//
+// Self-exclusion: a slot carrying the incoming doc's name (case-insensitive)
+// is the doc's OWN slot — re-saving updates it, it never counts as a
+// collision, and findDuplicateName skips it (duplicate rejection is about
+// OTHER slugs claiming the same name). Callers compute the taken set with
+// this rule (main.ts loadDoc); loadSlots applies the same per entry.
+import { TRACKS } from '../world/trackDef';
+import type { SurfaceId, TrackDef } from '../world/trackDef';
+import type { MoodId } from '../render/sky';
+
+export const MAP_FORMAT = 'outrun86.map';
+export const MAP_VERSION = 1;
+export const SLOTS_KEY = 'outrun86:editmaps:v1';
+
+const SURFACE_IDS: SurfaceId[] = ['asphalt', 'wet', 'gravel', 'dirt', 'snow', 'ice'];
+const MOOD_IDS: MoodId[] = ['night', 'sunset', 'overcast', 'twilight', 'day'];
+const NORMALS = ['up', 'terrain', 'default'] as const;
+
+export type ItemNormal = (typeof NORMALS)[number];
+export type VehicleType = 'city' | 'countryside';
+
+/** §3.6 placed-item record: plain JSON, no scene graphs cross the boundary. */
+export interface ItemRecord {
+  id: string;
+  catalog: string;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+  normal: ItemNormal;
+  snapTerrain: boolean;
+  settings: Record<string, unknown>;
+}
+
+/** Full plain TrackDef as JSON (§5): every field, optional fields only when
+ *  present, no functions. Key order here is insertion order; serialize()
+ *  rebuilds the canonical order regardless. */
+export interface TrackDefJson {
+  id: string;
+  name: string;
+  seed: number;
+  mood: MoodId | string;
+  points: [number, number][];
+  sampleSpacing: number;
+  chunkLength: number;
+  closed: boolean;
+  lanes: number;
+  spawnIndex: number;
+  runLength?: number;
+  vegInnerLat?: number;
+  roadWidth: number;
+  terrainHalfWidth: number;
+  corridorHalf: number;
+  bankK: number;
+  maxBank: number;
+  pinesPerChunk: number;
+  rocksPerChunk: number;
+  terrainAmp?: number;
+  elevAmp?: number;
+  surfaces: { t0: number; t1: number; surface: SurfaceId | string }[];
+}
+
+export interface MapDoc {
+  format: string;
+  version: number;
+  meta: { name: string; slug: string; title: string; subtitle: string };
+  track: TrackDefJson;
+  items: ItemRecord[];
+  mapSettings: {
+    /** Empty modes/weather arrays = no restriction (all allowed); the title
+     *  gating (S10) and applyWeather surgery interpret them. */
+    traffic: { enabled: boolean; density: number; variation: number; types: VehicleType[] };
+    modes: string[];
+    weather: string[];
+  };
+  graphics: Record<string, number | boolean>;
+}
+
+export type ParseResult = { ok: true; doc: MapDoc } | { ok: false; error: string };
+
+// ── helpers ────────────────────────────────────────────────────────────────
+
+const r2 = (v: number): number => Math.round(v * 100) / 100; // §3.12 size note
+
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const vec3 = (v: unknown, d: [number, number, number]): [number, number, number] =>
+  Array.isArray(v) && v.length === 3 && v.every(isNum)
+    ? [v[0], v[1], v[2]]
+    : d;
+
+export function defaultMapSettings(): MapDoc['mapSettings'] {
+  return {
+    traffic: { enabled: true, density: 0.6, variation: 0.5, types: ['city', 'countryside'] },
+    modes: [],
+    weather: [],
+  };
+}
+
+/** Slug rule (§3.12): lowercase → [a-z0-9-_], collapse/trim '-', cap 32,
+ *  collision → -2, -3, … suffix (total stays ≤ 32). */
+export function slugify(name: string, taken: Set<string>): string {
+  let base = name.toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+    .replace(/-+$/g, '');
+  if (base === '') base = 'map';
+  let candidate = base;
+  for (let n = 2; taken.has(candidate); n++) {
+    const suffix = `-${n}`;
+    candidate = base.slice(0, 32 - suffix.length) + suffix;
+  }
+  return candidate;
+}
+
+// ── track (de)serialisation ────────────────────────────────────────────────
+
+/** Canonical key order (§5 comment): required fields first, optionals in
+ *  their §5 slot, surfaces last. Optional keys appear only when present. */
+function trackToJson(t: TrackDefJson): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: t.id,
+    name: t.name,
+    seed: r2(t.seed),
+    mood: t.mood,
+    points: t.points.map((p) => [r2(p[0]), r2(p[1])]),
+    sampleSpacing: r2(t.sampleSpacing),
+    chunkLength: r2(t.chunkLength),
+    closed: t.closed,
+    lanes: t.lanes,
+    spawnIndex: t.spawnIndex,
+    roadWidth: r2(t.roadWidth),
+    terrainHalfWidth: r2(t.terrainHalfWidth),
+    corridorHalf: r2(t.corridorHalf),
+    bankK: r2(t.bankK),
+    maxBank: r2(t.maxBank),
+    pinesPerChunk: t.pinesPerChunk,
+    rocksPerChunk: t.rocksPerChunk,
+  };
+  if (t.runLength !== undefined) out.runLength = r2(t.runLength);
+  if (t.terrainAmp !== undefined) out.terrainAmp = r2(t.terrainAmp);
+  if (t.elevAmp !== undefined) out.elevAmp = r2(t.elevAmp);
+  if (t.vegInnerLat !== undefined) out.vegInnerLat = r2(t.vegInnerLat);
+  out.surfaces = t.surfaces.map((s) => ({ t0: r2(s.t0), t1: r2(s.t1), surface: s.surface }));
+  return out;
+}
+
+export function trackToDocDef(def: TrackDef): TrackDefJson {
+  const j: TrackDefJson = {
+    id: def.id,
+    name: def.name,
+    seed: def.seed,
+    mood: def.mood,
+    points: def.points.map(([x, z]) => [x, z] as [number, number]),
+    sampleSpacing: def.sampleSpacing,
+    chunkLength: def.chunkLength,
+    closed: def.closed,
+    lanes: def.lanes,
+    spawnIndex: def.spawnIndex,
+    roadWidth: def.roadWidth,
+    terrainHalfWidth: def.terrainHalfWidth,
+    corridorHalf: def.corridorHalf,
+    bankK: def.bankK,
+    maxBank: def.maxBank,
+    pinesPerChunk: def.pinesPerChunk,
+    rocksPerChunk: def.rocksPerChunk,
+    surfaces: def.surfaces.map((s) => ({ t0: s.t0, t1: s.t1, surface: s.surface })),
+  };
+  if (def.runLength !== undefined) j.runLength = def.runLength;
+  if (def.vegInnerLat !== undefined) j.vegInnerLat = def.vegInnerLat;
+  if (def.terrainAmp !== undefined) j.terrainAmp = def.terrainAmp;
+  if (def.elevAmp !== undefined) j.elevAmp = def.elevAmp;
+  return j;
+}
+
+/** JSON → TrackDef. parse() has already validated field-by-field; this cast
+ *  re-narrows the string unions. Later steps (track application) use it. */
+export function docDefToTrack(j: TrackDefJson): TrackDef {
+  const t: TrackDef = {
+    id: j.id,
+    name: j.name,
+    seed: j.seed,
+    mood: j.mood as MoodId,
+    points: j.points.map(([x, z]) => [x, z] as [number, number]),
+    sampleSpacing: j.sampleSpacing,
+    chunkLength: j.chunkLength,
+    closed: j.closed,
+    lanes: j.lanes,
+    spawnIndex: j.spawnIndex,
+    roadWidth: j.roadWidth,
+    terrainHalfWidth: j.terrainHalfWidth,
+    corridorHalf: j.corridorHalf,
+    bankK: j.bankK,
+    maxBank: j.maxBank,
+    pinesPerChunk: j.pinesPerChunk,
+    rocksPerChunk: j.rocksPerChunk,
+    surfaces: j.surfaces.map((s) => ({ t0: s.t0, t1: s.t1, surface: s.surface as SurfaceId })),
+  };
+  if (j.runLength !== undefined) t.runLength = j.runLength;
+  if (j.vegInnerLat !== undefined) t.vegInnerLat = j.vegInnerLat;
+  if (j.terrainAmp !== undefined) t.terrainAmp = j.terrainAmp;
+  if (j.elevAmp !== undefined) t.elevAmp = j.elevAmp;
+  return t;
+}
+
+// ── serialisation ──────────────────────────────────────────────────────────
+
+export function serialize(doc: MapDoc): string {
+  const gfx: Record<string, number | boolean> = {};
+  for (const [k, v] of Object.entries(doc.graphics)) {
+    gfx[k] = typeof v === 'number' ? r2(v) : v;
+  }
+  return JSON.stringify({
+    format: MAP_FORMAT,
+    version: MAP_VERSION,
+    meta: {
+      name: doc.meta.name,
+      slug: doc.meta.slug,
+      title: doc.meta.title,
+      subtitle: doc.meta.subtitle,
+    },
+    track: trackToJson(doc.track),
+    items: doc.items.map((it) => ({
+      id: it.id,
+      catalog: it.catalog,
+      position: it.position.map(r2),
+      rotation: it.rotation.map(r2),
+      scale: it.scale.map(r2),
+      normal: it.normal,
+      snapTerrain: it.snapTerrain,
+      settings: it.settings,
+    })),
+    mapSettings: {
+      traffic: {
+        enabled: doc.mapSettings.traffic.enabled,
+        density: r2(doc.mapSettings.traffic.density),
+        variation: r2(doc.mapSettings.traffic.variation),
+        types: [...doc.mapSettings.traffic.types],
+      },
+      modes: [...doc.mapSettings.modes],
+      weather: [...doc.mapSettings.weather],
+    },
+    graphics: gfx,
+  });
+}
+
+// ── defensive parsing (save.ts discipline: try/catch, per-field checks,
+//    unknown fields ignored) ────────────────────────────────────────────────
+
+function parseTrack(raw: unknown): { ok: true; track: TrackDefJson } | { ok: false; error: string } {
+  if (!isObj(raw)) return { ok: false, error: "track: missing object" };
+  const err = (field: string, what: string): { ok: false; error: string } =>
+    ({ ok: false, error: `track.${field}: ${what}` });
+  if (!isStr(raw.id) || raw.id === '') return err('id', 'must be a non-empty string');
+  if (!isStr(raw.name)) return err('name', 'must be a string');
+  if (!isNum(raw.seed)) return err('seed', 'must be a finite number');
+  if (!isStr(raw.mood) || !(MOOD_IDS as string[]).includes(raw.mood)) {
+    return err('mood', `must be one of ${MOOD_IDS.join('|')}`);
+  }
+  if (!Array.isArray(raw.points) || raw.points.length < 2 ||
+      !raw.points.every((p) => Array.isArray(p) && p.length === 2 && p.every(isNum))) {
+    return err('points', 'must be ≥ 2 [x, z] number pairs');
+  }
+  const numField = (field: string): number | null =>
+    isNum(raw[field]) ? (raw[field] as number) : null;
+  const required: [string, number | null][] = [
+    ['sampleSpacing', numField('sampleSpacing')],
+    ['chunkLength', numField('chunkLength')],
+    ['lanes', numField('lanes')],
+    ['spawnIndex', numField('spawnIndex')],
+    ['roadWidth', numField('roadWidth')],
+    ['terrainHalfWidth', numField('terrainHalfWidth')],
+    ['corridorHalf', numField('corridorHalf')],
+    ['bankK', numField('bankK')],
+    ['maxBank', numField('maxBank')],
+    ['pinesPerChunk', numField('pinesPerChunk')],
+    ['rocksPerChunk', numField('rocksPerChunk')],
+  ];
+  for (const [field, v] of required) if (v === null) return err(field, 'must be a finite number');
+  if (typeof raw.closed !== 'boolean') return err('closed', 'must be a boolean');
+  if (!Array.isArray(raw.surfaces)) return err('surfaces', 'must be an array');
+  for (const s of raw.surfaces) {
+    if (!isObj(s) || !isNum(s.t0) || !isNum(s.t1) ||
+        !isStr(s.surface) || !(SURFACE_IDS as string[]).includes(s.surface)) {
+      return err('surfaces', 'entries need finite t0/t1 and a known surface id');
+    }
+  }
+  // Optional numeric fields: present → must be finite; absent → omitted.
+  for (const field of ['runLength', 'vegInnerLat', 'terrainAmp', 'elevAmp']) {
+    if (raw[field] !== undefined && !isNum(raw[field])) return err(field, 'must be a finite number');
+  }
+  const v = (field: string): number => raw[field] as number;
+  const track: TrackDefJson = {
+    id: raw.id,
+    name: raw.name,
+    seed: v('seed'),
+    mood: raw.mood as MoodId,
+    points: (raw.points as [number, number][]).map(([x, z]) => [x, z] as [number, number]),
+    sampleSpacing: v('sampleSpacing'),
+    chunkLength: v('chunkLength'),
+    closed: raw.closed as boolean,
+    lanes: v('lanes'),
+    spawnIndex: v('spawnIndex'),
+    roadWidth: v('roadWidth'),
+    terrainHalfWidth: v('terrainHalfWidth'),
+    corridorHalf: v('corridorHalf'),
+    bankK: v('bankK'),
+    maxBank: v('maxBank'),
+    pinesPerChunk: v('pinesPerChunk'),
+    rocksPerChunk: v('rocksPerChunk'),
+    surfaces: (raw.surfaces as { t0: number; t1: number; surface: SurfaceId }[])
+      .map((s) => ({ t0: s.t0, t1: s.t1, surface: s.surface })),
+  };
+  for (const field of ['runLength', 'vegInnerLat', 'terrainAmp', 'elevAmp'] as const) {
+    if (isNum(raw[field])) track[field] = raw[field] as number;
+  }
+  return { ok: true, track };
+}
+
+function parseItems(raw: unknown): ItemRecord[] {
+  // Lenient per item: one corrupt record must not kill a 2000-item map —
+  // invalid entries are skipped (serialize-side round-trips stay exact for
+  // every valid item).
+  if (!Array.isArray(raw)) return [];
+  const out: ItemRecord[] = [];
+  for (const it of raw) {
+    if (!isObj(it) || !isStr(it.id) || it.id === '' || !isStr(it.catalog)) continue;
+    const normal = isStr(it.normal) && (NORMALS as readonly string[]).includes(it.normal)
+      ? (it.normal as ItemNormal)
+      : 'up';
+    out.push({
+      id: it.id,
+      catalog: it.catalog,
+      position: vec3(it.position, [0, 0, 0]),
+      rotation: vec3(it.rotation, [0, 0, 0]),
+      scale: vec3(it.scale, [1, 1, 1]),
+      normal,
+      snapTerrain: typeof it.snapTerrain === 'boolean' ? it.snapTerrain : true,
+      settings: isObj(it.settings) ? { ...it.settings } : {},
+    });
+  }
+  return out;
+}
+
+function parseMapSettings(raw: unknown): MapDoc['mapSettings'] {
+  const d = defaultMapSettings();
+  if (!isObj(raw)) return d;
+  const t = isObj(raw.traffic) ? raw.traffic : {};
+  const types = Array.isArray(t.types)
+    ? (t.types as unknown[]).filter((x): x is VehicleType => x === 'city' || x === 'countryside')
+    : [];
+  return {
+    traffic: {
+      enabled: typeof t.enabled === 'boolean' ? t.enabled : d.traffic.enabled,
+      density: isNum(t.density) ? Math.min(1, Math.max(0, t.density)) : d.traffic.density,
+      variation: isNum(t.variation) ? Math.min(1, Math.max(0, t.variation)) : d.traffic.variation,
+      types: types.length > 0 ? types : d.traffic.types,
+    },
+    modes: Array.isArray(raw.modes) ? (raw.modes as unknown[]).filter(isStr) : [],
+    weather: Array.isArray(raw.weather) ? (raw.weather as unknown[]).filter(isStr) : [],
+  };
+}
+
+function parseGraphics(raw: unknown): Record<string, number | boolean> {
+  if (!isObj(raw)) return {};
+  const out: Record<string, number | boolean> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (isNum(v) || typeof v === 'boolean') out[k] = v;
+  }
+  return out;
+}
+
+/** Parse + validate a map document. `takenSlugs` = built-in ids + known slot
+ *  keys (minus the doc's own slot — caller computes; see header). The slug is
+ *  re-derived from meta.name; a file's meta.slug is ignored. */
+export function parse(json: string, takenSlugs: Set<string>): ParseResult {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return { ok: false, error: 'invalid JSON' };
+  }
+  if (!isObj(raw)) return { ok: false, error: 'map document is not an object' };
+  if (raw.format !== MAP_FORMAT) {
+    return { ok: false, error: `not an outrun86 map document (format: ${String(raw.format)})` };
+  }
+  if (raw.version !== MAP_VERSION) {
+    return isNum(raw.version) && raw.version > MAP_VERSION
+      ? { ok: false, error: 'future format: this map was saved by a newer game version' }
+      : { ok: false, error: `unsupported map version ${String(raw.version)}` };
+  }
+  if (!isObj(raw.meta) || !isStr(raw.meta.name) || raw.meta.name.trim() === '') {
+    return { ok: false, error: 'meta.name: must be a non-empty string' };
+  }
+  const trackRes = parseTrack(raw.track);
+  if (!trackRes.ok) return trackRes;
+  const doc: MapDoc = {
+    format: MAP_FORMAT,
+    version: MAP_VERSION,
+    meta: {
+      name: raw.meta.name,
+      slug: slugify(raw.meta.name, takenSlugs), // §3.12: always derived, never trusted
+      title: isStr(raw.meta.title) ? raw.meta.title : '',
+      subtitle: isStr(raw.meta.subtitle) ? raw.meta.subtitle : '',
+    },
+    track: trackRes.track,
+    items: parseItems(raw.items),
+    mapSettings: parseMapSettings(raw.mapSettings),
+    graphics: parseGraphics(raw.graphics),
+  };
+  return { ok: true, doc };
+}
+
+/** Case-insensitive meta.name match against stored slots — OTHER slugs only
+ *  (the doc's own slug is an update, not a duplicate). Rejection happens at
+ *  save time (§3.12); the panel shows the message (S11). */
+export function findDuplicateName(doc: MapDoc, slots: Record<string, MapDoc>): string | null {
+  const name = doc.meta.name.toLowerCase();
+  for (const [slug, other] of Object.entries(slots)) {
+    if (slug === doc.meta.slug) continue;
+    if (isObj(other) && isObj(other.meta) && isStr(other.meta.name) &&
+        other.meta.name.toLowerCase() === name) {
+      return other.meta.name;
+    }
+  }
+  return null;
+}
+
+/** Session doc for a track: resume the track's own saved slot (case-
+ *  insensitive name match — it also doesn't count as a collision for its own
+ *  derivation), else build fresh from the def (§3.4 shape: name = def id so
+ *  the built-in collision suffix kicks in, title = the track's display name). */
+export function docForTrack(def: TrackDef, slots: Record<string, MapDoc>): MapDoc {
+  const lname = def.id.toLowerCase();
+  let own: MapDoc | null = null;
+  for (const d of Object.values(slots)) {
+    if (isObj(d) && isObj(d.meta) && isStr(d.meta.name) && d.meta.name.toLowerCase() === lname) {
+      own = d;
+      break;
+    }
+  }
+  if (own) return structuredClone(own); // session edits must not mutate the slot store
+  // No own slot: every existing slot key counts as a collision candidate.
+  const taken = new Set<string>(Object.keys(TRACKS));
+  for (const slug of Object.keys(slots)) taken.add(slug);
+  return {
+    format: MAP_FORMAT,
+    version: MAP_VERSION,
+    meta: { name: def.id, slug: slugify(def.id, taken), title: def.name, subtitle: '' },
+    track: trackToDocDef(def),
+    items: [],
+    mapSettings: defaultMapSettings(),
+    graphics: {},
+  };
+}
+
+/** §3.4 "New": a flat plain starter — zero terrain/elevation/banking amps,
+ *  a simple closed rectangular spine — instantly drivable/testable. */
+export function starterMapDoc(name: string): MapDoc {
+  return {
+    format: MAP_FORMAT,
+    version: MAP_VERSION,
+    meta: {
+      name,
+      slug: slugify(name, new Set(Object.keys(TRACKS))),
+      title: name,
+      subtitle: 'flat starter map',
+    },
+    track: {
+      id: name,
+      name,
+      seed: 8642,
+      mood: 'day',
+      points: [[0, 0], [400, 0], [400, 300], [0, 300]],
+      sampleSpacing: 2,
+      chunkLength: 256,
+      closed: true,
+      lanes: 2,
+      spawnIndex: 5,
+      roadWidth: 12,
+      terrainHalfWidth: 100,
+      corridorHalf: 8.5, // roadWidth/2 + 2.5
+      bankK: 0,
+      maxBank: 0,
+      pinesPerChunk: 0,
+      rocksPerChunk: 0,
+      terrainAmp: 0,
+      elevAmp: 0,
+      surfaces: [],
+    },
+    items: [],
+    mapSettings: defaultMapSettings(),
+    graphics: {},
+  };
+}
+
+// ── localStorage slots (every touch try/catch-wrapped: private mode / quota
+//    safety — save.ts house rule) ───────────────────────────────────────────
+
+/** Parse every stored slot; invalid entries are skipped. Each doc's slug is
+ *  re-derived (self-excluded) and then FORCED to its slot key — the key is
+ *  canonical, so key and doc.meta.slug can never drift apart. */
+export function loadSlots(): Record<string, MapDoc> {
+  try {
+    const raw = localStorage.getItem(SLOTS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!isObj(parsed)) return {};
+    const keys = Object.keys(parsed);
+    const out: Record<string, MapDoc> = {};
+    for (const k of keys) {
+      const taken = new Set<string>(Object.keys(TRACKS));
+      for (const o of keys) if (o !== k) taken.add(o);
+      const res = parse(JSON.stringify(parsed[k]), taken);
+      if (res.ok) {
+        res.doc.meta.slug = k;
+        out[k] = res.doc;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Store (upsert) a doc, normalised through serialize → the slot JSON is
+ *  always in canonical form (2-decimal rounding, stable key order). */
+export function storeDoc(doc: MapDoc): void {
+  try {
+    const slots = loadSlots();
+    slots[doc.meta.slug] = JSON.parse(serialize(doc)) as MapDoc;
+    localStorage.setItem(SLOTS_KEY, JSON.stringify(slots));
+  } catch {
+    // private mode / quota: the session simply runs unsaved
+  }
+}
+
+export function dropDoc(slug: string): void {
+  try {
+    const raw = localStorage.getItem(SLOTS_KEY);
+    if (!raw) return;
+    const slots: unknown = JSON.parse(raw);
+    if (!isObj(slots) || !(slug in slots)) return;
+    delete slots[slug];
+    localStorage.setItem(SLOTS_KEY, JSON.stringify(slots));
+  } catch {
+    // private mode / quota: nothing to drop
+  }
+}

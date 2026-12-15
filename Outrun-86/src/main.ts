@@ -22,6 +22,10 @@ import { addRidgeImpostor, ridgeSetMood, setSkirtMood, addSkirtHaze } from './re
 import { SkyRig, type MoodId } from './render/sky';
 import { RenderKit } from './render/renderer';
 import { EditorCam, type EditorControlMode } from './edit/editorCam';
+import {
+  docForTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
+  starterMapDoc, storeDoc, type MapDoc,
+} from './edit/mapDoc';
 import { ChaseCam } from './render/cameraRig';
 import { Loop, STEP } from './core/loop';
 import { Input } from './core/input';
@@ -685,6 +689,7 @@ async function boot(): Promise<void> {
   let editPending = false;
   let editRingHint = 0; // moving-window hint for the camera-follow ring index
   const editRingPos = new THREE.Vector3(); // preallocated focus point (S2, no per-frame alloc)
+  let editDoc: MapDoc | null = null;       // S4: the session map document
   const enterEdit = (): void => {
     if (mode === 'edit' || editPending) return;
     editPending = true;
@@ -704,6 +709,7 @@ async function boot(): Promise<void> {
       spawnEditTraffic();
       editorCam.enter();
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
+      editDoc = docForTrack(spine.def, loadSlots()); // S4: resume own slot or build fresh
       editPanels.show();          // the two floating panels ride the edit state
       editRingHint = vehicle.sampleIndex;
       mode = 'edit';
@@ -717,6 +723,7 @@ async function boot(): Promise<void> {
     editPending = true;
     editTraffic?.dispose();
     editTraffic = null;
+    editDoc = null; // S4: the session doc dies with the state (slots persist)
     fade.dip(() => {
       editPending = false;
       editorCam.exit(); // drop the edit listeners + any pointer lock
@@ -1275,6 +1282,39 @@ async function boot(): Promise<void> {
       set controlMode(v: EditorControlMode) { editorCam.controlMode = v; },
       /** S2 review finding 1: proves the edit listeners detached on exit. */
       get attached(): boolean { return editorCam.attached; },
+      /** S4 (plan §7): map document session. saveDoc THROWS on a duplicate
+       *  name (§3.12 — the panel catches and shows the message in S11). */
+      saveDoc: (): string => {
+        if (!editDoc) throw new Error('no map document (enter edit mode first)');
+        const dup = findDuplicateName(editDoc, loadSlots());
+        if (dup) throw new Error(`duplicate map name: ${dup}`);
+        storeDoc(editDoc);
+        return serialize(editDoc);
+      },
+      loadDoc: (json: string): { ok: boolean; error?: string } => {
+        const slots = loadSlots();
+        // Self-exclusion (slug rule, mapDoc header): a slot carrying the
+        // incoming doc's name is the doc's OWN slot — it must not collide
+        // with the re-derived slug.
+        let peek = '';
+        try {
+          const rawName = (JSON.parse(json) as { meta?: { name?: unknown } }).meta?.name;
+          if (typeof rawName === 'string') peek = rawName.toLowerCase();
+        } catch { /* parse() reports the JSON error */ }
+        const taken = new Set<string>(Object.keys(TRACKS));
+        for (const k of Object.keys(slots)) {
+          const n = slots[k]?.meta?.name;
+          if (typeof n !== 'string' || n.toLowerCase() !== peek) taken.add(k);
+        }
+        const res = parseMapDoc(json, taken);
+        if (!res.ok) return { ok: false, error: res.error };
+        editDoc = res.doc;
+        storeDoc(res.doc); // S4: load also writes the slot (track/items application lands in later steps)
+        return { ok: true };
+      },
+      /** S4 test hook (additive, §7-adjacent): the §3.4 starter factory,
+       *  serialised — headless-reachable; S11's New path reuses it. */
+      starterDoc: (name: string): string => serialize(starterMapDoc(name)),
     },
     get mw() { return mw; },
     get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },
