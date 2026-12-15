@@ -1,0 +1,66 @@
+A (First): Plan and review "Edit mode" for Outrun-86:
+A.a: Create a plan for "Edit mode" that, when enabled, allows the maps to be chosen freely and modified. 
+	1. the track is seen from above at a distance, defaults: free camera (wasd-mouse flying cam), there is only traffic - no active game mode - and clear weather and no cycling of tracks).
+	2. Two new floating panels menus appears to the right where each section can be collapsed (all are collapsed by default):
+		1. Editor:
+			1.1 File menu  (json or whatever))
+				Load
+				Save
+				New? (how do we create terrains? Should we have a terrain editor mode?)
+				More - think?
+			1.2 Settings (only for the editing and shouldn't affect the actual map/track when saved):
+					Control/mode:
+						Free(Free camera and regular FPS movement is enabled by default)
+						Follow random(follows a random car traffic)
+						Pick to follow(click on a traffic car to start following it)
+						Free drive (Click a point on the map to start driving from there)
+					Traffic (Show/hide)
+					Weather (select weather)
+					Time Of Day: select time of day
+				More - think?
+		2. Map:
+			Notes: Auto-placing of items: an item can be auto-placed and if so, should be placed close to the selected item - (but not inside other items things or on the road)
+			2.0 Title: textboxes to edit the title and subtitle
+			2.1 Item:
+				Add 
+					Item: drop down of all available models/items that can be placed on the map
+					Normal direction: selects between: Up(-vector), Terrain, Default.
+					Autoplace (Checkbox)
+						Checked: 
+							If any item is alredy selected: 
+							If no item is selected - "Click to place"
+						Unchecked
+							Manually (select one click to place it)
+					
+				
+				Clone (add a keyboard shortcut): Clones the selected item and auto-places it. (grey out if no item is selected and pop-up a himt: "Select an item to clone")
+				Edit (click item (building, tree, rock something)
+								Checkbox: snap to terrain(default on))
+					Normal direction: selects between: Up(-vector), Terrain, Default.
+					Move (default): (half-transparent copy follows the mouse)  Drag left-click to another point on map to move it there (original is moved) - right-click to cancel 
+					Rotate
+						Sliders (X/Y/Z) - default around the up-vector (wichever that is)
+						Checkboxes: (snap-to-15, snap-to-45, snap-to-60, snap-to-90)
+					Scale (X/Y/Z)
+					Edit (show any settings availble for that item)
+					
+					
+			2.2 Graphics
+				Settings and sliders for as many different settings as possible and group the settings by type/area including - BUT NOT limited to:
+					Lighting (env map intensity etc)
+					Effects(SSAO, etc)
+					Post(exposure,bloom etc.,))
+			2.3: Map Settings (which features are allowed on the map,):
+				Traffic
+					Enable (on/off) 
+					Density (slider 0...1) - how much traffic is there
+					Variation (slider 0...1) - how repetitive is traffic allowed to be
+					Vehicle types (make some groups and a list (all, city, country-side))) (by default)
+				Game modes (list and allow selection of which ones are available on the map)
+				Weather modes(list of checkboxes)
+			More - think?
+	3. Assign a keyboard shortcut key for edit mode
+	4. Think about and discuss how to best save and feed back the updated map to O86 through git/you?
+A.b: Commit the inital plan - have two independent agent sessions review "Edit mode" (sequentially if needed) and then update the plan with any findings
+A.c: Commit the final plan and then have an agent plan an stepwise (with git commits), incremental building AND auto-testing of the plan and iteratively review the proposed build-plan for building the plan
+A.d: Commit the build-plan and then follow the build-plan to build edit mode - in small iterations and get reviews for each step by a new agent session
