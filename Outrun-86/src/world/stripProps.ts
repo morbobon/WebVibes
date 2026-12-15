@@ -398,26 +398,38 @@ export function buildDragPropsChunk(
 
   const byTpl: THREE.Matrix4[][] = all.map(() => []);
   if (pool.length > 0) {
+    // Operator 2026-12-15 ("add many more buildings"): TWO depth rows per
+    // side — a near band fronting the road plus a deeper row for skyline
+    // density — × 4 slots each = 8 buildings per side per chunk (was 4).
+    // The rows interleave along the chunk (row 1 offset half a slot) so they
+    // don't stand in pairs; the deeper row stays inside the terrain half-width
+    // and clear of vegInnerLat (56) once the footprint half-diagonal is added.
+    const ROWS: readonly [number, number][] = [[16, 25], [30, 42]];
     for (const side of [1, -1]) {
-      for (let k = 0; k < 4; k++) {
-        const u = (k + 0.2 + rnd() * 0.6) / 4;
-        const idx = THREE.MathUtils.clamp(
-          Math.floor(THREE.MathUtils.lerp(i0, i1, u)), 0, spine.samples.length - 1,
-        );
-        const sm = spine.samples[idx];
-        const tpl = pick();
-        const ti = all.indexOf(tpl);
-        const halfDiag = Math.hypot(tpl.halfW, tpl.halfD);
-        // Near-roadside band first, pushed clear of the corridor apron by the
-        // footprint half-diagonal; capped inside the terrain half-width.
-        let lat = 17 + rnd() * 9;
-        lat = Math.max(lat, def.corridorHalf + 1.5 + halfDiag);
-        lat = Math.min(lat, def.terrainHalfWidth - 4);
-        const x = sm.x + sm.sx * side * lat;
-        const z = sm.z + sm.sz * side * lat;
-        const y = heightAt(x, z, def, side * lat, sm.bank, sm.elev) - 0.15;
-        const yaw = Math.atan2(-sm.sx * side, -sm.sz * side) + tpl.yawFix;
-        byTpl[ti].push(m.clone().compose(pos.set(x, y, z), q.setFromAxisAngle(up, yaw), one));
+      for (let row = 0; row < ROWS.length; row++) {
+        const [latMin, latMax] = ROWS[row];
+        for (let k = 0; k < 4; k++) {
+          const u = row === 0
+            ? (k + 0.2 + rnd() * 0.6) / 4
+            : ((k + 0.2 + rnd() * 0.6) / 4 + 0.5) % 1;
+          const idx = THREE.MathUtils.clamp(
+            Math.floor(THREE.MathUtils.lerp(i0, i1, u)), 0, spine.samples.length - 1,
+          );
+          const sm = spine.samples[idx];
+          const tpl = pick();
+          const ti = all.indexOf(tpl);
+          const halfDiag = Math.hypot(tpl.halfW, tpl.halfD);
+          // Near-roadside band first, pushed clear of the corridor apron by the
+          // footprint half-diagonal; capped inside the terrain half-width.
+          let lat = latMin + rnd() * (latMax - latMin);
+          lat = Math.max(lat, def.corridorHalf + 1.5 + halfDiag);
+          lat = Math.min(lat, def.terrainHalfWidth - 4);
+          const x = sm.x + sm.sx * side * lat;
+          const z = sm.z + sm.sz * side * lat;
+          const y = heightAt(x, z, def, side * lat, sm.bank, sm.elev) - 0.15;
+          const yaw = Math.atan2(-sm.sx * side, -sm.sz * side) + tpl.yawFix;
+          byTpl[ti].push(m.clone().compose(pos.set(x, y, z), q.setFromAxisAngle(up, yaw), one));
+        }
       }
     }
     all.forEach((tpl, ti) => {

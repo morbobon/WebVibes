@@ -307,29 +307,34 @@ export const DESERT: TrackDef = {
   ],
 };
 
-// Week 8 — Drag Race: a flat 450 m straight (≈400 m running from the grid).
-// Not offered in the title track selector — drag is a mode with its own
-// strip. Stays point-to-point (`closed: false`), 2 lanes, no laps.
+// Week 8 — Drag Race: a flat straight. Not offered in the title track
+// selector — drag is a mode with its own strip. Stays point-to-point
+// (`closed: false`), 2 lanes, no laps.
 // Operator 2026-12-14 (finish-line crop): "end of the strip is the end of the
 // world - make it larger in all directions and add some vegetation and fog or
-// whatever etc." → the ribbon runs 500 m past the pinned finish line as runoff
-// (runLength keeps the RACE at 450; the end stops short of the phase-7 skirt
-// disc at r=1000 so the ribbon never pokes into the valley-wall band), the
-// terrain band widens 40 → 110 m so the
-// vegetation system has room on both sides, and the skirt disc/wall ride a
-// distance haze (impostors.addSkirtHaze) so the horizon closes in fog colour.
+// whatever etc." → the ribbon runs past the pinned finish line as runoff, the
+// terrain band widens 40 → 110 m so the vegetation system has room on both
+// sides, and the skirt disc/wall ride a distance haze (impostors.
+// addSkirtHaze) so the horizon closes in fog colour.
+// Operator 2026-12-15 ("extend the Strip by 40% and add many more buildings"):
+// the RACE grows 450 → 630 m (+40%); the ribbon endpoint follows to 990 so the
+// runoff past the finish line survives while the end STILL stops short of the
+// phase-7 skirt/valley-wall band at r=1000 (main.ts wallGeo rises from r=1000,
+// so the ribbon must never enter it). The roadside-dressing row also deepens
+// (stripProps), so vegInnerLat lifts 48 → 56 to keep trees clear of the outer
+// footprint.
 export const DRAG_STRIP: TrackDef = {
   id: 'drag',
   name: 'DRAG STRIP',
   seed: 8606,
   mood: 'night',
-  points: [[0, 0], [450, 0], [950, 0]],
+  points: [[0, 0], [630, 0], [990, 0]],
   sampleSpacing: 2,
   chunkLength: 256,
   spawnIndex: 20,
   closed: false,  // point-to-point sprint strip — no laps
-  runLength: 450, // race + finish line at 450; the ribbon runs on as runoff
-  vegInnerLat: 48, // clear of the strip-dressing buildings' outer footprint
+  runLength: 630, // race + finish line at 630; the ribbon runs on as runoff
+  vegInnerLat: 56, // clear of the strip-dressing buildings' outer footprint
   lanes: 2,
   roadWidth: 12,
   terrainHalfWidth: 110,
