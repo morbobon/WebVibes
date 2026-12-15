@@ -45,7 +45,8 @@ const TREE_SLOTS: Record<'conifer' | 'broadleaf', [string[], string[]]> = {
     ['veg_coniferL1_0', 'veg_coniferL1_1', 'veg_coniferL1_2'],
   ],
   broadleaf: [
-    ['veg_broad0', 'veg_broad1', 'veg_broad2'],
+    // slots 3-4: the operator-linked birch + free-pack trees (2026-12-15)
+    ['veg_broad0', 'veg_broad1', 'veg_broad2', 'veg_broad3', 'veg_broad4'],
     ['veg_broadL1_0', 'veg_broadL1_1', 'veg_broadL1_2'],
   ],
 };
@@ -65,6 +66,11 @@ const MAT_CONFIG: Record<string, MatConfig> = {
   vegLilacBark: { sway: 0.075 },
   vegLilacBrunches: { sway: 0.075, alphaTest: 0.45, doubleSide: true },
   vegGrassBlade: { sway: 0.15, alphaTest: 0.5, doubleSide: true },
+  // operator-linked packs (2026-12-15): birch + free-pack tree materials
+  vegBirchBark: { sway: 0.011 },
+  vegBirchClusters: { sway: 0.011, alphaTest: 0.45, doubleSide: true },
+  vegLptBark: { sway: 0.011 },
+  vegLptLeaf: { sway: 0.011, alphaTest: 0.45, doubleSide: true },
 };
 
 // ── wind clock (the bank's copy; vegetation.ts updateWind ticks it too) ──────

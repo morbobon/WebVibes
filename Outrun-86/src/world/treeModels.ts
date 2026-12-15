@@ -109,10 +109,13 @@ const _cB = new THREE.Color();
 export type TreeSpecies = 'conifer' | 'broadleaf';
 /** Per species, per LOD band: number of variant meshes the build loop offers.
  *  Conifer LOD0 = 3 families + the rare dead spike (index 3); conifer LOD1 =
- *  3 (the dead spike is a near-band silhouette read only); broadleaf = 3. */
+ *  3 (the dead spike is a near-band silhouette read only); broadleaf = the
+ *  3 acer families + the operator-linked birch (3) and free-pack tree (4)
+ *  from the 2026-12-15 veg batch — the procedural builders fall through to
+ *  the base family for indices ≥3, so a missing bank never crashes. */
 export const TREE_VARIANT_COUNTS: Record<TreeSpecies, [number, number]> = {
   conifer: [4, 3],
-  broadleaf: [3, 3],
+  broadleaf: [5, 3],
 };
 
 // ── vertex-colour bake (bark band + foliage band + canopy AO + mottle) ───────
