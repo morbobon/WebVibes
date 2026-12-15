@@ -469,7 +469,8 @@ export class PoliceDirector {
     veh.syncSuspension(dt);
     veh.postStep(dt);
     u.speed = veh.forwardSpeed; // measured (cull + debug read it)
-    this.placeUnit(u);
+    // Jitter fix (operator 2026-12-15): no matrix writes in the sim pass —
+    // the cruiser visuals ride render(alpha) at the loop's interpolation.
 
     // Contact bookkeeping (§5.1): PHYSICS-AI — the knockback itself is the
     // solver's now (chassis colliders; the scripted impulse was a stand-in
@@ -507,7 +508,17 @@ export class PoliceDirector {
       u.veh.applyControls(dt, c);
       u.veh.syncSuspension(dt);
       u.veh.postStep(dt);
-      this.placeUnit(u);
+      // Jitter fix: render(alpha) owns the visual pass now.
+    }
+  }
+
+  /** Render-phase pass (main.ts render callback): compose every chase
+   *  unit's visual from its INTERPOLATED pose. Roadblocks are fixed
+   *  statics placed once at spawn and never ride this pass. */
+  render(alpha: number): void {
+    for (const u of this.units) {
+      if (u.role !== 'chase' || !u.veh || !u.st) continue;
+      this.placeUnit(u, alpha);
     }
   }
 
@@ -518,12 +529,14 @@ export class PoliceDirector {
    *  yaw-only before, and the strobe rig + boxy silhouette read best
    *  without suspension roll). Roadblocks are fixed statics placed once at
    *  spawn and never reach this path. */
-  private placeUnit(u: Unit): void {
+  private placeUnit(u: Unit, alpha: number): void {
     const veh = u.veh!;
-    const t = veh.chassis.translation();
-    u.group.position.set(t.x, t.y - veh.rideDrop, t.z);
-    const q = veh.chassis.rotation();
-    _euler.setFromQuaternion(_q.set(q.x, q.y, q.z, q.w), 'YXZ');
+    // Jitter fix: the INTERPOLATED render pose (prev→cur across the last sim
+    // step at the loop's alpha) — the raw 60 Hz chassis pose written from the
+    // sim step stuttered against the interpolated hero at ≠60 Hz renders.
+    veh.renderPose(alpha, _poseP, _quatP);
+    u.group.position.set(_poseP.x, _poseP.y - veh.rideDrop, _poseP.z);
+    _euler.setFromQuaternion(_quatP, 'YXZ');
     u.group.rotation.y = _euler.y;
   }
 
@@ -669,8 +682,10 @@ export class PoliceDirector {
 
 const tmpV = new THREE.Vector3();
 // PHYSICS-AI scratch (zero-alloc house rule): the shared projection target
-// the director steps against, plus the quaternion/euler pair placeUnit uses
-// to extract the cruiser's yaw from its chassis attitude.
+// the director steps against, plus the euler placeUnit uses to extract the
+// cruiser's yaw from its (interpolated) chassis attitude.
 const _proj = newProjection();
-const _q = new THREE.Quaternion();
 const _euler = new THREE.Euler();
+// Jitter-fix scratch: interpolated render pose output (zero per-frame alloc).
+const _poseP = new THREE.Vector3();
+const _quatP = new THREE.Quaternion();

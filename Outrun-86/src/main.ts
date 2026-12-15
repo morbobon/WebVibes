@@ -633,10 +633,6 @@ async function boot(): Promise<void> {
     },
     getTier: () => saveData.tier,
     setTier: (tier) => { saveData = patchSave({ tier }); applyTier(tier); },
-    // Paint selection (operator: "let's add color selection to the car"):
-    // the pause strip reads the car's body color and repaints it in place.
-    getPaintHex: () => car.paintHex,
-    setPaint: (hex) => car.setPaintColor(hex),
     onResume: () => { paused = false; pauseMenu.hide(); },
     onRestart: () => { paused = false; pauseMenu.hide(); startMode(activeModeId); },
     onQuit: () => { paused = false; pauseMenu.hide(); backToTitle(); },
@@ -648,9 +644,7 @@ async function boot(): Promise<void> {
     if (e.code === 'Digit9') { setC64(!saveData.c64); return; } // §3.8 easter egg
     // Phase 21: cycle the hero livery (rosso → gunmetal → bianco). Restyle is
     // an on-demand material mutation — never per-frame, never a GLB reload.
-    // Paint selection ("let's add color selection to the car"): the scheme
-    // paint doubles as a swatch, so re-ring the menu strips after the cycle.
-    if (e.code === 'KeyL') { car.cycleLivery(); syncPaintRings(); return; }
+    if (e.code === 'KeyL') { car.cycleLivery(); return; }
     if (e.code === 'KeyM') {
       // Phase 18: cycle the chiptune song registry (theme ↔ MSS cover …).
       const next = SONG_IDS[(SONG_IDS.indexOf(saveData.settings.song) + 1) % SONG_IDS.length];
@@ -761,24 +755,17 @@ async function boot(): Promise<void> {
     },
     (outPos) => (titleTraffic ? titleTraffic.followPose(outPos) : NaN),
   );
-  // Paint selection (operator: "let's add color selection to the car"): both
-  // menus' swatch strips read/write the car's body color. Deliberately NOT
-  // persisted: save.ts is a typed schema with no generic key/value meta bag
-  // (and stays out of this batch's scope), so the pick lives for the session.
-  title.setPaintControls(() => car.paintHex, (hex) => car.setPaintColor(hex));
-  /** L cycles the scheme while a menu is open: re-ring both strips (the
-   *  scheme paint doubles as a swatch, so the ring lands on it). */
-  const syncPaintRings = (): void => { title.refreshPaint(); pauseMenu.refreshPaint(); };
+  // The PAINT swatch strips both menus carried were removed 2026-12-15 at
+  // operator request ("remove the color selector bar from the UI"); the L-key
+  // livery cycle below still mutates the car's materials in place.
   // CAR row batch: the title selector fires the same swap the pause select
-  // does — mount the pick, persist it, re-ring the paint strips (the strip
-  // dims when the Porsche's factory livery is mounted).
+  // does — mount the pick, persist it.
   title.onCarChange = (id) => {
     fade.dip(() => {
       car.setCar(id);
       if (saveData.settings.car !== id) {
         saveData = patchSave({ settings: { ...saveData.settings, car: id } });
       }
-      syncPaintRings();
     });
   };
   title.setCarIndex(saveData.settings.car);
@@ -932,6 +919,14 @@ async function boot(): Promise<void> {
       if (wantPads !== padsShown) { padsShown = wantPads; touch.setVisible(wantPads); }
 
       car.applyRenderPose(alpha, camera.position);
+      // Jitter fix (operator 2026-12-15: "jittering traffic and opponents"):
+      // the AI fleets compose their visuals HERE — render rate, interpolated
+      // pose — instead of stamping the raw 60 Hz chassis pose from the sim
+      // step (which held still between steps while the hero shell moved).
+      traffic?.render(alpha);
+      titleTraffic?.render(alpha);
+      qr?.renderRivals(alpha);
+      mw?.render(alpha);
       // Reflection probe sweep (one face/frame; PMREM swap on completion).
       reflectProbe?.update(frameDt, car.renderPos);
       if (mode === 'title') {

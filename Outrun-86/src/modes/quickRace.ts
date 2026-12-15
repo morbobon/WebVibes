@@ -38,6 +38,10 @@ export interface RaceFleet {
   /** Round 5 mood gate (AI fleets only): nose headlight point lights follow
    *  the same night/twilight gate as the hero's; remote fleets ignore it. */
   setLightsOn?(on: boolean): void;
+  /** Jitter fix (operator 2026-12-15): render-phase pass — AI fleets compose
+   *  their visuals from the INTERPOLATED pose at the loop's alpha; remote
+   *  fleets render from the network buffer and skip it. */
+  render?(alpha: number): void;
   dispose(): void;
   /** Phase-4 (AI fleets only): logged pace mistakes + band stats. */
   evidence?(): { name: string; skill: number; band: number; bandPeak: number;
@@ -84,6 +88,10 @@ export class QuickRace {
   /** Round 5: mood-gate passthrough so main's applyMood can open/close the
    *  rival field's headlight point lights alongside the hero's. */
   setRivalLights(on: boolean): void { this.fleet.setLightsOn?.(on); }
+
+  /** Jitter-fix passthrough: main's render callback drives the fleet's
+   *  interpolated visual pass here (remote fleets → no-op). */
+  renderRivals(alpha: number): void { this.fleet.render?.(alpha); }
 
   syncRivals(): void {
     while (this.rivalStates.length < this.fleet.rivals.length) {

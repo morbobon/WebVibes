@@ -369,6 +369,10 @@ const _qSteer = new THREE.Quaternion();
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _p = new THREE.Vector3();
 const _off = new THREE.Vector3();
+// Jitter-fix scratch: the interpolated render pose (renderPose writes here;
+// place() composes every matrix off it — zero per-frame allocation).
+const _poseR = new THREE.Vector3();
+const _quatR = new THREE.Quaternion();
 const _one = new THREE.Vector3(1, 1, 1);
 // Rear-lens cull (player-pool light unification): pre-built degenerate matrix
 // for a hidden head-lens instance — zero scale collapses the card to a point.
@@ -647,7 +651,7 @@ export class RivalFleet {
       // first feed reads r.s, so it must be exact).
       r.veh.placeAt(startArc, r.lateral);
       this.project(r);
-      this.place(r, i);
+      this.place(r, i, 1);
     });
     this.flush();
   }
@@ -720,9 +724,9 @@ export class RivalFleet {
         r.veh.applyControls(dt, c);
         r.veh.syncSuspension(dt);
         r.veh.postStep(dt);
-        this.place(r, i);
+        // Jitter fix: no matrix writes in the sim pass — render(alpha) owns
+        // them at the loop's interpolation alpha (see the method below).
       }
-      this.flush();
       return;
     }
 
@@ -952,8 +956,17 @@ export class RivalFleet {
       r.veh.postStep(dt);
       r.speed = r.veh.forwardSpeed; // measured (evidence + wheel spin)
       r.wheelSpin -= (r.speed * dt) / 0.33;
-      this.place(r, idx);
     }
+    // Jitter fix: update() is the SIM pass — instance matrices ride
+    // render(alpha) below at the loop's interpolation alpha.
+  }
+
+  /** Render-phase pass (main.ts render callback, every frame): compose every
+   *  rival's instance matrices from its INTERPOLATED pose (prev→cur across
+   *  the last sim step) and upload once. Zero per-frame allocation. */
+  render(alpha: number): void {
+    const n = this.rivals.length;
+    for (let i = 0; i < n; i++) this.place(this.rivals[i], i, alpha);
     this.flush();
   }
 
@@ -980,13 +993,17 @@ export class RivalFleet {
    * variant body + glass matrices, the 4 wheel matrices (shared with the
    * rims) and the canonical trim / lamp matrices.
    */
-  private place(r: Rival, idx: number): void {
-    const t = r.veh.chassis.translation();
-    const q = r.veh.chassis.rotation();
-    _qBase.set(q.x, q.y, q.z, q.w);
-    const x = t.x;
-    const y = t.y - r.veh.rideDrop;
-    const z = t.z;
+  private place(r: Rival, idx: number, alpha: number): void {
+    // Jitter fix (operator 2026-12-15: "jittering traffic and opponents"):
+    // compose from the INTERPOLATED render pose — prev→cur across the last
+    // sim step at the loop's alpha, the same TDD §1 contract the hero shell
+    // rides. The raw 60 Hz chassis pose written from the sim step held still
+    // for a frame then jumped at render rates ≠ 60 Hz.
+    r.veh.renderPose(alpha, _poseR, _quatR);
+    _qBase.copy(_quatR);
+    const x = _poseR.x;
+    const y = _poseR.y - r.veh.rideDrop;
+    const z = _poseR.z;
 
     // Rear-lens cull (player-pool light unification): the bright front lens
     // card must not bleed through the see-through shell glass when the camera
