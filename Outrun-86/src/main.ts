@@ -26,7 +26,7 @@ import { ItemCatalog } from './edit/itemCatalog';
 import { ItemLayer } from './edit/itemLayer';
 import {
   docForTrack, docDefToTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
-  starterMapDoc, storeDoc, trackToDocDef,
+  slugify, starterMapDoc, storeDoc, trackToDocDef,
   type ItemNormal, type ItemRecord, type MapDoc, type VehicleType,
 } from './edit/mapDoc';
 import { ChaseCam } from './render/cameraRig';
@@ -181,8 +181,10 @@ async function boot(): Promise<void> {
   itemLayer.onChange = syncItemPanel;
   editPanels.onSectionToggle = (panel, name, open) => {
     // §8: the catalog dropdown rebuilds when the ITEM section opens —
-    // late-resolving banks simply show up on the next rebuild.
+    // late-resolving banks simply show up on the next rebuild. S11: the
+    // FILE section's slot list follows the same discipline.
     if (panel === 'map' && name === 'item' && open) editPanels.refreshItemCatalog();
+    if (panel === 'editor' && name === 'file' && open) editPanels.refreshSlotList();
   };
   editPanels.wireItemSection({
     catalogEntries: () =>
@@ -246,6 +248,19 @@ async function boot(): Promise<void> {
     },
     onMapSettings: (patch) => { applyMapSettings(patch); },
     onTrackPatch: (patch) => { applyTrackPatch(patch); },
+  });
+  // S11: the FILE section — every action routes through main's appliers
+  // (single source; the closures bind names declared below, event-time only).
+  editPanels.wireFileSections({
+    onNew: () => { newMapDoc(); },
+    onSave: () => { saveCurrentMap(); },
+    onSaveAs: () => { saveAsCurrentMap(); },
+    onRevert: () => { revertToLastSave(); },
+    onLoadJson: (json) => { loadDocJson(json); },
+    onLoadSlot: (slug) => {
+      const d = loadSlots()[slug];
+      if (d) loadDocJson(serialize(d));
+    },
   });
   reflectUniforms.tReflect.value = kit.reflectTexture; // phase 14 wet-road mirror RT
   reflectUniforms.tSsr.value = kit.ssrTexture; // phase 17 SSR march target
@@ -1086,6 +1101,144 @@ async function boot(): Promise<void> {
     });
   };
 
+  /** The session doc for a track id — the resume tier shared by enterEdit and
+   *  selectMap (S11 closes the S10 gap: docForTrack matches slots by NAME,
+   *  which never matches a custom track's prefixed id, so a resumed custom
+   *  map used to come back fresh and drop its items/settings). Tiers: own
+   *  slot (custom → slug-key lookup; built-in → docForTrack name match) >
+   *  registered clone > fresh. Always returns an unaliased doc. */
+  const docForTrackId = (id: string): MapDoc => {
+    const slots = loadSlots();
+    const slug = id.startsWith(CUSTOM_PREFIX) ? id.slice(CUSTOM_PREFIX.length) : id;
+    const own = slots[slug]
+      ?? (registeredDocs[id] ? structuredClone(registeredDocs[id]) : null);
+    return own ?? docForTrack(TRACKS[id], slots);
+  };
+
+  // ── S11 (§3.12/§3.19): the FILE menu actions ──────────────────────────────
+  // New / Save / Save As… / Revert + the load paths. The single-level undo
+  // snapshot (§3.19) is taken on every successful save.
+
+  let lastSaveDoc: MapDoc | null = null;
+
+  /** The save core: layer → doc items, duplicate rejection (throws — the
+   *  panel catches and shows the message), slot write, canonical serialize.
+   *  The editor hook and the FILE section share it. */
+  const saveDocCore = (): string => {
+    if (!editDoc) throw new Error('no map document (enter edit mode first)');
+    editDoc.items = itemLayer.getItems(); // S6: layer → doc before serialising
+    const dup = findDuplicateName(editDoc, loadSlots());
+    if (dup) throw new Error(`duplicate map name: ${dup}`);
+    storeDoc(editDoc);
+    return serialize(editDoc);
+  };
+
+  /** The load core: parse + session doc + layer + registration. The editor
+   *  hook, the FILE section's load-file input and its slot list share it. */
+  const loadDocJson = (json: string): { ok: boolean; error?: string } => {
+    const slots = loadSlots();
+    // Self-exclusion (slug rule, mapDoc header): a slot carrying the
+    // incoming doc's name is the doc's OWN slot — it must not collide
+    // with the re-derived slug.
+    let peek = '';
+    try {
+      const rawName = (JSON.parse(json) as { meta?: { name?: unknown } }).meta?.name;
+      if (typeof rawName === 'string') peek = rawName.toLowerCase();
+    } catch { /* parse() reports the JSON error */ }
+    const taken = new Set<string>(Object.keys(TRACKS));
+    for (const k of Object.keys(slots)) {
+      const n = slots[k]?.meta?.name;
+      if (typeof n !== 'string' || n.toLowerCase() !== peek) taken.add(k);
+    }
+    const res = parseMapDoc(json, taken);
+    if (!res.ok) return { ok: false, error: res.error };
+    editDoc = res.doc;
+    lastSaveDoc = null; // the undo snapshot belongs to the PREVIOUS doc —
+    // loading replaces the session doc, so Revert has nothing to restore
+    // until the next save (S11 review MINOR 2: without this, save A →
+    // load B → Revert silently swapped the session back to A).
+    itemLayer.setItems(res.doc.items); // S6: doc → layer (live reload)
+    registerDocMap(res.doc); // S10: playable in-session (TRACKS + title list + dropdown)
+    syncMapNow(); // S9: the Map panel mirrors the loaded doc
+    storeDoc(res.doc); // S4: load also writes the slot (world application = selectMap/loadTrack)
+    return { ok: true };
+  };
+
+  /** SAVE: store + download map-<slug>.json + register (playable from the
+   *  title in-session). A duplicate meta.name surfaces as a panel hint (the
+   *  saveDocCore throw). The undo snapshot rides the same success path. */
+  const saveCurrentMap = (): void => {
+    if (!editDoc) return;
+    let json: string;
+    try {
+      json = saveDocCore();
+    } catch (e) {
+      editPanels.showHint(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    lastSaveDoc = structuredClone(editDoc); // §3.19 single-level undo
+    registerDocMap(editDoc);
+    // Download via Blob + anchor (tests stub the click; the revoke rides a
+    // timeout so the browser's fetch of the object URL always lands).
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `map-${editDoc.meta.slug}.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    editPanels.refreshSlotList(); // the slot list just changed
+  };
+
+  /** SAVE AS…: name prompt → re-derive the slug → save under the new name.
+   *  Cancel / empty: nothing changes. Two S11-review hardenings:
+   *  - the collision set excludes the doc's OWN slug, not name-matching
+   *    slots (MINOR 3): the old name-based exclusion let slugify hand out
+   *    ANOTHER map's slot key, and findDuplicateName's own-slug skip then
+   *    bypassed the gate — a silent overwrite of that map.
+   *  - the gate runs on a probe BEFORE any mutation (NIT 4): a rejection
+   *    leaves the doc exactly as it was, never mutated-unsaved. */
+  const saveAsCurrentMap = (): void => {
+    if (!editDoc) return;
+    const name = window.prompt('Map name:', editDoc.meta.name);
+    if (name === null || name.trim() === '') return;
+    const slots = loadSlots();
+    const taken = new Set<string>(Object.keys(TRACKS));
+    for (const k of Object.keys(slots)) {
+      if (k !== editDoc.meta.slug) taken.add(k);
+    }
+    const newSlug = slugify(name, taken);
+    const dup = findDuplicateName(
+      { ...editDoc, meta: { ...editDoc.meta, name, slug: newSlug } }, slots);
+    if (dup) { editPanels.showHint(`duplicate map name: ${dup}`); return; }
+    editDoc.meta.name = name;
+    editDoc.meta.slug = newSlug;
+    syncMapNow(); // the TITLE textbox shows the new name
+    saveCurrentMap();
+  };
+
+  /** REVERT (§3.19): single-level undo to the last save. */
+  const revertToLastSave = (): void => {
+    if (!editDoc) return;
+    if (!lastSaveDoc) { editPanels.showHint('Nothing to revert — save first'); return; }
+    editDoc = structuredClone(lastSaveDoc);
+    itemLayer.setItems(editDoc.items);
+    syncMapNow();
+  };
+
+  /** NEW (§3.4): the flat starter as the session doc — registered so it is
+   *  playable from the title in-session (build-plan S11: the NEW path
+   *  registers too), and the editor view switches to the starter spine. */
+  const newMapDoc = (): void => {
+    editDoc = starterMapDoc('new map');
+    lastSaveDoc = null; // a fresh session doc has no undo state
+    itemLayer.setItems(editDoc.items); // []
+    const id = registerDocMap(editDoc);
+    loadTrack(id, true); // the editor view becomes the starter map
+    editPanels.refreshMapSelect(id); // …and the dropdown follows (S11 review: newMap syncs too)
+    syncMapNow();
+  };
+
   const enterEdit = (): void => {
     if (mode === 'edit' || editPending) return;
     editPending = true;
@@ -1102,7 +1255,7 @@ async function boot(): Promise<void> {
       car.idleBob(null);
       car.group.visible = false;             // traffic-only world
       weather.setWeather('none', 0);         // clear weather on entry (§3.16)
-      editDoc = docForTrack(spine.def, loadSlots()); // S4: resume own slot or build fresh
+      editDoc = docForTrackId(spine.def.id); // S4/S11: resume own slot or build fresh
       spawnEditTraffic();                    // S9: reads the resumed doc's traffic block
       editorCam.enter();
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
@@ -1273,6 +1426,10 @@ async function boot(): Promise<void> {
     const id = `${CUSTOM_PREFIX}${doc.meta.slug}`;
     const def = docDefToTrack(doc.track);
     def.id = id;
+    // The title row shows the doc's display title (§2.0: the title/subtitle
+    // textboxes ARE the map's identity); the track's draft name is the
+    // fallback when the doc carries none.
+    def.name = doc.meta.title.trim() !== '' ? doc.meta.title : doc.track.name;
     registerCustomMap(def);
     // The registry holds the LIVE session doc on the loadDoc path — the
     // aliasing is intentional (S10 review NIT 1): taglines/modes/weather
@@ -1300,15 +1457,7 @@ async function boot(): Promise<void> {
     }
     loadTrack(id, true);
     if (mode === 'edit') {
-      const slots = loadSlots();
-      // Custom ids carry their slug after the prefix; built-ins match by
-      // name (docForTrack's own-slot rule). A slug that drifted since
-      // registration simply misses the slot tier and falls through.
-      const slug = id.startsWith(CUSTOM_PREFIX) ? id.slice(CUSTOM_PREFIX.length) : id;
-      const doc = slots[slug]
-        ?? (registeredDocs[id] ? structuredClone(registeredDocs[id]) : null)
-        ?? docForTrack(TRACKS[id], slots);
-      editDoc = structuredClone(doc);
+      editDoc = docForTrackId(id); // S11: the shared resume tier (own slot > registry > fresh)
       itemLayer.setItems(editDoc.items);
       syncMapNow();
       editPanels.refreshMapSelect(id);
@@ -1859,38 +2008,10 @@ async function boot(): Promise<void> {
       get attached(): boolean { return editorCam.attached; },
       /** S4 (plan §7): map document session. saveDoc THROWS on a duplicate
        *  name (§3.12 — the panel catches and shows the message in S11). */
-      saveDoc: (): string => {
-        if (!editDoc) throw new Error('no map document (enter edit mode first)');
-        editDoc.items = itemLayer.getItems(); // S6: layer → doc before serialising
-        const dup = findDuplicateName(editDoc, loadSlots());
-        if (dup) throw new Error(`duplicate map name: ${dup}`);
-        storeDoc(editDoc);
-        return serialize(editDoc);
-      },
-      loadDoc: (json: string): { ok: boolean; error?: string } => {
-        const slots = loadSlots();
-        // Self-exclusion (slug rule, mapDoc header): a slot carrying the
-        // incoming doc's name is the doc's OWN slot — it must not collide
-        // with the re-derived slug.
-        let peek = '';
-        try {
-          const rawName = (JSON.parse(json) as { meta?: { name?: unknown } }).meta?.name;
-          if (typeof rawName === 'string') peek = rawName.toLowerCase();
-        } catch { /* parse() reports the JSON error */ }
-        const taken = new Set<string>(Object.keys(TRACKS));
-        for (const k of Object.keys(slots)) {
-          const n = slots[k]?.meta?.name;
-          if (typeof n !== 'string' || n.toLowerCase() !== peek) taken.add(k);
-        }
-        const res = parseMapDoc(json, taken);
-        if (!res.ok) return { ok: false, error: res.error };
-        editDoc = res.doc;
-        itemLayer.setItems(res.doc.items); // S6: doc → layer (live reload)
-        registerDocMap(res.doc); // S10: playable in-session (TRACKS + title list + dropdown)
-        syncMapNow(); // S9: the Map panel mirrors the loaded doc
-        storeDoc(res.doc); // S4: load also writes the slot (world application = selectMap/loadTrack)
-        return { ok: true };
-      },
+      saveDoc: (): string => saveDocCore(),
+      loadDoc: (json: string): { ok: boolean; error?: string } => loadDocJson(json),
+      /** S11 (§3.4): the flat starter as the session doc (+ registration). */
+      newMap: (): void => { newMapDoc(); },
       /** S4 test hook (additive, §7-adjacent): the §3.4 starter factory,
        *  serialised — headless-reachable; S11's New path reuses it. */
       starterDoc: (name: string): string => serialize(starterMapDoc(name)),

@@ -66,6 +66,17 @@
   }
   .edit-map-label { color: #9aa4b5; font-size: 10px; letter-spacing: 0.12em; }
   .edit-map-select { flex: 1; min-width: 0; max-width: none; }
+  /* Edit mode (build S11): FILE section — the load-file input keeps the
+     monospace/neon look (the picker button rides the same border family). */
+  .edit-item-row input[type="file"] {
+    background: #0c0f16; color: #9aa4b5; border: 1px solid #2a3140;
+    border-radius: 3px; font: inherit; font-size: 10px; max-width: 178px;
+  }
+  .edit-item-row input[type="file"]::file-selector-button {
+    background: #0c0f16; color: #59ffc2; border: 1px solid #2a3140;
+    border-radius: 3px; font: inherit; font-size: 10px; cursor: pointer;
+    margin-right: 6px;
+  }
   .edit-section { border-top: 1px solid #1c2230; }
   .edit-section-head {
     cursor: pointer; padding: 5px 2px; font-size: 11px; letter-spacing: 0.16em;

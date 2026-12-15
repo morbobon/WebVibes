@@ -11,7 +11,7 @@
 // S9 fills the Map panel's TITLE/GRAPHICS/MAP SETTINGS/TERRAIN sections (the
 // document-facing controls — everything here persists through the doc);
 // S11 fills the rest (file menu).
-import type { ItemRecord } from '../edit/mapDoc';
+import { loadSlots, type ItemRecord } from '../edit/mapDoc';
 import { MODES } from '../modes/registry';
 
 export type EditPanelId = 'editor' | 'map';
@@ -59,6 +59,17 @@ interface SettingsEls {
   intensity: HTMLInputElement;
   speed: HTMLInputElement;
   sens: HTMLInputElement;
+}
+
+/** What main.ts must supply for the FILE section (S11; plan §3.12/§3.19).
+ *  Every action routes through main's appliers — the panel is DOM only. */
+export interface FilePanelHandlers {
+  onNew(): void;
+  onSave(): void;
+  onSaveAs(): void;
+  onRevert(): void;
+  onLoadJson(json: string): void;
+  onLoadSlot(slug: string): void;
 }
 
 /** What main.ts must supply for the Map panel sections (S9; plan §3.4/§3.12/
@@ -175,6 +186,10 @@ export class EditPanels {
   // S10 (Editor panel): the map dropdown — built-ins + registered customs.
   private mapSelEl: HTMLSelectElement | null = null;
   private mapSelProvider: (() => string[]) | null = null;
+  // S11 (FILE section): handlers + the slot-list box (rebuilt on section
+  // open via main's onSectionToggle, §8 discipline — the catalog's twin).
+  private fileHandlers: FilePanelHandlers | null = null;
+  private fileSlotsEl: HTMLElement | null = null;
   private hasSel = false;
   private moving = false;
 
@@ -269,6 +284,73 @@ export class EditPanels {
     const keep = selectId ?? sel.value;
     sel.innerHTML = ids.map((id) => `<option value="${id}">${id}</option>`).join('');
     if (ids.includes(keep)) sel.value = keep;
+  }
+
+  // ── FILE section (build plan S11; plan §3.12/§3.19) ───────────────────────
+  // New / Save / Save As… / Revert buttons + the load-file input + the slot
+  // list. Every action routes through main's handlers; the slot list rebuilds
+  // when the section opens (§8 discipline — main's onSectionToggle calls
+  // refreshSlotList) and after a save.
+
+  wireFileSections(h: FilePanelHandlers): void {
+    this.fileHandlers = h;
+    const body = this.bodyEl('editor', 'file');
+    if (!body) return;
+    body.innerHTML = `
+      <div class="edit-item-row">
+        <button data-file-new>New</button>
+        <button data-file-save>Save</button>
+        <button data-file-saveas>Save As…</button>
+        <button data-file-revert>Revert</button>
+      </div>
+      <div class="edit-item-row">
+        <label>Load file
+          <input type="file" data-file-input accept=".json,application/json">
+        </label>
+      </div>
+      <div class="edit-item-row" data-file-slots></div>
+      <div class="edit-item-note">Save writes map-&lt;slug&gt;.json + a browser slot; Revert undoes to the last save.</div>`;
+    const q = <T extends HTMLElement>(sel: string): T => body.querySelector(sel) as T;
+    const btn = (sel: string, fn: () => void): void => {
+      q<HTMLButtonElement>(sel).addEventListener('click', fn);
+    };
+    btn('[data-file-new]', () => h.onNew());
+    btn('[data-file-save]', () => h.onSave());
+    btn('[data-file-saveas]', () => h.onSaveAs());
+    btn('[data-file-revert]', () => h.onRevert());
+    // The file input: read the pick, hand the text to main, then clear the
+    // value so re-picking the SAME file fires change again.
+    const input = q<HTMLInputElement>('[data-file-input]');
+    input.addEventListener('change', () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      void f.text().then((t) => h.onLoadJson(t));
+      input.value = '';
+    });
+    this.fileSlotsEl = q('[data-file-slots]');
+  }
+
+  /** Rebuild the slot list from localStorage (called on section open + after
+   *  a save). Each slot renders as a button keyed by its slug. */
+  refreshSlotList(): void {
+    const box = this.fileSlotsEl;
+    if (!box) return;
+    const slots = loadSlots();
+    const entries = Object.entries(slots);
+    box.innerHTML = '';
+    if (entries.length === 0) {
+      box.innerHTML = '<span class="edit-item-note">No saved maps yet — Save writes a slot.</span>';
+      return;
+    }
+    for (const [slug, doc] of entries) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.fileSlot = slug;
+      b.textContent = doc.meta.name || slug;
+      b.title = doc.meta.title ? `${doc.meta.title} · ${slug}` : slug;
+      b.addEventListener('click', () => this.fileHandlers?.onLoadSlot(slug));
+      box.appendChild(b);
+    }
   }
 
   /** Transient hint popup (S6 clone hint, S7 "no space found", …). */
