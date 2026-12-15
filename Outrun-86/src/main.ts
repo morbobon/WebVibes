@@ -21,6 +21,7 @@ import { WeatherSystem } from './world/weather';
 import { addRidgeImpostor, ridgeSetMood, setSkirtMood, addSkirtHaze } from './render/effects/impostors';
 import { SkyRig, type MoodId } from './render/sky';
 import { RenderKit } from './render/renderer';
+import { EditorCam, type EditorControlMode } from './edit/editorCam';
 import { ChaseCam } from './render/cameraRig';
 import { Loop, STEP } from './core/loop';
 import { Input } from './core/input';
@@ -99,6 +100,8 @@ async function boot(): Promise<void> {
     62, window.innerWidth / window.innerHeight, 0.3, 1400,
   );
   const kit = new RenderKit(document.getElementById('app')!, scene, camera);
+  // Edit mode (S2): the fly camera owns the view while mode === 'edit'.
+  const editorCam = new EditorCam(camera, kit.renderer.domElement);
   reflectUniforms.tReflect.value = kit.reflectTexture; // phase 14 wet-road mirror RT
   reflectUniforms.tSsr.value = kit.ssrTexture; // phase 17 SSR march target
   window.addEventListener('resize', () => kit.resize());
@@ -669,6 +672,7 @@ async function boot(): Promise<void> {
   // swap is deferred 450 ms, so `mode` alone cannot guard re-entry).
   let editPending = false;
   let editRingHint = 0; // moving-window hint for the camera-follow ring index
+  const editRingPos = new THREE.Vector3(); // preallocated focus point (S2, no per-frame alloc)
   const enterEdit = (): void => {
     if (mode === 'edit' || editPending) return;
     editPending = true;
@@ -686,6 +690,8 @@ async function boot(): Promise<void> {
       car.group.visible = false;             // traffic-only world
       weather.setWeather('none', 0);         // clear weather on entry (§3.16)
       spawnEditTraffic();
+      editorCam.enter();
+      editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
       editRingHint = vehicle.sampleIndex;
       mode = 'edit';
     });
@@ -698,7 +704,11 @@ async function boot(): Promise<void> {
     editPending = true;
     editTraffic?.dispose();
     editTraffic = null;
-    fade.dip(() => { editPending = false; titleToMenu(); }); // re-enters title + attract fleet
+    fade.dip(() => {
+      editPending = false;
+      editorCam.exit(); // drop the edit listeners + any pointer lock
+      titleToMenu();
+    }); // re-enters title + attract fleet
   };
 
   window.addEventListener('keydown', (e) => {
@@ -934,9 +944,10 @@ async function boot(): Promise<void> {
         physics.step();
         editTraffic?.update(dt, trafficPlayer, editTraffic.followArc());
         crossTraffic.update(dt);
-        // Ring follows the editor camera focus (S1: the parked camera is the
-        // proxy — S2 swaps in EditorCam.focusPoint()).
-        editRingHint = spine.nearestIndex(camera.position.x, camera.position.z, editRingHint);
+        // Ring follows the editor camera focus (S2: EditorCam.focusPoint(),
+        // 120 m along the view direction — §3.18).
+        const fp = editorCam.focusPoint(editRingPos);
+        editRingHint = spine.nearestIndex(fp.x, fp.z, editRingHint);
         ring.setCarIndex(editRingHint);
         ring.update();
         return;
@@ -1033,7 +1044,7 @@ async function boot(): Promise<void> {
         car.idleBob(title.elapsed); // §3.7 suspension breathing
         title.update(frameDt);      // owns the camera while active
       } else if (mode === 'edit') {
-        // S1: camera parked (the title pose persists); S2 installs EditorCam.
+        editorCam.update(frameDt); // fly-cam integration (S2)
       } else {
         cam.update(frameDt, car.renderPos, car.renderYaw, car.speed);
       }
@@ -1241,6 +1252,15 @@ async function boot(): Promise<void> {
     editor: {
       enter: (): void => { enterEdit(); },
       exit: (): void => { exitEdit(); },
+      /** S2 (plan §7): camera pose round-trips + control mode. */
+      setCamPose: (pos: [number, number, number], yawDeg: number, pitchDeg: number): void => {
+        editorCam.setPose(pos, yawDeg, pitchDeg);
+      },
+      getCamPose: (): { pos: [number, number, number]; yaw: number; pitch: number } => editorCam.getPose(),
+      get controlMode(): EditorControlMode { return editorCam.controlMode; },
+      set controlMode(v: EditorControlMode) { editorCam.controlMode = v; },
+      /** S2 review finding 1: proves the edit listeners detached on exit. */
+      get attached(): boolean { return editorCam.attached; },
     },
     get mw() { return mw; },
     get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },
