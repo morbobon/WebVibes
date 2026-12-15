@@ -85,6 +85,14 @@ export interface TrackDef {
    *  in metres. Integer-cycle harmonics of the loop parameter ride the spine,
    *  the ribbon, the colliders and the corridor terrain plane together. */
   elevAmp?: number;
+  /**
+   * Kit-road map (Metro rebuild, docs/metro-rebuild-build-plan.md §1.7): the
+   * ribbon, props, signs and vegetation builders all stand down — the drive
+   * surface IS the modular-road kit network placed by the layout generator
+   * (kitRoads.ts attaches it once per load). Omitted → every built-in track
+   * keeps its full dressing.
+   */
+  kitRoads?: boolean;
   /** t-ranges overriding the default asphalt→gravel shoulder split. */
   surfaces: { t0: number; t1: number; surface: SurfaceId }[];
 }
@@ -347,46 +355,46 @@ export const DRAG_STRIP: TrackDef = {
   surfaces: [],
 };
 
-// Operator 2026-12-15 ("create a new city ... Metropol City Streets ... that
-// uses the new building attached instead of the old homemade ones"): a NEW
-// downtown circuit dressed by the operator-supplied building packs
-// (metropolProps.ts: low-poly city buildings + super-low-poly background
-// towers + the converted Skyscrapers.fbx) instead of cityProps' procedural
-// boxes, with modular_roads.glb intersection furniture at the light grid.
-// City-like: flat, wet, night, gentle kinks, 4 lanes.
+// Metro rebuild 2026-12-15 (operator: "start over completely — remove it all
+// and create a new map with nothing in it. Rules: 1. we will use the modular
+// roads exclusively and there should be no gaps 2. map should be completely
+// flat — at least where the roads are"; build plan
+// docs/metro-rebuild-build-plan.md): the old METROPOL CITY STREETS world
+// (building rows, overpasses, wet ribbon) is GONE. The map is the flat ring
+// circuit: modular-road kit pieces exclusively (kitRoads.ts places them, no
+// gaps — the generator verifies every joint), nothing else in it (the
+// kitRoads gate stands down ribbon/props/signs/vegetation), completely flat
+// (terrainAmp/elevAmp/bank all zero). The id stays `metropol`: the committed
+// S10 test + gen-maps-index hardcode the built-in id list.
+//
+// points: M1 placeholder — a 4-point rectangle approximation of the ring so
+// the spine exists and the map loads; M2 replaces them with the layout
+// generator's densely-sampled centreline (src/world/metroLayout.ts).
 export const METROPOL: TrackDef = {
   id: 'metropol',
-  name: 'METROPOL CITY STREETS',
+  name: 'METRO GRID',
   seed: 8608,
   mood: 'night',
-  points: [
-    [0, 0], [300, 10], [540, 120], [620, 330],
-    [540, 540], [280, 620], [60, 560], [-40, 380],
-    [-60, 160],
-  ],
+  points: [[-200, -200], [200, -200], [200, 200], [-200, 200]],
   sampleSpacing: 2,
   chunkLength: 256,
   spawnIndex: 10,
-  closed: true,   // downtown loop home to the start line
+  closed: true,   // the ring loops home to the start line
   lanes: 4,
-  roadWidth: 18,
-  // Wide band: the skyline rows reach lat ~82 + footprint half-diagonals
-  // (~60 for the scaled city block) → the ribbon must span ±140 or the far
-  // row overhangs into the void. Loop max r ≈ 764 + 140 = 904 < the r=1000
-  // valley-wall band, so the widened ribbon stays inside the world.
-  terrainHalfWidth: 140,
-  corridorHalf: 11.5, // roadWidth/2 + 2.5
-  bankK: 16,                 // city streets barely bank
-  maxBank: (6 * Math.PI) / 180,
-  pinesPerChunk: 0,          // the metropol builder takes over the dressing
+  roadWidth: 10,  // the kit drive width — AI lanes stay ON the road
+  // Wide band: flat ground under everything; the ring (~250 m circumradius)
+  // + margin fits well inside the r=1000 valley-wall band.
+  terrainHalfWidth: 260,
+  corridorHalf: 7.5, // roadWidth/2 + 2.5
+  bankK: 0,                 // completely flat — no banking
+  maxBank: 0,
+  pinesPerChunk: 0,
   rocksPerChunk: 0,
-  terrainAmp: 0,             // flat downtown ground at road level
-  elevAmp: 1.2,              // gentle crests like CITY LIGHTS
-  // Dense urban: the building packs own the roadside band (lat 16-82), so the
-  // vegetation lattice starts beyond them — a sparse outer fringe on the
-  // 90-140 m band reads as city edge, not downtown.
-  vegInnerLat: 90,
-  surfaces: [{ t0: 0, t1: 1, surface: 'wet' }], // rain-slicked downtown
+  terrainAmp: 0,            // flat ground at road level
+  elevAmp: 0,               // no crests
+  vegInnerLat: 90,          // unused: vegetation is gated off (kitRoads)
+  kitRoads: true,           // the kit network draws the surface; no dressing
+  surfaces: [],             // dry — the wet gimmick is gone with the old map
 };
 
 export const TRACKS: Record<string, TrackDef> = {

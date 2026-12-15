@@ -1056,6 +1056,8 @@ export function buildVegetationChunk(
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = 'vegetation';
+  // Kit-road maps (Metro rebuild): "nothing in it" — no vegetation at all.
+  if (def.kitRoads) return group;
   const per = spine.samplesPerChunk();
   const i0 = chunkIndex * per;
   const i1 = Math.min(spine.samples.length - 1, i0 + per);

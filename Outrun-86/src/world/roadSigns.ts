@@ -197,7 +197,8 @@ export function buildRoadSignsChunk(
   def: TrackDef, spine: TrackSpine, chunkIndex: number,
 ): { group: THREE.Group } {
   const group = new THREE.Group();
-  if (!SIGNS_ENABLED || !T) return { group };
+  // Kit-road maps (Metro rebuild): "nothing in it" — no signs, no gantries.
+  if (!SIGNS_ENABLED || !T || def.kitRoads) return { group };
   const per = spine.samplesPerChunk();
   const i0 = chunkIndex * per;
   const i1 = Math.min(spine.samples.length - 1, i0 + per);

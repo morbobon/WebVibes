@@ -41,7 +41,7 @@ const trackOrderOf = (): string[] => Object.keys(TRACKS).filter((id) => id !== '
 const TRACK_TAGLINES: Record<string, string> = {
   mountains: 'ALPINE SWITCHBACKS',
   city: 'NEON GRID AFTER DARK',
-  metropol: 'DOWNTOWN CIRCUIT',
+  metropol: 'THE FLAT CITY CIRCUIT',
   bay: 'COASTLINE RUN',
   highland: 'MOORLAND CANYONS',
   nordic: 'FROZEN PASS',

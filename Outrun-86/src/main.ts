@@ -12,7 +12,7 @@ import { buildHighlandPropsChunk } from './world/highlandProps';
 import { buildNordicPropsChunk } from './world/nordicProps';
 import { buildDesertPropsChunk } from './world/desertProps';
 import { buildDragPropsChunk, loadStripProps } from './world/stripProps';
-import { buildMetropolPropsChunk, loadMetropolProps, metropolCrossLanes } from './world/metropolProps';
+import { loadMetropolProps } from './world/metropolProps';
 import { CrossTrafficFleet } from './ai/crossTraffic';
 import { buildRoadSignsChunk, loadRoadSigns } from './world/roadSigns';
 import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
@@ -278,22 +278,30 @@ async function boot(): Promise<void> {
   const builder: ChunkBuilder = (def, sp, chunkIndex) => {
     const road = buildRoadChunk(def, sp, chunkIndex);
     const terrain = buildTerrainChunk(def, sp, chunkIndex);
-    // Per-track roadside dressing (TDD §4.2 track table).
-    const props = def.id === 'city' ? buildCityPropsChunk(def, sp, chunkIndex)
-      : def.id === 'metropol' ? buildMetropolPropsChunk(def, sp, chunkIndex) // operator GLB skyline (metropolProps)
+    // Per-track roadside dressing (TDD §4.2 track table). Kit-road maps
+    // (Metro rebuild) get nothing: the drive surface IS the kit network
+    // (kitRoads.ts attaches it once per load, M2).
+    const props = def.kitRoads ? { group: new THREE.Group() }
+      : def.id === 'city' ? buildCityPropsChunk(def, sp, chunkIndex)
       : def.id === 'bay' ? buildBayPropsChunk(def, sp, chunkIndex)
       : def.id === 'highland' ? buildHighlandPropsChunk(def, sp, chunkIndex)
       : def.id === 'nordic' ? buildNordicPropsChunk(def, sp, chunkIndex)
       : def.id === 'desert' ? buildDesertPropsChunk(def, sp, chunkIndex)
       : def.id === 'drag' ? buildDragPropsChunk(def, sp, chunkIndex) // strip dressing: buildings + signals (bare strip on asset-pass failure)
       : buildPropsChunk(def, sp, chunkIndex);
+    props.group.name = 'chunk-props'; // M1 test observability (census)
+    road.group.name = 'road-ribbon';  // M1 test observability (kit-road hide)
+    if (def.kitRoads) road.group.visible = false; // the kit network draws the surface
     const group = new THREE.Group();
     group.add(road.group, terrain.group, props.group);
     // Roadside dressing (operator 2026-12-14): sign posts + gantries on every
     // circuit. Rides the boot asset race and falls back to the bare group
-    // when the pack is absent. (The Street Objects Pack street furniture was
-    // removed 2026-12-15 at operator request — 26.9 MB GLB out of the repo.)
-    group.add(buildRoadSignsChunk(def, sp, chunkIndex).group);
+    // when the pack is absent. Kit-road maps stand down (roadSigns gate).
+    // (The Street Objects Pack street furniture was removed 2026-12-15 at
+    // operator request — 26.9 MB GLB out of the repo.)
+    const signs = buildRoadSignsChunk(def, sp, chunkIndex);
+    signs.group.name = 'road-signs'; // M1 test observability (census)
+    group.add(signs.group);
     // Phase 18 — instanced vegetation (grass/trees/bushes/rocks), zone-banded
     // with a seam-safe crossfade; ≤6 instanced draws/chunk. Wind sway is one
     // shared-uniform float write in updateWind (zero per-frame allocations).
@@ -607,9 +615,9 @@ async function boot(): Promise<void> {
   let activeModeId: ModeId = 'mostWanted';
   let mw: MostWanted | null = null;
   let qr: QuickRace | null = null;
-  // Metropol overpass crossing traffic (operator 2026-12-15: "crossing
-  // traffic and different paths around"): one persistent instanced fleet,
-  // dark (group hidden) unless a metropol spine is loaded.
+  // Crossing traffic (operator 2026-12-15): the overpass decks that carried
+  // it are GONE with the Metro rebuild (2026-12-15) — the fleet stays as
+  // lane-less scaffolding (setLanes([]) always; full removal is backlog).
   const crossTraffic = new CrossTrafficFleet(scene);
 
   let traffic: TrafficFleet | null = null;
@@ -1378,9 +1386,8 @@ async function boot(): Promise<void> {
       camera,
     );
     vehicle.setTrack(spine);                // re-seat + standstill on new spawn
-    // Metropol's overpass decks carry crossing traffic (operator 2026-12-15);
-    // every other track runs the fleet dark.
-    crossTraffic.setLanes(def.id === 'metropol' ? metropolCrossLanes(def, spine) : []);
+    // No decks → no crossing lanes anywhere (Metro rebuild removed them).
+    crossTraffic.setLanes([]);
     applyWeather(def.id);
     ring.setCarIndex(vehicle.sampleIndex);
     for (let k = 0; k < 12; k++) ring.update();

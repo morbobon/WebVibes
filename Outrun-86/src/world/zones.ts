@@ -214,9 +214,9 @@ const TABLES: Record<string, Zone[]> = {
     { t0: 0.40, t1: 0.58, kind: 'meadow' }, // the park strip
     { t0: 0.58, t1: 1.00, kind: 'urban' },
   ],
-  // Metropol City Streets: all-urban downtown — concrete ground the whole
-  // loop (the operator's building packs own the roadside band; vegInnerLat
-  // keeps the scatter to the outer fringe).
+  // Metro grid (Metro rebuild 2026-12-15): all-urban — concrete ground the
+  // whole loop. The kit-road map carries no vegetation (kitRoads gate), so
+  // the zone only sets the ground tone.
   metropol: [
     { t0: 0.00, t1: 1.00, kind: 'urban' },
   ],
