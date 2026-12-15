@@ -79,6 +79,30 @@
     pointer-events: none;
   }
   .edit-hint.show { opacity: 1; }
+  /* Edit mode (build S6): ITEM section controls — same monospace/neon look. */
+  .edit-item-row {
+    display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center;
+    margin-bottom: 5px;
+  }
+  .edit-item-row label { display: flex; gap: 4px; align-items: center; }
+  .edit-panel select, .edit-panel button {
+    background: #0c0f16; color: #e8ecf4; border: 1px solid #2a3140;
+    border-radius: 3px; font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .edit-panel select { padding: 1px 2px; max-width: 158px; }
+  .edit-panel button { padding: 2px 8px; color: #9aa4b5; letter-spacing: 0.08em; }
+  .edit-panel button:hover:not(:disabled) { color: #59ffc2; border-color: #59ffc2; }
+  .edit-panel button:disabled { opacity: 0.4; cursor: default; }
+  .edit-item-grid {
+    display: grid; grid-template-columns: 14px 1fr auto; gap: 2px 6px;
+    align-items: center; margin-bottom: 5px; color: #9aa4b5;
+  }
+  .edit-item-grid input[type="range"] { width: 100%; accent-color: #59ffc2; }
+  .edit-item-snaplab {
+    font-size: 9px; color: #5a6472; white-space: nowrap;
+    display: flex; gap: 2px; align-items: center; cursor: pointer;
+  }
+  .edit-item-note { color: #5a6472; font-size: 10px; margin-top: 2px; }
   /* Week 9 — C64 / Synth mode (§3.8): in-car radio widget + pixel cluster. */
   #hud .radio {
     position: absolute; right: 26px; top: 40px; padding: 3px 9px;

@@ -1,0 +1,593 @@
+// src/edit/itemLayer.ts — the placed-item layer (build plan S6; plan §3.6 item
+// model + rotation frames, §3.9 auto/manual place, §3.10 clone/delete, §3.11
+// ghost-move). Records are plain JSON (mapDoc.ItemRecord); scene objects are
+// per-item template clones sharing geo/mat (userData.shared house rule — this
+// layer NEVER disposes shared resources; only ghost-local material clones).
+//
+// Writes round to 2 decimals (§3.12 item-size note), so getItems() JSON
+// round-trips byte-stably and the serialised doc stays ~90 B/item.
+//
+// Rotation frames (§3.6, verbatim): sliders are world-frame XYZ around world
+// up by default; for normal 'terrain' the tilt is applied FIRST and the Y
+// slider rotates around the item's local up (= the terrain normal). Composition:
+// q = qTilt * qEuler(XYZ deg). 'up' and 'default' both align to identity in
+// v1 — every catalog template is authored upright, so "re-level to world up"
+// and "keep the catalog orientation" coincide; the distinction only bites for
+// future tilted templates (the Metro-rebuild kit pieces).
+//
+// Interaction gating (build plan S6): clicks fire only while attached (edit
+// mode), the gate callback says free-fly, and the event reaches the CANVAS —
+// the panels are DOM siblings over the canvas, so panel clicks never arrive
+// here (that IS the "cursor not over a panel" condition). Pointer lock
+// (mouse-look, X key) suppresses clicks: X releases the lock before clicking
+// (§3.2). Ghost follow ignores locked pointers (no cursor position exists).
+import * as THREE from 'three';
+import type { TrackSpine } from '../world/track';
+import { heightAt } from '../world/terrain';
+import type { CatalogTemplate, ItemCatalog } from './itemCatalog';
+import type { ItemNormal, ItemRecord } from './mapDoc';
+
+const r2 = (v: number): number => Math.round(v * 100) / 100; // §3.12 write-time rounding
+const RAD = Math.PI / 180;
+const GHOST_OPACITY = 0.5; // §3.11 "half-transparent ghost copy"
+const SLOPE_E = 6;         // central-difference epsilon — mirrors terrain.ts slopeAt L235
+const RING_MARGIN = 1.5;   // §3.9 ring radius = both footprints + margin
+const RING_ANGLES = 8;     // deterministic first-fit ring (S6 "naive ring"; S7 adds sampling)
+
+export type GhostState = 'idle' | 'moving';
+
+/** §7 transformItem patch — plain JSON in, runtime-validated at the boundary
+ *  (automation callers can send anything). */
+export interface ItemPatch {
+  position?: [number, number, number];
+  rotation?: [number, number, number];
+  scale?: [number, number, number];
+  normal?: ItemNormal;
+  snapTerrain?: boolean;
+}
+
+interface Entry { rec: ItemRecord; obj: THREE.Object3D | null; }
+
+const isVec3 = (v: unknown): v is [number, number, number] =>
+  Array.isArray(v) && v.length === 3 &&
+  v.every((n) => typeof n === 'number' && Number.isFinite(n));
+
+export class ItemLayer {
+  /** Item group — added to the scene once. The name is the headless leak
+   *  probe's handle (test-edit-step6 traverses the scene for it). */
+  readonly root: THREE.Group;
+
+  /** Selection changed (null = deselected). main.ts syncs the panel. */
+  onSelectionChange: ((id: string | null) => void) | null = null;
+  /** Any record/scene mutation (add/remove/transform/clone/commit/setItems). */
+  onChange: (() => void) | null = null;
+
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly canvas: HTMLElement;
+  private readonly catalog: ItemCatalog;
+  private readonly getSpine: () => TrackSpine;
+  /** main.ts gate: edit mode AND free-fly control (§3.2/§3.3). */
+  private readonly gate: () => boolean;
+
+  private readonly entries = new Map<string, Entry>();
+  private readonly order: string[] = [];
+  private nextId = 1;
+  private selectedId: string | null = null;
+  private attachedFlag = false;
+  private hint = 0; // spine window hint for seating (moving-window discipline)
+
+  // Ghost-move state (§3.11).
+  private state: GhostState = 'idle';
+  private ghostId: string | null = null;
+  private ghostObj: THREE.Object3D | null = null;
+  private readonly ghostPos = new THREE.Vector3();
+
+  // Click-to-place state (§3.9 manual path).
+  private placingCatalog: string | null = null;
+  private placingNormal: ItemNormal = 'up';
+
+  // Scratch — zero-alloc house rule on event paths.
+  private readonly ray = new THREE.Raycaster();
+  private readonly ndc = new THREE.Vector2();
+  private readonly v3 = new THREE.Vector3();
+  private readonly qTilt = new THREE.Quaternion();
+  private readonly qEuler = new THREE.Quaternion();
+  private readonly eul = new THREE.Euler();
+  private readonly UP = new THREE.Vector3(0, 1, 0);
+
+  constructor(
+    scene: THREE.Scene, camera: THREE.PerspectiveCamera, canvas: HTMLElement,
+    catalog: ItemCatalog, getSpine: () => TrackSpine, gate: () => boolean,
+  ) {
+    this.scene = scene;
+    this.camera = camera;
+    this.canvas = canvas;
+    this.catalog = catalog;
+    this.getSpine = getSpine;
+    this.gate = gate;
+    this.root = new THREE.Group();
+    this.root.name = 'edit-items';
+    this.root.visible = false; // items ride the edit state only
+    scene.add(this.root);
+  }
+
+  get selected(): string | null { return this.selectedId; }
+  get ghostState(): GhostState { return this.state; }
+  get placing(): string | null { return this.placingCatalog; }
+  /** Listener-attach observable (EditorCam pattern — S2 review finding 1). */
+  get attached(): boolean { return this.attachedFlag; }
+
+  // ── lifecycle ──────────────────────────────────────────────────────────────
+  enter(): void {
+    if (this.attachedFlag) return;
+    this.attachedFlag = true;
+    this.root.visible = true;
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    this.canvas.addEventListener('pointermove', this.onPointerMove);
+    this.canvas.addEventListener('contextmenu', this.onContextMenu);
+  }
+
+  exit(): void {
+    if (!this.attachedFlag) return;
+    this.attachedFlag = false;
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.discardGhost();
+    this.placingCatalog = null;
+    this.select(null);
+    this.clearItems(); // session items die with the state (same rule as editDoc)
+    this.root.visible = false;
+  }
+
+  // ── records ────────────────────────────────────────────────────────────────
+  getItems(): ItemRecord[] {
+    return this.order.map((id) => structuredClone(this.entries.get(id)!.rec));
+  }
+
+  getSelectedRecord(): ItemRecord | null {
+    return this.selectedId ? structuredClone(this.entries.get(this.selectedId)!.rec) : null;
+  }
+
+  private template(catalogId: string): CatalogTemplate | null {
+    return this.catalog.entries().find((t) => t.id === catalogId) ?? null;
+  }
+
+  /** Seated y at (x, z): surfaceAt gives the sample frame; heightAt takes the
+   *  SIGNED lateral in the vegetation.ts L774-782 convention (lat scales the
+   *  side vector) — surfaceAt only returns |lat|, so recompute it here. */
+  private seatY(x: number, z: number): number {
+    const spine = this.getSpine();
+    const hit = spine.surfaceAt(x, z, this.hint);
+    this.hint = hit.index;
+    const sm = spine.samples[hit.index];
+    const lat = (x - sm.x) * sm.sx + (z - sm.z) * sm.sz;
+    return r2(heightAt(x, z, spine.def, lat, sm.bank, sm.elev));
+  }
+
+  private makeRecord(
+    catalogId: string, x: number, z: number,
+    opts?: { normal?: ItemNormal; snapTerrain?: boolean },
+  ): ItemRecord {
+    const rec: ItemRecord = {
+      id: `i${this.nextId++}`,
+      catalog: catalogId,
+      position: [r2(x), 0, r2(z)],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      normal: opts?.normal ?? 'up',
+      snapTerrain: opts?.snapTerrain ?? true,
+      settings: {},
+    };
+    if (rec.snapTerrain) rec.position[1] = this.seatY(x, z);
+    return rec;
+  }
+
+  private spawn(rec: ItemRecord): void {
+    const t = this.template(rec.catalog);
+    // A missing bank keeps the record with obj = null — data survives a late
+    // (or absent) pack; the object appears on the next setItems.
+    const obj = t ? t.build() : null;
+    if (obj) {
+      obj.name = `item:${rec.id}`;
+      this.applyTransform(obj, rec);
+      this.root.add(obj);
+    }
+    this.entries.set(rec.id, { rec, obj });
+    this.order.push(rec.id);
+  }
+
+  add(
+    catalogId: string, pos: [number, number, number],
+    opts?: { normal?: ItemNormal; snapTerrain?: boolean },
+  ): ItemRecord {
+    if (!this.template(catalogId)) throw new Error(`unknown catalog id: ${catalogId}`);
+    const rec = this.makeRecord(catalogId, pos[0], pos[2], opts);
+    if (!rec.snapTerrain) rec.position[1] = r2(pos[1]); // free placement: the caller's y
+    this.spawn(rec);
+    this.onChange?.();
+    return structuredClone(rec);
+  }
+
+  remove(id: string): void {
+    const e = this.entries.get(id);
+    if (!e) throw new Error(`unknown item: ${id}`);
+    if (this.ghostId === id) this.discardGhost(); // no dangling ghost
+    if (e.obj) this.root.remove(e.obj);
+    this.entries.delete(id);
+    this.order.splice(this.order.indexOf(id), 1);
+    if (this.selectedId === id) this.select(null);
+    this.onChange?.();
+  }
+
+  private clearItems(): void {
+    this.discardGhost();
+    for (const id of this.order) {
+      const e = this.entries.get(id);
+      if (e?.obj) this.root.remove(e.obj); // shared geo/mat stay (house rule)
+    }
+    this.entries.clear();
+    this.order.length = 0;
+    this.nextId = 1;
+    this.selectedId = null; // silent: exit/reset path, no callback storm
+  }
+
+  /** doc→layer (enterEdit resume / loadDoc live reload). Unresolvable catalog
+   *  ids keep their record (obj = null) — a late bank repairs on next load. */
+  setItems(records: ItemRecord[]): void {
+    this.clearItems();
+    for (const r of records) {
+      const rec = structuredClone(r);
+      this.spawn(rec);
+      const m = /^i(\d+)$/.exec(rec.id);
+      if (m) this.nextId = Math.max(this.nextId, parseInt(m[1], 10) + 1);
+    }
+    this.onChange?.();
+  }
+
+  // ── transform (§3.6) ───────────────────────────────────────────────────────
+  transform(id: string, patch: ItemPatch): void {
+    const e = this.entries.get(id);
+    if (!e) throw new Error(`unknown item: ${id}`);
+    const rec = e.rec;
+    if (patch.position !== undefined) {
+      if (!isVec3(patch.position)) throw new Error('position must be [x, y, z]');
+      rec.position = [r2(patch.position[0]), r2(patch.position[1]), r2(patch.position[2])];
+      if (rec.snapTerrain) rec.position[1] = this.seatY(rec.position[0], rec.position[2]);
+    }
+    if (patch.rotation !== undefined) {
+      if (!isVec3(patch.rotation)) throw new Error('rotation must be [x, y, z] degrees');
+      rec.rotation = [r2(patch.rotation[0]), r2(patch.rotation[1]), r2(patch.rotation[2])];
+    }
+    if (patch.scale !== undefined) {
+      if (!isVec3(patch.scale) || patch.scale.some((s) => s <= 0)) {
+        throw new Error('scale must be 3 positive numbers');
+      }
+      rec.scale = [r2(patch.scale[0]), r2(patch.scale[1]), r2(patch.scale[2])];
+    }
+    if (patch.normal !== undefined) {
+      const n = patch.normal;
+      if (n !== 'up' && n !== 'terrain' && n !== 'default') {
+        throw new Error(`unknown normal: ${String(n)}`);
+      }
+      rec.normal = n;
+    }
+    if (patch.snapTerrain !== undefined) {
+      rec.snapTerrain = patch.snapTerrain;
+      if (rec.snapTerrain) rec.position[1] = this.seatY(rec.position[0], rec.position[2]);
+    }
+    if (e.obj) this.applyTransform(e.obj, rec);
+    this.onChange?.();
+  }
+
+  private applyTransform(obj: THREE.Object3D, rec: ItemRecord): void {
+    obj.position.set(rec.position[0], rec.position[1], rec.position[2]);
+    this.eul.set(rec.rotation[0] * RAD, rec.rotation[1] * RAD, rec.rotation[2] * RAD, 'XYZ');
+    this.qEuler.setFromEuler(this.eul);
+    if (rec.normal === 'terrain') {
+      this.slopeQuat(rec.position[0], rec.position[2], this.qTilt);
+    } else {
+      this.qTilt.identity(); // 'up' / 'default' — see the header (§3.6 frames)
+    }
+    // Tilt first, then the local-frame XYZ rotation (§3.6: with the tilt,
+    // the Y slider spins around the item's local up = the terrain normal).
+    obj.quaternion.copy(this.qTilt).multiply(this.qEuler);
+    obj.scale.set(rec.scale[0], rec.scale[1], rec.scale[2]);
+  }
+
+  /** Rotation taking world up onto the terrain normal at (x, z) — central
+   *  differences mirroring terrain.ts slopeAt (L232-239, e = 6). */
+  private slopeQuat(x: number, z: number, out: THREE.Quaternion): void {
+    const spine = this.getSpine();
+    const hit = spine.surfaceAt(x, z, this.hint);
+    this.hint = hit.index;
+    const sm = spine.samples[hit.index];
+    const lat = (x - sm.x) * sm.sx + (z - sm.z) * sm.sz;
+    const h = (dx: number, dz: number): number =>
+      heightAt(x + dx, z + dz, spine.def, lat, sm.bank, sm.elev);
+    const dhx = (h(SLOPE_E, 0) - h(-SLOPE_E, 0)) / (2 * SLOPE_E);
+    const dhz = (h(0, SLOPE_E) - h(0, -SLOPE_E)) / (2 * SLOPE_E);
+    this.v3.set(-dhx, 1, -dhz).normalize(); // y = 1 always ⇒ never anti-parallel to UP
+    out.setFromUnitVectors(this.UP, this.v3);
+  }
+
+  // ── selection / clone / ring place (§3.9, §3.10) ──────────────────────────
+  select(id: string | null): void {
+    if (id !== null && !this.entries.has(id)) throw new Error(`unknown item: ${id}`);
+    if (this.selectedId === id) return;
+    this.selectedId = id;
+    this.onSelectionChange?.(id);
+  }
+
+  /** §3.9 ring placement around a host: radius = both footprints + margin,
+   *  deterministic 8-angle first fit against the other items' footprint
+   *  circles. S6 ships the naive ring; S7 adds rejection sampling (corridor
+   *  + slope + footprint). Falls back to angle 0 when every angle clashes. */
+  private ringPlace(
+    host: ItemRecord, catalogId: string,
+    opts: { normal?: ItemNormal; snapTerrain?: boolean; inheritHost: boolean },
+  ): ItemRecord | null {
+    const ht = this.template(host.catalog);
+    const nt = this.template(catalogId);
+    if (!ht || !nt) return null;
+    const radius = ht.footprint + nt.footprint + RING_MARGIN;
+    let x = host.position[0] + radius; // fallback: angle 0 (+X)
+    let z = host.position[2];
+    for (let k = 0; k < RING_ANGLES; k++) {
+      const a = (k / RING_ANGLES) * Math.PI * 2;
+      const cx = host.position[0] + Math.cos(a) * radius;
+      const cz = host.position[2] + Math.sin(a) * radius;
+      if (!this.clashes(cx, cz, nt.footprint, host.id)) { x = cx; z = cz; break; }
+    }
+    const rec = this.makeRecord(catalogId, x, z, opts);
+    if (!rec.snapTerrain) rec.position[1] = host.position[1];
+    if (opts.inheritHost) {
+      rec.rotation = [host.rotation[0], host.rotation[1], host.rotation[2]];
+      rec.scale = [host.scale[0], host.scale[1], host.scale[2]];
+      rec.settings = structuredClone(host.settings);
+    }
+    this.spawn(rec);
+    this.onChange?.();
+    // Boundary contract (ledger: plain JSON out, never internals): callers
+    // get a clone — `spawn` already holds the internal ref (S6 review NIT 1).
+    return structuredClone(rec);
+  }
+
+  private clashes(x: number, z: number, foot: number, exceptId: string): boolean {
+    for (const id of this.order) {
+      if (id === exceptId) continue;
+      const e = this.entries.get(id)!;
+      const other = this.template(e.rec.catalog);
+      const minD = (other?.footprint ?? 1) + foot;
+      const dx = e.rec.position[0] - x;
+      const dz = e.rec.position[2] - z;
+      if (dx * dx + dz * dz < minD * minD) return true;
+    }
+    return false;
+  }
+
+  /** §3.10: clone the selected item, ring-auto-place it (§3.9), and make the
+   *  clone the selection. null = nothing selected (main shows the hint). */
+  cloneSelected(): ItemRecord | null {
+    if (!this.selectedId) return null;
+    const host = this.entries.get(this.selectedId)!.rec;
+    const rec = this.ringPlace(host, host.catalog, {
+      normal: host.normal, snapTerrain: host.snapTerrain, inheritHost: true,
+    });
+    if (rec) this.select(rec.id);
+    return rec;
+  }
+
+  /** §3.9 autoplace: ring the new catalog item around the current selection.
+   *  null = nothing selected (the panel falls back to click-to-place). */
+  addAroundSelection(catalogId: string, normal: ItemNormal): ItemRecord | null {
+    if (!this.selectedId) return null;
+    const host = this.entries.get(this.selectedId)!.rec;
+    return this.ringPlace(host, catalogId, {
+      normal, snapTerrain: true, inheritHost: false,
+    });
+  }
+
+  // ── ghost-move (§3.11) ─────────────────────────────────────────────────────
+  /** Start (or continue) the ghost move. With `pos`, the ghost jumps there
+   *  immediately — the headless test seam (no mouse needed). false = nothing
+   *  selected. */
+  moveSelected(pos?: [number, number]): boolean {
+    if (this.state === 'moving') {
+      if (pos) this.ghostTo(pos[0], pos[1]);
+      return true;
+    }
+    if (!this.selectedId) return false;
+    const e = this.entries.get(this.selectedId)!;
+    if (!e.obj) return false; // bank absent: nothing to ghost
+    this.discardGhost();
+    // Clone shares the geo (clone(true)); materials are cloned below — §3.11
+    // "clone materials, never touch the shared ones".
+    const g = e.obj.clone(true);
+    g.name = 'ghost';
+    g.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const fix = (mat: THREE.Material): THREE.Material => {
+        const gm = mat.clone();
+        gm.transparent = true;
+        gm.opacity = GHOST_OPACITY;
+        return gm;
+      };
+      m.material = Array.isArray(m.material) ? m.material.map(fix) : fix(m.material);
+    });
+    this.ghostPos.set(e.rec.position[0], e.rec.position[1], e.rec.position[2]);
+    g.position.copy(this.ghostPos);
+    g.quaternion.copy(e.obj.quaternion);
+    g.scale.copy(e.obj.scale);
+    this.ghostObj = g;
+    this.ghostId = e.rec.id;
+    this.state = 'moving';
+    this.scene.add(g); // NOT root: root.children stays the item set (leak probe)
+    // The test seam: with `pos`, the ghost jumps there immediately — in BOTH
+    // branches (spawn + continue), or a fresh move would commit the original.
+    if (pos) this.ghostTo(pos[0], pos[1]);
+    return true;
+  }
+
+  private ghostTo(x: number, z: number): void {
+    if (!this.ghostObj || !this.ghostId) return;
+    const e = this.entries.get(this.ghostId);
+    if (!e) return;
+    // Snap-terrain items ride the seated surface; free items keep their y
+    // (horizontal move only).
+    const y = e.rec.snapTerrain ? this.seatY(x, z) : this.ghostPos.y;
+    this.ghostPos.set(r2(x), y, r2(z));
+    this.ghostObj.position.copy(this.ghostPos);
+  }
+
+  /** Left-click commit (§3.11): the original moves to the ghost pos. */
+  commitMove(): void {
+    if (this.state !== 'moving' || !this.ghostId) return;
+    const e = this.entries.get(this.ghostId);
+    if (e) {
+      e.rec.position = [this.ghostPos.x, this.ghostPos.y, this.ghostPos.z];
+      if (e.rec.snapTerrain) {
+        e.rec.position[1] = this.seatY(e.rec.position[0], e.rec.position[2]);
+      }
+      if (e.obj) this.applyTransform(e.obj, e.rec);
+    }
+    this.discardGhost();
+    this.onChange?.();
+  }
+
+  /** Right-click cancel (§3.11): ghost discarded, original untouched. */
+  cancelMove(): void {
+    if (this.state !== 'moving') return;
+    this.discardGhost();
+  }
+
+  private discardGhost(): void {
+    if (this.ghostObj) {
+      this.scene.remove(this.ghostObj);
+      // Ghost-local material clones are ours to dispose; the shared geo/mat
+      // are NOT (userData.shared rule).
+      this.ghostObj.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh || !m.material) return;
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of mats) mat.dispose();
+      });
+      this.ghostObj = null;
+    }
+    this.ghostId = null;
+    this.state = 'idle';
+  }
+
+  // ── click-to-place (§3.9 manual path) ──────────────────────────────────────
+  armPlace(catalogId: string, normal: ItemNormal): void {
+    if (!this.template(catalogId)) throw new Error(`unknown catalog id: ${catalogId}`);
+    this.discardGhost(); // placement and ghost-move are mutually exclusive
+    this.placingCatalog = catalogId;
+    this.placingNormal = normal;
+  }
+
+  disarmPlace(): void { this.placingCatalog = null; }
+
+  // ── pointer plumbing (canvas-targeted; see the header for the gating) ─────
+  private rayAt(e: { clientX: number; clientY: number }): boolean {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    this.ndc.set(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.ray.setFromCamera(this.ndc, this.camera);
+    return true;
+  }
+
+  /** Raycast the items only (root.children, recursive). The ghost lives on
+   *  the scene, terrain can never occlude a pick. null = miss → deselect. */
+  private pickItem(e: PointerEvent): string | null {
+    if (!this.rayAt(e)) return null;
+    const hits = this.ray.intersectObjects(this.root.children, true);
+    for (const h of hits) {
+      for (let o: THREE.Object3D | null = h.object; o; o = o.parent) {
+        if (o.name.startsWith('item:')) return o.name.slice('item:'.length);
+      }
+    }
+    return null;
+  }
+
+  /** World (x, z) under the cursor: raycast the scene with the item layer and
+   *  the ghost excluded; on a miss, fall back to the §3.11 spine-surface
+   *  projection (nearest sample frame + lateral, seated through heightAt by
+   *  the caller). null = skyward ray with no ground crossing. */
+  private surfacePoint(e: PointerEvent): [number, number] | null {
+    if (!this.rayAt(e)) return null;
+    const hits = this.ray.intersectObjects(this.scene.children, true);
+    for (const h of hits) {
+      if (!h.object.visible) continue;
+      let skip = false;
+      for (let o: THREE.Object3D | null = h.object; o; o = o.parent) {
+        if (o === this.root || o === this.ghostObj) { skip = true; break; }
+      }
+      if (!skip) return [h.point.x, h.point.z];
+    }
+    const o = this.ray.ray.origin;
+    const d = this.ray.ray.direction;
+    if (d.y >= -0.02) return null; // no ground crossing: keep the last pos
+    let t = (0 - o.y) / d.y; // first pass: the y = 0 plane
+    let px = o.x + d.x * t;
+    let pz = o.z + d.z * t;
+    const spine = this.getSpine();
+    // Two refinement passes against the terrain field, then the spine-frame
+    // projection: keep the lateral, re-seat along the nearest sample.
+    for (let k = 0; k < 2; k++) {
+      const hit = spine.surfaceAt(px, pz, this.hint);
+      this.hint = hit.index;
+      const sm = spine.samples[hit.index];
+      const lat = (px - sm.x) * sm.sx + (pz - sm.z) * sm.sz;
+      const h = heightAt(px, pz, spine.def, lat, sm.bank, sm.elev);
+      t = (h - o.y) / d.y;
+      px = o.x + d.x * t;
+      pz = o.z + d.z * t;
+    }
+    const hit = spine.surfaceAt(px, pz, this.hint);
+    this.hint = hit.index;
+    const sm = spine.samples[hit.index];
+    const lat = (px - sm.x) * sm.sx + (pz - sm.z) * sm.sz;
+    return [sm.x + sm.sx * lat, sm.z + sm.sz * lat];
+  }
+
+  private readonly onPointerDown = (e: PointerEvent): void => {
+    if (!this.attachedFlag || !this.gate()) return;
+    if (document.pointerLockElement) return; // mouse-look: X releases first (§3.2)
+    if (e.button !== 0) return;
+    if (this.placingCatalog) {
+      const p = this.surfacePoint(e);
+      if (p) {
+        const cat = this.placingCatalog;
+        const normal = this.placingNormal;
+        this.disarmPlace();
+        const rec = this.add(cat, [p[0], 0, p[1]], { normal });
+        this.select(rec.id);
+      }
+      return;
+    }
+    if (this.state === 'moving') { this.commitMove(); return; } // left-click commits
+    this.select(this.pickItem(e)); // miss → deselect (§3.10)
+  };
+
+  private readonly onPointerMove = (e: PointerEvent): void => {
+    if (!this.attachedFlag || this.state !== 'moving') return;
+    if (document.pointerLockElement) return; // locked: no cursor position to follow
+    const p = this.surfacePoint(e);
+    if (p) this.ghostTo(p[0], p[1]);
+  };
+
+  private readonly onContextMenu = (e: MouseEvent): void => {
+    if (!this.attachedFlag) return;
+    if (this.state === 'moving' || this.placingCatalog) {
+      e.preventDefault(); // the browser menu loses to the interaction (§3.11)
+      if (this.state === 'moving') this.cancelMove();
+      this.disarmPlace();
+    }
+  };
+}

@@ -23,9 +23,10 @@ import { SkyRig, type MoodId } from './render/sky';
 import { RenderKit } from './render/renderer';
 import { EditorCam, type EditorControlMode } from './edit/editorCam';
 import { ItemCatalog } from './edit/itemCatalog';
+import { ItemLayer } from './edit/itemLayer';
 import {
   docForTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
-  starterMapDoc, storeDoc, type MapDoc,
+  starterMapDoc, storeDoc, type ItemNormal, type ItemRecord, type MapDoc,
 } from './edit/mapDoc';
 import { ChaseCam } from './render/cameraRig';
 import { Loop, STEP } from './core/loop';
@@ -124,6 +125,56 @@ async function boot(): Promise<void> {
     // contract honest for any future locked-hover path.
     if (document.pointerLockElement) document.exitPointerLock();
   };
+  // Edit mode (S6): the placed-item layer + the ITEM panel wiring. The gate
+  // closure reads `mode`/`editorCam.controlMode` at EVENT time (both long
+  // initialised before any pointer event can land); the canvas is the
+  // listener target, which doubles as the "cursor not over a panel"
+  // condition — the panels are DOM siblings over the canvas, so their
+  // clicks never reach it.
+  const itemLayer = new ItemLayer(
+    scene, camera, kit.renderer.domElement, itemCatalog, () => spine,
+    () => mode === 'edit' && editorCam.controlMode === 'free',
+  );
+  const syncItemPanel = (): void => {
+    editPanels.setSelection(itemLayer.getSelectedRecord());
+    editPanels.setMoving(itemLayer.ghostState === 'moving');
+  };
+  itemLayer.onSelectionChange = syncItemPanel;
+  itemLayer.onChange = syncItemPanel;
+  editPanels.onSectionToggle = (panel, name, open) => {
+    // §8: the catalog dropdown rebuilds when the ITEM section opens —
+    // late-resolving banks simply show up on the next rebuild.
+    if (panel === 'map' && name === 'item' && open) editPanels.refreshItemCatalog();
+  };
+  editPanels.wireItemSection({
+    catalogEntries: () =>
+      itemCatalog.entries().map(({ id, category, label }) => ({ id, category, label })),
+    onAdd: (catalogId, normal, autoplace) => {
+      const n: ItemNormal = normal === 'terrain' || normal === 'default' ? normal : 'up';
+      if (autoplace && itemLayer.selected) {
+        // §3.9: checked + a selection → ring-place around it. The only null
+        // path left is a missing catalog template (S6 review NIT 2 — the
+        // hint must not claim "no selection" when there IS one).
+        if (!itemLayer.addAroundSelection(catalogId, n)) {
+          editPanels.showHint('Item template unavailable');
+        }
+      } else {
+        itemLayer.armPlace(catalogId, n); // §3.9 manual path: click to place
+        editPanels.showHint('Click to place — right-click cancels');
+      }
+    },
+    onClone: () => {
+      if (!itemLayer.cloneSelected()) editPanels.showHint('Select an item to clone');
+    },
+    onMove: () => {
+      if (itemLayer.ghostState === 'moving') { itemLayer.commitMove(); return; }
+      if (!itemLayer.moveSelected()) editPanels.showHint('Select an item to move');
+    },
+    onTransform: (patch) => {
+      const id = itemLayer.selected;
+      if (id) itemLayer.transform(id, patch);
+    },
+  });
   reflectUniforms.tReflect.value = kit.reflectTexture; // phase 14 wet-road mirror RT
   reflectUniforms.tSsr.value = kit.ssrTexture; // phase 17 SSR march target
   window.addEventListener('resize', () => kit.resize());
@@ -717,6 +768,8 @@ async function boot(): Promise<void> {
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
       editDoc = docForTrack(spine.def, loadSlots()); // S4: resume own slot or build fresh
       editPanels.show();          // the two floating panels ride the edit state
+      itemLayer.enter();          // S6: canvas listeners + root visibility ride the state
+      itemLayer.setItems(editDoc.items); // S4 resume: the doc's items rebuild the layer
       editRingHint = vehicle.sampleIndex;
       mode = 'edit';
     });
@@ -733,6 +786,7 @@ async function boot(): Promise<void> {
     fade.dip(() => {
       editPending = false;
       editorCam.exit(); // drop the edit listeners + any pointer lock
+      itemLayer.exit(); // S6: drop the layer listeners, ghost + session items
       editPanels.hide();
       titleToMenu();
     }); // re-enters title + attract fleet
@@ -748,6 +802,14 @@ async function boot(): Promise<void> {
     if (e.code === 'F2') { if (mode === 'edit') exitEdit(); else enterEdit(); return; }
     if (mode === 'edit') {
       if (e.code === 'Escape' && !document.pointerLockElement) exitEdit();
+      // §3.10 (S6): C clones the selection (hint when nothing is selected),
+      // Delete/Backspace removes it. e.repeat guards the clone spam.
+      else if (!e.repeat && e.code === 'KeyC') {
+        if (!itemLayer.cloneSelected()) editPanels.showHint('Select an item to clone');
+      } else if (!e.repeat && (e.code === 'Delete' || e.code === 'Backspace')) {
+        const id = itemLayer.selected;
+        if (id) itemLayer.remove(id);
+      }
       return;
     }
     if (e.code === 'Escape' || e.code === 'KeyP') { togglePause(); return; }
@@ -1292,6 +1354,7 @@ async function boot(): Promise<void> {
        *  name (§3.12 — the panel catches and shows the message in S11). */
       saveDoc: (): string => {
         if (!editDoc) throw new Error('no map document (enter edit mode first)');
+        editDoc.items = itemLayer.getItems(); // S6: layer → doc before serialising
         const dup = findDuplicateName(editDoc, loadSlots());
         if (dup) throw new Error(`duplicate map name: ${dup}`);
         storeDoc(editDoc);
@@ -1315,7 +1378,8 @@ async function boot(): Promise<void> {
         const res = parseMapDoc(json, taken);
         if (!res.ok) return { ok: false, error: res.error };
         editDoc = res.doc;
-        storeDoc(res.doc); // S4: load also writes the slot (track/items application lands in later steps)
+        itemLayer.setItems(res.doc.items); // S6: doc → layer (live reload)
+        storeDoc(res.doc); // S4: load also writes the slot (track application lands in S10/S11)
         return { ok: true };
       },
       /** S4 test hook (additive, §7-adjacent): the §3.4 starter factory,
@@ -1324,6 +1388,31 @@ async function boot(): Promise<void> {
       /** S5 (plan §7): the placeable-item catalog — plain descriptors only. */
       catalog: (): { id: string; category: string; label: string }[] =>
         itemCatalog.entries().map(({ id, category, label }) => ({ id, category, label })),
+      /** S6 (plan §7 + ledger): the placed-item layer. Strict id semantics —
+       *  addItem/transformItem/removeItem/select throw on unknown ids. */
+      addItem: (catalogId: string, pos: [number, number, number]): string =>
+        itemLayer.add(catalogId, pos).id,
+      transformItem: (id: string, patch: {
+        position?: [number, number, number]; rotation?: [number, number, number];
+        scale?: [number, number, number]; normal?: ItemNormal; snapTerrain?: boolean;
+      }): void => { itemLayer.transform(id, patch); },
+      removeItem: (id: string): void => { itemLayer.remove(id); },
+      getItems: (): ItemRecord[] => itemLayer.getItems(),
+      select: (id: string | null): void => { itemLayer.select(id); },
+      getSelected: (): string | null => itemLayer.selected,
+      cloneSelected: (): ItemRecord | null => {
+        const rec = itemLayer.cloneSelected();
+        if (!rec) editPanels.showHint('Select an item to clone'); // §3.10
+        return rec;
+      },
+      moveSelected: (pos?: [number, number]): boolean => {
+        const ok = itemLayer.moveSelected(pos);
+        if (!ok) editPanels.showHint('Select an item to move');
+        return ok;
+      },
+      commitMove: (): void => { itemLayer.commitMove(); },
+      cancelMove: (): void => { itemLayer.cancelMove(); },
+      getGhostState: (): 'idle' | 'moving' => itemLayer.ghostState,
     },
     get mw() { return mw; },
     get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },
