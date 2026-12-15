@@ -78,6 +78,15 @@ export class Hud {
     this.radioEl.classList.toggle('on', on);
   }
 
+  /** Edit mode (build S1): the always-on chrome (fps readout + radio widget)
+   *  belongs to the gameplay states only — the editor hides it, and the radio
+   *  must not stay clickable while invisible (its click writes the save, the
+   *  R1-3 hazard). House `.off` pattern; index.html kills its pointer-events. */
+  setChrome(visible: boolean): void {
+    this.fpsEl.classList.toggle('off', !visible);
+    this.radioEl.classList.toggle('off', !visible);
+  }
+
   /** C64 mode: vector gauges swap out for the pixel canvas cluster (§3.8 #2). */
   setPixelGauges(on: boolean): void {
     this.pixelMode = on;

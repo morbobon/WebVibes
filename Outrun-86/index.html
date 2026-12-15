@@ -37,6 +37,9 @@
   /* .off must beat the per-widget .show rules (C64 mode hides vector gauges
      while the race cluster is live): !important keeps it a one-line rule. */
   #hud .off { opacity: 0 !important; }
+  /* An .off radio widget must not swallow clicks while invisible (edit mode
+     hides the chrome; its click would write the save — R1-3 hazard). */
+  #hud .radio.off { pointer-events: none; }
   /* Week 9 — C64 / Synth mode (§3.8): in-car radio widget + pixel cluster. */
   #hud .radio {
     position: absolute; right: 26px; top: 40px; padding: 3px 9px;

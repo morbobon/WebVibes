@@ -407,7 +407,9 @@ async function boot(): Promise<void> {
   };
 
   // ── title ↔ mode state machine (§3.7 / §6) ────────────────────────────────
-  let mode: 'title' | 'drive' | 'result' = 'title';
+  // 'edit' (docs/edit-mode-plan.md §3.1): top-level editor state beside the
+  // race states — NOT a ModeId (the mode registry stays race-only).
+  let mode: 'title' | 'drive' | 'result' | 'edit' = 'title';
   let activeModeId: ModeId = 'mostWanted';
   let mw: MostWanted | null = null;
   let qr: QuickRace | null = null;
@@ -433,6 +435,17 @@ async function boot(): Promise<void> {
     // The menu rides sunset on every track (titleMood), so the attract
     // fleet's head pools open at spawn; applyMood re-gates on every switch.
     titleTraffic?.setLightsOn(true);
+  };
+  // Edit mode (build S1): traffic-only ambience fleet — the title pattern
+  // (built WITHOUT a vehicle ref so the parked hero never takes bump
+  // impulses), lights gated off for the clear-weather editor session.
+  let editTraffic: TrafficFleet | null = null;
+  const spawnEditTraffic = (): void => {
+    editTraffic?.dispose();
+    editTraffic = spine.def.id === 'drag'
+      ? null
+      : new TrafficFleet(scene, spine, { physics, civvyCount: TITLE_CIVVIES, groundCheck: (ch) => ring.hasChunk(ch) });
+    editTraffic?.setLightsOn(false);
   };
   let mp: MPClient | null = null;
   let tt: TimeTrial | null = null;
@@ -489,6 +502,7 @@ async function boot(): Promise<void> {
     applyWeather(spine.def.id); // phase 24: the race restores its track weather
     setDocTitle();
     hud.setGameplay(true);
+    hud.setChrome(true); // the race restores the chrome (edit mode hid it)
     hud.banner(null);
     hud.hideResults();
     car.idleBob(null);
@@ -612,6 +626,7 @@ async function boot(): Promise<void> {
     siren?.stop();
     mode = 'title';
     hud.setGameplay(false);
+    hud.setChrome(true);
     hud.banner(null);
     applyMood(titleMood());          // phase 24: sunset menu look on every track
     applyWeather(spine.def.id);      // → clear sky (title branch)
@@ -646,8 +661,58 @@ async function boot(): Promise<void> {
     onQuit: () => { paused = false; pauseMenu.hide(); backToTitle(); },
   });
 
+  // ── Edit mode (docs/edit-mode-plan.md §3.1; build S1) ──────────────────────
+  // F2 toggles in/out of any state. Exit always lands on the TITLE: a race
+  // torn down on entry cannot be resumed, so "return to drive" is not a v1
+  // option (build-plan S1 decision). The cut rides fade.dip like every state
+  // change; `editPending` is the synchronous guard against mashed F2 (the dip
+  // swap is deferred 450 ms, so `mode` alone cannot guard re-entry).
+  let editPending = false;
+  let editRingHint = 0; // moving-window hint for the camera-follow ring index
+  const enterEdit = (): void => {
+    if (mode === 'edit' || editPending) return;
+    editPending = true;
+    fade.dip(() => {
+      editPending = false;
+      teardownModes();                       // race state dies on entry (§3.17)
+      paused = false; pauseMenu.hide();
+      engine?.stop(); siren?.stop();
+      titleTraffic?.dispose(); titleTraffic = null; // the edit fleet replaces it
+      title.exit();                          // hide the title overlay
+      hud.setGameplay(false);
+      hud.setChrome(false); // the editor is not a gameplay state: no fps/radio chrome
+      hud.banner(null);
+      car.idleBob(null);
+      car.group.visible = false;             // traffic-only world
+      weather.setWeather('none', 0);         // clear weather on entry (§3.16)
+      spawnEditTraffic();
+      editRingHint = vehicle.sampleIndex;
+      mode = 'edit';
+    });
+  };
+  const exitEdit = (): void => {
+    // Symmetric re-entry guard (review finding 1): mode stays 'edit' for the
+    // whole 450 ms dip, so a mashed F2/Escape would re-run exitEdit and the
+    // dip's busy-skip would fire titleToMenu unmasked + twice.
+    if (mode !== 'edit' || editPending) return;
+    editPending = true;
+    editTraffic?.dispose();
+    editTraffic = null;
+    fade.dip(() => { editPending = false; titleToMenu(); }); // re-enters title + attract fleet
+  };
+
   window.addEventListener('keydown', (e) => {
     if (credits.isOpen) return; // Week 13: the credits overlay owns the keyboard
+    // Edit mode (S1): F2 toggles in/out from any state. While in edit, every
+    // other key is inert — Escape/KeyP (pause), KeyL (livery), Digit9 (C64)
+    // and KeyM (song — it WRITES the save via patchSave, the R1-3 hazard) are
+    // all dead here. Esc exits only when pointer lock is not holding the
+    // first press: the browser consumes Esc to release the lock (plan §3.1).
+    if (e.code === 'F2') { if (mode === 'edit') exitEdit(); else enterEdit(); return; }
+    if (mode === 'edit') {
+      if (e.code === 'Escape' && !document.pointerLockElement) exitEdit();
+      return;
+    }
     if (e.code === 'Escape' || e.code === 'KeyP') { togglePause(); return; }
     if (e.code === 'Digit9') { setC64(!saveData.c64); return; } // §3.8 easter egg
     // Phase 21: cycle the hero livery (rosso → gunmetal → bianco). Restyle is
@@ -857,6 +922,25 @@ async function boot(): Promise<void> {
         if (fi >= 0) { ring.setCarIndex(fi); ring.update(); }
         return;
       }
+      if (mode === 'edit') {
+        // Edit mode (S1): traffic-only ambience, no player sim. The parked
+        // hero feeds the same standstill snapshot the title branch uses.
+        const tp = vehicle.chassis.translation();
+        playerPos.set(tp.x, tp.y, tp.z);
+        const ts = spine.samples[vehicle.sampleIndex];
+        trafficPlayer.arc = ts.s;
+        trafficPlayer.lateral = (playerPos.x - ts.x) * ts.sx + (playerPos.z - ts.z) * ts.sz;
+        trafficPlayer.speed = 0;
+        physics.step();
+        editTraffic?.update(dt, trafficPlayer, editTraffic.followArc());
+        crossTraffic.update(dt);
+        // Ring follows the editor camera focus (S1: the parked camera is the
+        // proxy — S2 swaps in EditorCam.focusPoint()).
+        editRingHint = spine.nearestIndex(camera.position.x, camera.position.z, editRingHint);
+        ring.setCarIndex(editRingHint);
+        ring.update();
+        return;
+      }
       if (paused) return; // Week 11: sim frozen behind the pause panel
       if (input.consumeReset()) {
         vehicle.reset();
@@ -938,6 +1022,8 @@ async function boot(): Promise<void> {
       // step (which held still between steps while the hero shell moved).
       traffic?.render(alpha);
       titleTraffic?.render(alpha);
+      editTraffic?.render(alpha); // S1 review finding 2: the sim pass only queues;
+                                  // instance matrices ride render() (traffic.ts)
       crossTraffic.render(alpha);
       qr?.renderRivals(alpha);
       mw?.render(alpha);
@@ -946,6 +1032,8 @@ async function boot(): Promise<void> {
       if (mode === 'title') {
         car.idleBob(title.elapsed); // §3.7 suspension breathing
         title.update(frameDt);      // owns the camera while active
+      } else if (mode === 'edit') {
+        // S1: camera parked (the title pose persists); S2 installs EditorCam.
       } else {
         cam.update(frameDt, car.renderPos, car.renderYaw, car.speed);
       }
@@ -965,8 +1053,10 @@ async function boot(): Promise<void> {
       // (title), so it is safe to call every frame regardless of mode.
       kit.updateFx(frameDt, vehicle, camera.position, car.renderYaw);
 
-      // audio: engine RPM/load/wind; siren only in the pursuit (§5.2)
-      if (mode !== 'title' && engine) {
+      // audio: engine RPM/load/wind; siren only in the pursuit (§5.2).
+      // Edit mode is excluded (S1): the editor is a silent traffic diorama —
+      // no engine RPM under the fly cam.
+      if (mode !== 'title' && mode !== 'edit' && engine) {
         const rpm01 = THREE.MathUtils.clamp(Math.abs(car.speed) / 70, 0, 1);
         engine.update(rpm01, input.throttle ? 1 : 0.35, rpm01);
         // Phase 18 — exhaust-tip heat glow tracks engine load (throttle + revs);
@@ -983,8 +1073,8 @@ async function boot(): Promise<void> {
 
       ring.update();
 
-      // HUD cluster per mode
-      if (mode !== 'title') {
+      // HUD cluster per mode (edit excluded — S1: no race HUD in the editor)
+      if (mode !== 'title' && mode !== 'edit') {
         if (mw) {
           hud.setHeat(mw.result === null ? mw.heat : null);
           hud.setLap(null);
@@ -1060,8 +1150,10 @@ async function boot(): Promise<void> {
       }
 
       // C64 cluster (TDD §3.8 #2): pixel gauges replace the vector ones.
-      gauges.setVisible(saveData.c64 && mode !== 'title');
-      if (saveData.c64 && mode !== 'title') {
+      // Edit excluded (S1): a persisted c64 save must not paint gauges over
+      // the editor.
+      gauges.setVisible(saveData.c64 && mode !== 'title' && mode !== 'edit');
+      if (saveData.c64 && mode !== 'title' && mode !== 'edit') {
         const clock = qr ? qr.clock : tt && mode === 'drive' ? tt.clock : 0;
         gauges.draw({
           speedKmh: Math.round(Math.abs(car.speed) * 3.6),
@@ -1142,6 +1234,14 @@ async function boot(): Promise<void> {
     get traffic() { return traffic; }, get mp() { return mp; },
     /** Phase 24: the title attract fleet (null outside the title). */
     get titleTraffic() { return titleTraffic; },
+    /** Edit mode (S1): enter/exit + fleet handle. `editor` is the growing
+     *  automation surface (plan §7) — one entry per build step. */
+    enterEdit, exitEdit,
+    get editTraffic() { return editTraffic; },
+    editor: {
+      enter: (): void => { enterEdit(); },
+      exit: (): void => { exitEdit(); },
+    },
     get mw() { return mw; },
     get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },
     get spine() { return spine; }, get ring() { return ring; },

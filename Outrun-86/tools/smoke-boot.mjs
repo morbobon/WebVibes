@@ -16,8 +16,17 @@ const browser = await puppeteer.launch({
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 720 });
 const errors = [];
-page.on('pageerror', (e) => errors.push(String(e)));
-page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+const record = (text) => {
+  if (/favicon/i.test(text)) return; // benign: the repo has no favicon file
+  errors.push(text);
+};
+page.on('pageerror', (e) => record(String(e)));
+page.on('console', (m) => {
+  if (m.type() !== 'error') return;
+  if (/^Failed to load resource/i.test(m.text())) return; // URL carries the truth (response listener)
+  record(m.text());
+});
+page.on('response', (r) => { if (r.status() >= 400) record(`HTTP ${r.status()} ${r.url()}`); });
 await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
 await page.waitForFunction(
   () => window.__outrun && window.__outrun.title && !document.getElementById('loading'),
