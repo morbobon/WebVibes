@@ -43,6 +43,12 @@ import type { TrackSpine } from './track';
 // ~1.2 m), faces aimed at the road (−side). Nothing on the centerline.
 // Deterministic mulberry32 per chunk (house seed pattern).
 
+// Operator 2026-12-15: "roadsigns need to be hidden for now" — the shoulder
+// posts are OFF. The flag skips the boot GLB fetch AND the chunk builder; the
+// pack stays staged under public/models/props/signs/ so re-enabling is a
+// one-line flip.
+const SIGNS_ENABLED = false;
+
 /** One dedup group's instanced template: merged geometry + material. */
 interface SignTemplate {
   geo: THREE.BufferGeometry;
@@ -175,6 +181,7 @@ async function loadSigns(): Promise<SignBank | null> {
 
 /** Boot-time load; never rejects. Rides the 3.5 s world-asset cap in main.ts. */
 export function loadRoadSigns(): Promise<void> {
+  if (!SIGNS_ENABLED) return Promise.resolve(); // hidden: skip the fetch entirely
   loading ??= (async () => {
     T = await loadSigns();
   })();
@@ -190,7 +197,7 @@ export function buildRoadSignsChunk(
   def: TrackDef, spine: TrackSpine, chunkIndex: number,
 ): { group: THREE.Group } {
   const group = new THREE.Group();
-  if (!T) return { group };
+  if (!SIGNS_ENABLED || !T) return { group };
   const per = spine.samplesPerChunk();
   const i0 = chunkIndex * per;
   const i1 = Math.min(spine.samples.length - 1, i0 + per);
