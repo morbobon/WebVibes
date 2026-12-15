@@ -1,0 +1,22 @@
+{
+  "id": "sketchfab/modular-roads",
+  "kind": "models",
+  "name": "Modular Roads",
+  "source": "sketchfab",
+  "source_id": "modular-roads",
+  "source_url": "https://sketchfab.com/3d-models/modular-roads-c1904cc6c65d4059a7a30eac9151350e",
+  "licence": "CC-BY-4.0 (unverified)",
+  "licence_note": "Sketchfab download (operator-provided 2026-12-15); the glTF extras inside the file state CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/) by Mexnikt — licence not re-verified on Sketchfab",
+  "author": "Mexnikt",
+  "retrieved": null,
+  "tags": ["road", "intersection", "guardrail", "urban"],
+  "fetched": [],
+  "files": [
+    {
+      "path": "modular-roads.glb",
+      "bytes": 4978020,
+      "sha256": "052472442deb58d6933cd7289aefaf2e6c8226a2178598100142d21366df9978",
+      "sha256_from": "computed"
+    }
+  ]
+}

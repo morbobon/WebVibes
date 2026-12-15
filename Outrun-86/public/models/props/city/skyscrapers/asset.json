@@ -1,0 +1,22 @@
+{
+  "id": "local/skyscrapers-fbx",
+  "kind": "models",
+  "name": "Skyscrapers (7 towers)",
+  "source": "local",
+  "source_id": "skyscrapers-fbx",
+  "source_url": null,
+  "licence": "unknown (operator-provided)",
+  "licence_note": "Binary FBX supplied by the operator 2026-12-15 (C:\\git\\Assets\\models\\Skyscrapers.fbx, Kaydara FBX Binary); no provenance file shipped with it. Converted to GLB in Blender 5.3 (tools/convert_fbx_glb.py) with 0.35 decimation (250k -> 104k verts) to fit the 24 MB asset cap. Flagged for operator review.",
+  "author": null,
+  "retrieved": null,
+  "tags": ["building", "skyscraper", "skyline", "metropol"],
+  "fetched": [],
+  "files": [
+    {
+      "path": "skyscrapers.glb",
+      "bytes": 8377372,
+      "sha256": "d2ac837e54c3454f495295a71051fd55cbded09c8d02cd5fe7ffe64fe304103e",
+      "sha256_from": "computed"
+    }
+  ]
+}

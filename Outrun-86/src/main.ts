@@ -12,6 +12,8 @@ import { buildHighlandPropsChunk } from './world/highlandProps';
 import { buildNordicPropsChunk } from './world/nordicProps';
 import { buildDesertPropsChunk } from './world/desertProps';
 import { buildDragPropsChunk, loadStripProps } from './world/stripProps';
+import { buildMetropolPropsChunk, loadMetropolProps, metropolCrossLanes } from './world/metropolProps';
+import { CrossTrafficFleet } from './ai/crossTraffic';
 import { buildRoadSignsChunk, loadRoadSigns } from './world/roadSigns';
 import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
 import { updateOcean } from './render/shaders/ocean';
@@ -70,7 +72,7 @@ async function boot(): Promise<void> {
   // a slow/failed fetch leaves the strip bare (its builder falls back to the
   // empty group), never stalls the title.
   await Promise.race([
-    Promise.all([loadWorldProps(), loadStripProps(), loadRoadSigns()]),
+    Promise.all([loadWorldProps(), loadStripProps(), loadRoadSigns(), loadMetropolProps()]),
     new Promise((r) => setTimeout(r, 3500)),
   ]);
   // Phase 22: Poly Haven road scan (operator: "make it realistic" + the
@@ -115,6 +117,7 @@ async function boot(): Promise<void> {
     const terrain = buildTerrainChunk(def, sp, chunkIndex);
     // Per-track roadside dressing (TDD §4.2 track table).
     const props = def.id === 'city' ? buildCityPropsChunk(def, sp, chunkIndex)
+      : def.id === 'metropol' ? buildMetropolPropsChunk(def, sp, chunkIndex) // operator GLB skyline (metropolProps)
       : def.id === 'bay' ? buildBayPropsChunk(def, sp, chunkIndex)
       : def.id === 'highland' ? buildHighlandPropsChunk(def, sp, chunkIndex)
       : def.id === 'nordic' ? buildNordicPropsChunk(def, sp, chunkIndex)
@@ -408,6 +411,11 @@ async function boot(): Promise<void> {
   let activeModeId: ModeId = 'mostWanted';
   let mw: MostWanted | null = null;
   let qr: QuickRace | null = null;
+  // Metropol overpass crossing traffic (operator 2026-12-15: "crossing
+  // traffic and different paths around"): one persistent instanced fleet,
+  // dark (group hidden) unless a metropol spine is loaded.
+  const crossTraffic = new CrossTrafficFleet(scene);
+
   let traffic: TrafficFleet | null = null;
   // Phase 24 — the title attract fleet: a dense civvy flow rides behind the
   // menu (the follow camera chases one of its cars). Kept separate from the
@@ -700,6 +708,9 @@ async function boot(): Promise<void> {
       camera,
     );
     vehicle.setTrack(spine);                // re-seat + standstill on new spawn
+    // Metropol's overpass decks carry crossing traffic (operator 2026-12-15);
+    // every other track runs the fleet dark.
+    crossTraffic.setLanes(def.id === 'metropol' ? metropolCrossLanes(def, spine) : []);
     applyWeather(def.id);
     ring.setCarIndex(vehicle.sampleIndex);
     for (let k = 0; k < 12; k++) ring.update();
@@ -837,6 +848,7 @@ async function boot(): Promise<void> {
         // 2026-12-14 round 3: "traffic is not moving in the screensaver mode").
         physics.step();
         titleTraffic?.update(dt, trafficPlayer, titleTraffic.followArc());
+        crossTraffic.update(dt);
         // Keep the built window under the attract camera: the ring used to
         // stay locked to the spawn chunk while the follow camera roamed the
         // whole spine — beyond it the world was void ("some tracks are empty
@@ -898,6 +910,7 @@ async function boot(): Promise<void> {
       }
       if (drag) drag.update(dt, playerArc());
       if (traffic) traffic.update(dt, trafficPlayer, undefined, camera.position);
+      crossTraffic.update(dt);
       // Week 7 — 20 Hz snapshot relay off the fixed sim clock (TDD §6): the
       // accumulator keeps the send rate steady through frame hitches.
       if (mp) {
@@ -925,6 +938,7 @@ async function boot(): Promise<void> {
       // step (which held still between steps while the hero shell moved).
       traffic?.render(alpha);
       titleTraffic?.render(alpha);
+      crossTraffic.render(alpha);
       qr?.renderRivals(alpha);
       mw?.render(alpha);
       // Reflection probe sweep (one face/frame; PMREM swap on completion).

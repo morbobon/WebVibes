@@ -214,6 +214,12 @@ const TABLES: Record<string, Zone[]> = {
     { t0: 0.40, t1: 0.58, kind: 'meadow' }, // the park strip
     { t0: 0.58, t1: 1.00, kind: 'urban' },
   ],
+  // Metropol City Streets: all-urban downtown — concrete ground the whole
+  // loop (the operator's building packs own the roadside band; vegInnerLat
+  // keeps the scatter to the outer fringe).
+  metropol: [
+    { t0: 0.00, t1: 1.00, kind: 'urban' },
+  ],
   // Sea front → dune field behind the point → sea front again.
   bay: [
     { t0: 0.00, t1: 0.42, kind: 'coast' },

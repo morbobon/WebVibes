@@ -151,6 +151,38 @@
       "author": "JoTrain The Aussie (https://sketchfab.com/JoTrainTheAussie)",
       "url": "https://sketchfab.com/3d-models/road-signs-asset-pack-australian-american-39f78cfba0e7469c8e4251a0b2c5d583",
       "notes": "462 nodes deduped to 44 group templates; floating sign faces re-grounded at y=0. Gantry bucket removed (operator defect 2026-12-14): nothing on the road centerline; bare light-pole masts dropped, tall nodes routed to shoulder placement."
+    },
+    {
+      "name": "Low-poly city buildings (Metropol mid-rises)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/low-poly-city-buildings-e0209ac5bb684d2d85e5ade96c92d2ff",
+      "author": "smooth998",
+      "url": "https://sketchfab.com/3d-models/low-poly-city-buildings-e0209ac5bb684d2d85e5ade96c92d2ff",
+      "notes": "Metropol City Streets dressing; 22 groups normalised into an 8-34 m band."
+    },
+    {
+      "name": "Super low-poly background buildings (Metropol skyline)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/super-low-poly-background-buildings-6525f2a9d4a84ab6817e78e50b7b21e5",
+      "author": "Jungle Jim",
+      "url": "https://sketchfab.com/3d-models/super-low-poly-background-buildings-6525f2a9d4a84ab6817e78e50b7b21e5",
+      "notes": "Staged copy decimated (7365->4326 verts) and textures downscaled to 512 px JPEG for the 24 MB asset cap."
+    },
+    {
+      "name": "Modular Roads (Metropol crossings + overpass decks)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/modular-roads-c1904cc6c65d4059a7a30eac9151350e",
+      "author": "Mexnikt",
+      "url": "https://sketchfab.com/3d-models/modular-roads-c1904cc6c65d4059a7a30eac9151350e",
+      "notes": "Road1Intersection pieces dress the side streets; Road1High viaducts carry the crossing-traffic decks over the grid."
+    },
+    {
+      "name": "Skyscrapers (Metropol towers)",
+      "license": "unknown (operator-provided FBX; flagged for review)",
+      "source": "operator-supplied binary FBX (C:\\git\\Assets\\models\\Skyscrapers.fbx)",
+      "author": null,
+      "url": null,
+      "notes": "Converted to GLB in Blender 5.3 with 0.35 decimation (250k -> 104k verts); no provenance file shipped with the FBX."
     }
   ],
   "libraries": [

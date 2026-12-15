@@ -38,6 +38,7 @@ const TRACK_ORDER = Object.keys(TRACKS).filter((id) => id !== 'drag');
 const TRACK_TAGLINES: Record<string, string> = {
   mountains: 'ALPINE SWITCHBACKS',
   city: 'NEON GRID AFTER DARK',
+  metropol: 'DOWNTOWN CIRCUIT',
   bay: 'COASTLINE RUN',
   highland: 'MOORLAND CANYONS',
   nordic: 'FROZEN PASS',

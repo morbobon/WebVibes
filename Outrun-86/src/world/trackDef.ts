@@ -347,9 +347,52 @@ export const DRAG_STRIP: TrackDef = {
   surfaces: [],
 };
 
+// Operator 2026-12-15 ("create a new city ... Metropol City Streets ... that
+// uses the new building attached instead of the old homemade ones"): a NEW
+// downtown circuit dressed by the operator-supplied building packs
+// (metropolProps.ts: low-poly city buildings + super-low-poly background
+// towers + the converted Skyscrapers.fbx) instead of cityProps' procedural
+// boxes, with modular_roads.glb intersection furniture at the light grid.
+// City-like: flat, wet, night, gentle kinks, 4 lanes.
+export const METROPOL: TrackDef = {
+  id: 'metropol',
+  name: 'METROPOL CITY STREETS',
+  seed: 8608,
+  mood: 'night',
+  points: [
+    [0, 0], [300, 10], [540, 120], [620, 330],
+    [540, 540], [280, 620], [60, 560], [-40, 380],
+    [-60, 160],
+  ],
+  sampleSpacing: 2,
+  chunkLength: 256,
+  spawnIndex: 10,
+  closed: true,   // downtown loop home to the start line
+  lanes: 4,
+  roadWidth: 18,
+  // Wide band: the skyline rows reach lat ~82 + footprint half-diagonals
+  // (~60 for the scaled city block) → the ribbon must span ±140 or the far
+  // row overhangs into the void. Loop max r ≈ 764 + 140 = 904 < the r=1000
+  // valley-wall band, so the widened ribbon stays inside the world.
+  terrainHalfWidth: 140,
+  corridorHalf: 11.5, // roadWidth/2 + 2.5
+  bankK: 16,                 // city streets barely bank
+  maxBank: (6 * Math.PI) / 180,
+  pinesPerChunk: 0,          // the metropol builder takes over the dressing
+  rocksPerChunk: 0,
+  terrainAmp: 0,             // flat downtown ground at road level
+  elevAmp: 1.2,              // gentle crests like CITY LIGHTS
+  // Dense urban: the building packs own the roadside band (lat 16-82), so the
+  // vegetation lattice starts beyond them — a sparse outer fringe on the
+  // 90-140 m band reads as city edge, not downtown.
+  vegInnerLat: 90,
+  surfaces: [{ t0: 0, t1: 1, surface: 'wet' }], // rain-slicked downtown
+};
+
 export const TRACKS: Record<string, TrackDef> = {
   mountains: MOUNTAINS,
   city: CITY_LIGHTS,
+  metropol: METROPOL,
   bay: THE_BAY,
   highland: HIGHLAND,
   nordic: NORDIC,
