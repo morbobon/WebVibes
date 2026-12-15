@@ -40,6 +40,45 @@
   /* An .off radio widget must not swallow clicks while invisible (edit mode
      hides the chrome; its click would write the save — R1-3 hazard). */
   #hud .radio.off { pointer-events: none; }
+  /* Edit mode (build S3): the two floating right-side panels — monospace/neon
+     house look, z-index 45 (above credits 40, below the pause overlay 60).
+     All sections ship collapsed; .open reveals a section body. */
+  .edit-panels {
+    position: fixed; right: 12px; top: 12px; z-index: 45;
+    display: none; flex-direction: column; gap: 10px;
+    width: 264px; pointer-events: none; /* gaps pass clicks through to the
+      canvas (S3 review finding 2); the panels themselves re-enable it */
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  }
+  .edit-panels.show { display: flex; }
+  .edit-panel {
+    background: rgba(8, 10, 16, 0.88); border: 1px solid #2a3140;
+    border-radius: 4px; padding: 8px 10px; color: #9aa4b5;
+    pointer-events: auto;
+  }
+  .edit-panel-title {
+    color: #59ffc2; font-size: 11px; letter-spacing: 0.22em; margin-bottom: 4px;
+  }
+  .edit-section { border-top: 1px solid #1c2230; }
+  .edit-section-head {
+    cursor: pointer; padding: 5px 2px; font-size: 11px; letter-spacing: 0.16em;
+    color: #9aa4b5; user-select: none;
+  }
+  .edit-section-head:hover { color: #e8ecf4; }
+  .edit-section.open .edit-section-head { color: #59ffc2; }
+  .edit-section:not(.open) .edit-section-body { display: none; }
+  .edit-section-body { padding: 4px 2px 8px; font-size: 11px; }
+  /* No z-index: the wrapper's fixed + z-index creates the stacking context
+     and the hint composites at 45 with it (S3 review finding 3 — a child
+     46 would be misleading inside that context). */
+  .edit-hint {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: 64px;
+    background: rgba(8, 10, 16, 0.92); border: 1px solid #2a3140;
+    color: #e8ecf4; font-size: 12px; letter-spacing: 0.08em; padding: 6px 14px;
+    border-radius: 4px; opacity: 0; transition: opacity 0.25s ease;
+    pointer-events: none;
+  }
+  .edit-hint.show { opacity: 1; }
   /* Week 9 — C64 / Synth mode (§3.8): in-car radio widget + pixel cluster. */
   #hud .radio {
     position: absolute; right: 26px; top: 40px; padding: 3px 9px;

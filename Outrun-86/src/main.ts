@@ -53,6 +53,7 @@ import { Chiptune } from './audio/chiptune';
 import { SONG_IDS } from './audio/songs';
 import { AudioMix } from './audio/mix';
 import { PauseMenu } from './ui/pauseMenu';
+import { EditPanels } from './ui/editPanels';
 import { Credits } from './ui/credits';
 import { TouchControls } from './ui/touchControls';
 import { PixelGauges } from './ui/pixelGauges';
@@ -102,6 +103,17 @@ async function boot(): Promise<void> {
   const kit = new RenderKit(document.getElementById('app')!, scene, camera);
   // Edit mode (S2): the fly camera owns the view while mode === 'edit'.
   const editorCam = new EditorCam(camera, kit.renderer.domElement);
+  // Edit mode (S3): the two floating right-side panels (Editor + Map).
+  const editPanels = new EditPanels();
+  editPanels.onPanelHover = () => {
+    // §3.2 contract: cursor over the UI ⇒ no fly-cam lock. NOTE (S3 review):
+    // while the pointer is locked the browser retargets pointer events to the
+    // lock element, so pointerenter only fires once the lock is already
+    // released (X or Esc) — lock release is X-driven (editorCam.toggleLock).
+    // The exitPointerLock below covers the unlocked hover and keeps the
+    // contract honest for any future locked-hover path.
+    if (document.pointerLockElement) document.exitPointerLock();
+  };
   reflectUniforms.tReflect.value = kit.reflectTexture; // phase 14 wet-road mirror RT
   reflectUniforms.tSsr.value = kit.ssrTexture; // phase 17 SSR march target
   window.addEventListener('resize', () => kit.resize());
@@ -692,6 +704,7 @@ async function boot(): Promise<void> {
       spawnEditTraffic();
       editorCam.enter();
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
+      editPanels.show();          // the two floating panels ride the edit state
       editRingHint = vehicle.sampleIndex;
       mode = 'edit';
     });
@@ -707,6 +720,7 @@ async function boot(): Promise<void> {
     fade.dip(() => {
       editPending = false;
       editorCam.exit(); // drop the edit listeners + any pointer lock
+      editPanels.hide();
       titleToMenu();
     }); // re-enters title + attract fleet
   };
