@@ -67,9 +67,21 @@ function topOutline(meshIdx) {
   };
   const T = tris.map(([a, b, c]) => [remap(a), remap(b), remap(c)]);
   const P = [...keyOf.keys()].map((k) => k.split(',').map(Number));
+  // Dedup tris: some kit exports (Road1_90deg) repeat the SAME face several
+  // times; duplicate faces inflate the edge-count map so every edge looks
+  // shared (boundary = 0) and every level gets skipped — the piece then
+  // contributes nothing to the dump.
+  const seenT = new Set();
+  const Tu = [];
+  for (const t of T) {
+    const k = [...t].sort((a, b) => a - b).join('|');
+    if (seenT.has(k)) continue;
+    seenT.add(k);
+    Tu.push(t);
+  }
   // upward-facing tris, bucketed by y level
   const up = [];
-  for (const t of T) {
+  for (const t of Tu) {
     const A = P[t[0]], B = P[t[1]], C = P[t[2]];
     const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2];
     const vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
@@ -201,5 +213,9 @@ function visit(i, path) {
   for (const c of n.children ?? []) visit(c, here);
 }
 for (const ri of nodes[rootIdx].children ?? []) visit(ri, ['RootNode']);
-writeFileSync('tools/modular-ports-dump.txt', out.join('\n'), 'utf8');
-console.log(`wrote tools/modular-ports-dump.txt (${out.length} lines)`);
+// argv[4] (optional): output path — defaults to the committed dump. Filtered
+// runs should pass a temp path; an accidental overwrite of the committed dump
+// happened once (2026-12-15) because the path was hardcoded.
+const outFile = process.argv[4] ?? 'tools/modular-ports-dump.txt';
+writeFileSync(outFile, out.join('\n'), 'utf8');
+console.log(`wrote ${outFile} (${out.length} lines)`);
