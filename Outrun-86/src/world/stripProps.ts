@@ -349,6 +349,15 @@ export function loadStripProps(): Promise<void> {
   return loading;
 }
 
+/** Edit-mode catalog accessor (build plan S5 footprint deviation, documented
+ *  in the plan): the template cache is module-private and the item catalog
+ *  cannot exist without read access. Read-only — no behaviour change.
+ *  (SignalTemplate/StripTemplates stay module-private; the catalog adapter
+ *  consumes them structurally.) */
+export function getStripTemplates(): StripTemplates | null {
+  return T;
+}
+
 /**
  * One 256 m chunk of drag-strip roadside dressing: industrial buildings
  * flanking the strip + traffic signals on the shoulder. Build-time only;

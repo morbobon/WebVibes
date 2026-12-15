@@ -22,6 +22,7 @@ import { addRidgeImpostor, ridgeSetMood, setSkirtMood, addSkirtHaze } from './re
 import { SkyRig, type MoodId } from './render/sky';
 import { RenderKit } from './render/renderer';
 import { EditorCam, type EditorControlMode } from './edit/editorCam';
+import { ItemCatalog } from './edit/itemCatalog';
 import {
   docForTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
   starterMapDoc, storeDoc, type MapDoc,
@@ -109,6 +110,11 @@ async function boot(): Promise<void> {
   const editorCam = new EditorCam(camera, kit.renderer.domElement);
   // Edit mode (S3): the two floating right-side panels (Editor + Map).
   const editPanels = new EditPanels();
+  // Edit mode (S5): the placeable-item catalog. Built here — after the boot
+  // asset race above resolved (banks ride it, §8) — but its adapters read the
+  // module caches lazily per entries() call, so late-arriving banks simply
+  // show up on the next dropdown rebuild.
+  const itemCatalog = new ItemCatalog();
   editPanels.onPanelHover = () => {
     // §3.2 contract: cursor over the UI ⇒ no fly-cam lock. NOTE (S3 review):
     // while the pointer is locked the browser retargets pointer events to the
@@ -1315,6 +1321,9 @@ async function boot(): Promise<void> {
       /** S4 test hook (additive, §7-adjacent): the §3.4 starter factory,
        *  serialised — headless-reachable; S11's New path reuses it. */
       starterDoc: (name: string): string => serialize(starterMapDoc(name)),
+      /** S5 (plan §7): the placeable-item catalog — plain descriptors only. */
+      catalog: (): { id: string; category: string; label: string }[] =>
+        itemCatalog.entries().map(({ id, category, label }) => ({ id, category, label })),
     },
     get mw() { return mw; },
     get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },

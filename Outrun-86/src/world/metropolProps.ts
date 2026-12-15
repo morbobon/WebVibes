@@ -297,6 +297,13 @@ export function loadMetropolProps(): Promise<void> {
   return loading;
 }
 
+/** Edit-mode catalog accessor (build plan S5 footprint deviation, documented
+ *  in the plan): the template cache is module-private and the item catalog
+ *  cannot exist without read access. Read-only — no behaviour change. */
+export function getMetropolTemplates(): MetropolTemplates | null {
+  return T;
+}
+
 /** World pose of each overpass anchor: centre on the spine + the unit
  *  perpendicular axis the deck (and its crossing traffic) runs along. */
 interface OverpassAnchor { x: number; z: number; px: number; pz: number; idx: number; }
