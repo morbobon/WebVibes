@@ -96,7 +96,7 @@ import {
   getGrassBladeTexture, getFarCanopyAtlas,
 } from './treeTextures';
 import {
-  vegWindTime, isVegBankReady, getVegTree, getVegGrass, getVegBush,
+  vegWindTime, isVegBankReady, getVegTree, getVegGrass, getVegBush, getVegBushVariants,
 } from './vegBank';
 
 export type SpeciesKey = keyof VegMix;
@@ -1106,9 +1106,11 @@ export function buildVegetationChunk(
           const u = rndA();
           let vi: number;
           if (sp.key === 'conifer' && tier === 0) {
-            // ~4% bare dead spike (variant 3), the rest split over the three
-            // silhouette families (Krkonoše photo: dead spires in the stand).
-            vi = u < 0.04 ? 3 : Math.min(2, Math.floor(((u - 0.04) / 0.96) * 3));
+            // ~4% bare dead spike (variant 3), ~6% the operator-linked rally
+            // pine (variant 4), the rest split over the three silhouette
+            // families (Krkonoše photo: dead spires in the stand).
+            vi = u < 0.04 ? 3 : u < 0.1 ? 4
+              : Math.min(2, Math.floor(((u - 0.1) / 0.9) * 3));
           } else {
             vi = Math.min(nVar - 1, Math.floor(u * nVar));
           }
@@ -1140,6 +1142,35 @@ export function buildVegetationChunk(
         }
       }
       continue;
+    }
+    // Operator batch 2 (2026-12-15): when the bank carries a SECOND bush
+    // variant (the linked vegetation-patch GREENBUSH), bushes become two
+    // instanced draws — the SAME candidate pool split ~50/50 by a dedicated
+    // per-variant stream, so total density is unchanged and both silhouettes
+    // scatter through every bushy chunk. Deterministic; build-time only.
+    if (sp.key === 'bush') {
+      const bv = getVegBushVariants();
+      if (bv.length > 1) {
+        const { cum, total } = cumWeights(cands, sp.key, 1, null);
+        const count = Math.round(total);
+        if (count > 0) {
+          const n0 = Math.ceil(count / 2);
+          for (let vi = 0; vi < bv.length; vi++) {
+            const n = vi === 0 ? n0 : count - n0;
+            if (n <= 0) continue;
+            const rnd = mulberry32(def.seed + chunkIndex * 7919 + sp.salt + vi * 977);
+            const inst = new THREE.InstancedMesh(bv[vi].geo, bv[vi].mats, n);
+            inst.castShadow = true;
+            for (let k = 0; k < n; k++) {
+              placeOne(sp.key, cands[pickWeighted(cum, rnd() * total)], rnd, def, inst, k, contacts);
+            }
+            inst.instanceMatrix.needsUpdate = true;
+            if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+            group.add(inst);
+          }
+        }
+        continue;
+      }
     }
     // PHASE 21 task 3: grass density biases toward the road corridor;
     // bush/rock keep the plain zone weights.

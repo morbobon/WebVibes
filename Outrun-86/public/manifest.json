@@ -177,6 +177,30 @@
       "notes": "Road1Intersection pieces dress the side streets; Road1High viaducts carry the crossing-traffic decks over the grid."
     },
     {
+      "name": "Gravel Rally tree pack (conifer veg_conifer4 + broadleaf veg_broad5)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/gravel-rally-tree-pack-27-trees-3-seasons-65da19fc1a4449a988f8dbaf2513ae59",
+      "author": "deni_spa",
+      "url": "https://sketchfab.com/3d-models/gravel-rally-tree-pack-27-trees-3-seasons-65da19fc1a4449a988f8dbaf2513ae59",
+      "notes": "Spring_81 pine + oak trimmed into the veg bank by tools/prepare-veg-models.mjs (not staged: tools/)."
+    },
+    {
+      "name": "Low Poly Vegetation Patch (bush variant veg_bush2)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/low-poly-vegetation-patch-7ebbe6e318ee459099b3711d7157b69b",
+      "author": "ztrztr",
+      "url": "https://sketchfab.com/3d-models/low-poly-vegetation-patch-7ebbe6e318ee459099b3711d7157b69b",
+      "notes": "GREENBUSH mesh only (the pack's other meshes are distant-tree rips); tools/prepare-veg-models.mjs."
+    },
+    {
+      "name": "Palm Tree Pack LOWPOLY (bay-side palm.glb prop)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/palm-tree-pack-lowpoly-fd439b0f82c34497aabb21c68ad2fb34",
+      "author": "EvanLegrand",
+      "url": "https://sketchfab.com/3d-models/palm-tree-pack-lowpoly-fd439b0f82c34497aabb21c68ad2fb34",
+      "notes": "Replaces the coconut-palm source for the bay palms; uprighted by tools/prepare-veg-models.mjs."
+    },
+    {
       "name": "Five Birch trees pack (Metropol/rural broadleaf variant veg_broad3)",
       "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
       "source": "https://sketchfab.com/3d-models/five-birch-trees-pack-lowpoly-lods-08fe5117138e4fdaa7ca440ef1201e07",

@@ -41,12 +41,13 @@ export interface VegVariant {
 // Variant node names per species × LOD tier (index = treeModels variant).
 const TREE_SLOTS: Record<'conifer' | 'broadleaf', [string[], string[]]> = {
   conifer: [
-    ['veg_conifer0', 'veg_conifer1', 'veg_conifer2', 'veg_conifer_dead'],
+    // slot 4: the operator-linked rally pine (2026-12-15 batch 2)
+    ['veg_conifer0', 'veg_conifer1', 'veg_conifer2', 'veg_conifer_dead', 'veg_conifer4'],
     ['veg_coniferL1_0', 'veg_coniferL1_1', 'veg_coniferL1_2'],
   ],
   broadleaf: [
-    // slots 3-4: the operator-linked birch + free-pack trees (2026-12-15)
-    ['veg_broad0', 'veg_broad1', 'veg_broad2', 'veg_broad3', 'veg_broad4'],
+    // slots 3-5: the operator-linked birch, free-pack tree and rally oak
+    ['veg_broad0', 'veg_broad1', 'veg_broad2', 'veg_broad3', 'veg_broad4', 'veg_broad5'],
     ['veg_broadL1_0', 'veg_broadL1_1', 'veg_broadL1_2'],
   ],
 };
@@ -71,6 +72,13 @@ const MAT_CONFIG: Record<string, MatConfig> = {
   vegBirchClusters: { sway: 0.011, alphaTest: 0.45, doubleSide: true },
   vegLptBark: { sway: 0.011 },
   vegLptLeaf: { sway: 0.011, alphaTest: 0.45, doubleSide: true },
+  // operator-linked batch 2 (2026-12-15): rally pine/oak + vegetation-patch
+  // bush (canopy cards mirror the lilac treatment; bark follows the trees)
+  vegRallyPineBark: { sway: 0.011 },
+  vegRallyPineNeedles: { sway: 0.011, alphaTest: 0.45, doubleSide: true },
+  vegRallyOakBark: { sway: 0.011 },
+  vegRallyOakLeaves: { sway: 0.011, alphaTest: 0.45, doubleSide: true },
+  vegPatchBush: { sway: 0.075, alphaTest: 0.45, doubleSide: true },
 };
 
 // ── wind clock (the bank's copy; vegetation.ts updateWind ticks it too) ──────
@@ -122,6 +130,19 @@ export function getVegGrass(): VegVariant | null {
 
 export function getVegBush(): VegVariant | null {
   return variants?.get('veg_bush') ?? null;
+}
+
+/** Bush variants in draw order: the lilac bank bush plus the operator-linked
+ *  vegetation-patch bush (veg_bush2) when present. vegetation.ts splits the
+ *  scatter ~50/50 across them; a single entry keeps the old one-draw path. */
+export function getVegBushVariants(): VegVariant[] {
+  if (!variants) return [];
+  const out: VegVariant[] = [];
+  const b = variants.get('veg_bush');
+  if (b) out.push(b);
+  const b2 = variants.get('veg_bush2');
+  if (b2) out.push(b2);
+  return out;
 }
 
 // ── load ─────────────────────────────────────────────────────────────────────
