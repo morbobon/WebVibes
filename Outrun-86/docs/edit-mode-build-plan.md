@@ -107,6 +107,7 @@ JSON-in/JSON-out or a primitive, never a scene graph across the boundary.
 | `autoPlaceNear(catalogId, nearId)` → `string \| null` | S7 | additive (§3.9 sampler) |
 | `setTrafficVisible(v)` / `trafficMeshProbe()` / `trafficProbe()` | S8/S9 | §7 + additive probes |
 | `setMood(id)` / `setWeatherPreview(mode, intensity)` | S8 | §7 |
+| `driveTo(x, z)` | S8 | additive (freeDrive click-path twin, S8 test 3) |
 | `setGraphics(patch)` / `getGraphics()` | S9 | §7 |
 | `setMapSettings(patch)` / `setTrackPatch(patch)` / `setMeta(patch)` | S9 | §7 + additive |
 | `registeredIds()` | S10 | additive |

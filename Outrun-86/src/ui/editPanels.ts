@@ -4,10 +4,11 @@
 // data-* bindings + body.appendChild (titleScreen.ts / pauseMenu.ts).
 //
 // S3 ships the SCAFFOLD: the section skeleton + collapse behaviour + the hint
-// popup + the panel-hover hook (S3 §3.2 pointer-lock release). Section CONTENT
-// is filled by the later steps (S8 settings, S9 map settings/graphics, S11 file
-// menu) through sectionEl(). S6 fills the Map panel's ITEM section (build plan
-// §S6): Add row + Clone/Move + the selection transform controls.
+// popup + the panel-hover hook (S3 §3.2 pointer-lock release). S6 fills the
+// Map panel's ITEM section (build plan §S6): Add row + Clone/Move + the
+// selection transform controls. S8 fills the Editor panel's SETTINGS section
+// (control modes, traffic show/hide, weather + mood previews, §3.19 sliders);
+// S9/S11 fill the rest (map settings/graphics, file menu).
 import type { ItemRecord } from '../edit/mapDoc';
 
 export type EditPanelId = 'editor' | 'map';
@@ -28,6 +29,34 @@ export interface ItemPanelHandlers {
 /** The selection view the panel needs — structural subset of ItemRecord. */
 export type ItemSelectionView =
   Pick<ItemRecord, 'rotation' | 'scale' | 'normal' | 'snapTerrain'> | null;
+
+/** What main.ts must supply for the SETTINGS section (S8 §3.15/§3.16/§3.19). */
+export interface SettingsPanelHandlers {
+  onControlMode(mode: string): void;
+  onTrafficVisible(v: boolean): void;
+  onWeather(mode: string, intensity: number): void;
+  onMood(mood: string): void;
+  onSpeed(f: number): void;
+  onSensitivity(f: number): void;
+}
+
+/** State the panel mirrors from main (enterEdit sync; programmatic .value
+ *  writes fire no events — no feedback loop). */
+export interface SettingsView {
+  controlMode: string;
+  trafficVisible: boolean;
+  mood: string;
+}
+
+interface SettingsEls {
+  modeSel: HTMLSelectElement;
+  trafficCb: HTMLInputElement;
+  moodSel: HTMLSelectElement;
+  weatherSel: HTMLSelectElement;
+  intensity: HTMLInputElement;
+  speed: HTMLInputElement;
+  sens: HTMLInputElement;
+}
 
 interface ItemEls {
   catalogSel: HTMLSelectElement;
@@ -71,6 +100,15 @@ export class EditPanels {
   private hintTimer = 0;
   private itemHandlers: ItemPanelHandlers | null = null;
   private itemEls: ItemEls | null = null;
+  private settingsEls: {
+    modeSel: HTMLSelectElement;
+    trafficCb: HTMLInputElement;
+    moodSel: HTMLSelectElement;
+    weatherSel: HTMLSelectElement;
+    intensity: HTMLInputElement;
+    speed: HTMLInputElement;
+    sens: HTMLInputElement;
+  } | null = null;
   private hasSel = false;
   private moving = false;
 
@@ -299,5 +337,90 @@ export class EditPanels {
     if (!this.itemEls) return;
     this.itemEls.moveBtn.textContent = moving ? 'Place' : 'Move';
     this.itemEls.moveBtn.disabled = !moving && !this.hasSel;
+  }
+
+  // ── SETTINGS section (build plan S8; plan §3.15/§3.16/§3.19) ──────────────
+  // Control-mode select + traffic show/hide + time-of-day + weather preview
+  // + camera-speed/sensitivity sliders. Everything here is SESSION-ONLY
+  // (§3.16): the handlers feed live previews, never the map document.
+  wireSettingsSection(h: SettingsPanelHandlers): void {
+    const body = this.bodyEl('editor', 'settings');
+    if (!body) return;
+    body.innerHTML = `
+      <div class="edit-item-row">
+        <label>Control
+          <select data-set-mode>
+            <option value="free">Free</option>
+            <option value="followRandom">Follow random</option>
+            <option value="followPick">Pick to follow</option>
+            <option value="freeDrive">Free drive</option>
+          </select>
+        </label>
+      </div>
+      <div class="edit-item-row">
+        <label><input type="checkbox" data-set-traffic checked> Traffic</label>
+      </div>
+      <div class="edit-item-row">
+        <label>Time of day
+          <select data-set-mood>
+            <option value="night">Night</option>
+            <option value="sunset">Sunset</option>
+            <option value="overcast">Overcast</option>
+            <option value="twilight">Twilight</option>
+            <option value="day">Day</option>
+          </select>
+        </label>
+      </div>
+      <div class="edit-item-row">
+        <label>Weather
+          <select data-set-weather>
+            <option value="none">None</option>
+            <option value="rain">Rain</option>
+            <option value="snow">Snow</option>
+          </select>
+        </label>
+        <input type="range" data-set-intensity min="0" max="1" step="0.05" value="0.5"
+               title="Weather intensity">
+      </div>
+      <div class="edit-item-row">
+        <span>Speed</span>
+        <input type="range" data-set-speed min="5" max="150" step="1" value="40">
+      </div>
+      <div class="edit-item-row">
+        <span>Sensitivity</span>
+        <input type="range" data-set-sens min="0.02" max="0.4" step="0.01" value="0.12">
+      </div>`;
+
+    const q = <T extends HTMLElement>(sel: string): T =>
+      body.querySelector(sel) as T;
+    const els: SettingsEls = {
+      modeSel: q('[data-set-mode]'),
+      trafficCb: q('[data-set-traffic]'),
+      moodSel: q('[data-set-mood]'),
+      weatherSel: q('[data-set-weather]'),
+      intensity: q('[data-set-intensity]'),
+      speed: q('[data-set-speed]'),
+      sens: q('[data-set-sens]'),
+    };
+    this.settingsEls = els;
+
+    els.modeSel.addEventListener('change', () => h.onControlMode(els.modeSel.value));
+    els.trafficCb.addEventListener('change', () => h.onTrafficVisible(els.trafficCb.checked));
+    els.moodSel.addEventListener('change', () => h.onMood(els.moodSel.value));
+    const fireWeather = (): void =>
+      h.onWeather(els.weatherSel.value, Number(els.intensity.value));
+    els.weatherSel.addEventListener('change', fireWeather);
+    els.intensity.addEventListener('input', fireWeather);
+    els.speed.addEventListener('input', () => h.onSpeed(Number(els.speed.value)));
+    els.sens.addEventListener('input', () => h.onSensitivity(Number(els.sens.value)));
+  }
+
+  /** enterEdit sync: mirror the session state into the controls. */
+  syncSettings(view: SettingsView): void {
+    const els = this.settingsEls;
+    if (!els) return;
+    els.modeSel.value = view.controlMode;
+    els.trafficCb.checked = view.trafficVisible;
+    els.moodSel.value = view.mood;
   }
 }

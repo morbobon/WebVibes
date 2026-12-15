@@ -55,6 +55,9 @@ export interface CarUnit {
   meshes: CarUnitMesh[];
   /** Lightbar centre in template space (gallo only; strobe rig anchor). */
   lightbar: THREE.Vector3 | null;
+  /** Source pack name when the fleet needs it (S8 §3.14 type grouping:
+   *  traffic.ts trafficGroupOf). Optional — rivals/police never ride it. */
+  name?: string;
 }
 
 export interface CarBank {
@@ -552,13 +555,17 @@ export async function loadCarBank(): Promise<CarBank | null> {
     for (const s of packSpecs) {
       if (traffic.length >= 6) break;
       if (!TRAFFIC_PICK.test(s.name)) continue;
-      traffic.push(buildUnit(s, LEN_TRAFFIC));
+      const u = buildUnit(s, LEN_TRAFFIC);
+      u.name = s.name; // S8 §3.14: the fleet groups variants by pack name
+      traffic.push(u);
       names.push(s.name);
     }
     if (traffic.length < 4) {
       for (const s of kitUnits(kit)) {
         if (traffic.length >= 6) break;
-        traffic.push(buildUnit(s, LEN_TRAFFIC));
+        const u = buildUnit(s, LEN_TRAFFIC);
+        u.name = s.name; // S8 §3.14
+        traffic.push(u);
         names.push(s.name);
       }
     }
@@ -567,7 +574,9 @@ export async function loadCarBank(): Promise<CarBank | null> {
     // (11 bodies ≈ +40 instanced draws against the 2000 house line; measured
     // in the round-6 verification).
     for (const s of a8Units(a8)) {
-      traffic.push(buildUnit(s, s.len));
+      const u = buildUnit(s, s.len);
+      u.name = s.name; // S8 §3.14 (traffic_pickup/suv → countryside, …)
+      traffic.push(u);
       names.push(s.name);
     }
     for (const u of traffic) {

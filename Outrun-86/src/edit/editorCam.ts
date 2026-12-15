@@ -11,20 +11,60 @@
 // right, Q/E world-vertical, Shift = 3x boost. Mouse-look only while pointer
 // lock is engaged; X toggles the lock in the fly/follow modes (never
 // freeDrive). onPanelHover (S3) releases the lock over the panels.
+//
+// S8 (§3.15) adds the non-free modes: followRandom/followPick chase the
+// edit fleet's followed civvy (title FOLLOW_S cadence; pickByRay on click),
+// freeDrive hands the view to main's ChaseCam (canvas click → nearest-sample
+// seat + WASD via Input). The fly cam owns the view in 'free' only.
 import * as THREE from 'three';
 import type { TrackSpine } from '../world/track';
 import { heightAt } from '../world/terrain';
 
 export type EditorControlMode = 'free' | 'followRandom' | 'followPick' | 'freeDrive';
 
+/** S8 (§3.15): the followed-civvy source main wires (editTraffic). Every
+ *  method is event/frame-time; main's wrappers keep the fleet optional. */
+export interface EditorFollowSource {
+  pickRandom(): void;
+  /** Travel yaw of the followed civvy into outPos; NaN = no cars. */
+  pose(outPos: THREE.Vector3): number;
+  /** Sample index of the followed civvy (−1 = none): the ring rides it. */
+  sampleIndex(): number;
+  setIndex(i: number): void;
+  /** Civvy index under the ray (−1 = miss). */
+  pickByRay(raycaster: THREE.Raycaster): number;
+}
+
 const RAD = Math.PI / 180;
 const CLAMP = THREE.MathUtils.clamp;
+// S8 follow cam: the titleScreen FOLLOW_S re-pick cadence + a chase offset
+// behind/above the followed car (direct placement — the car itself moves
+// smoothly; re-picks hard-cut exactly like the title attract cam).
+const FOLLOW_S = 7;
+const FOLLOW_BACK = 8;  // m behind the car along its travel line
+const FOLLOW_UP = 4;    // m above it
 
 export class EditorCam {
-  controlMode: EditorControlMode = 'free';
-  /** Base fly speed (m/s); Shift multiplies by 3 (S8 adds the panel slider). */
+  private _mode: EditorControlMode = 'free';
+  get controlMode(): EditorControlMode { return this._mode; }
+  /** Setting the mode resets stale fly keys, arms the follow re-pick clock
+   *  and fires onModeChange (main: car visibility + ChaseCam handoff). */
+  set controlMode(v: EditorControlMode) {
+    if (v === this._mode) return;
+    this._mode = v;
+    this.held.clear();
+    this.followT = 0;
+    if (v === 'followRandom') this.followSource?.pickRandom();
+    this.onModeChange?.(v);
+  }
+
+  /** S8: follow source + mode side effects + freeDrive click → map point. */
+  followSource: EditorFollowSource | null = null;
+  onModeChange: ((mode: EditorControlMode) => void) | null = null;
+  onDriveClick: ((x: number, z: number) => void) | null = null;
+  /** Base fly speed (m/s); Shift multiplies by 3 (S8 slider: setSpeed). */
   speed = 40;
-  /** Mouse-look sensitivity, degrees per pixel of movement. */
+  /** Mouse-look sensitivity, degrees per pixel of movement (S8: setSensitivity). */
   sensitivity = 0.12;
   /** Fired when the cursor enters a panel (S3 wires document.exitPointerLock). */
   onPanelHover: (() => void) | null = null;
@@ -36,6 +76,7 @@ export class EditorCam {
   private yaw = 0;    // deg
   private pitch = 60; // deg, positive = looking down
   private attachedFlag = false;
+  private followT = 0;
 
   /** Listener-attach state — the only observable that proves detachment
    *  (S2 review finding 1: a leaked listener is invisible to pose checks). */
@@ -54,6 +95,8 @@ export class EditorCam {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     document.addEventListener('mousemove', this.onMouseMove);
+    // S8: followPick picking + freeDrive click-to-drive ride the canvas.
+    this.canvas.addEventListener('pointerdown', this.onCanvasPointerDown);
   }
 
   exit(): void {
@@ -63,6 +106,7 @@ export class EditorCam {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     document.removeEventListener('mousemove', this.onMouseMove);
+    this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDown);
     if (document.pointerLockElement) document.exitPointerLock();
   }
 
@@ -106,7 +150,12 @@ export class EditorCam {
 
   // ── per-frame integration (render loop, edit branch) ──────────────────────
   update(dt: number): void {
-    if (!this.attachedFlag || this.controlMode !== 'free') return;
+    if (!this.attachedFlag) return;
+    if (this._mode === 'followRandom' || this._mode === 'followPick') {
+      this.followTick(dt);
+      return;
+    }
+    if (this._mode !== 'free') return; // freeDrive: main's ChaseCam owns the view
     let mv = 0, mr = 0, mu = 0;
     if (this.held.has('KeyW')) mv += 1;
     if (this.held.has('KeyS')) mv -= 1;
@@ -127,6 +176,73 @@ export class EditorCam {
     this.pos.z += (fz * mv + rz * mr) * sp;
     this.applyToCamera();
   }
+
+  /** S8 follow modes (§3.15): chase the followed civvy. followRandom
+   *  re-picks on the title FOLLOW_S cadence; followPick keeps the pinned
+   *  car until the next click. NaN pose = no cars: keep the last pose.
+   *  The chase offset is placed directly (hard cut on re-pick, exactly
+   *  like the title attract cam) — the car itself moves smoothly. */
+  private readonly _followPos = new THREE.Vector3();
+
+  private followTick(dt: number): void {
+    const src = this.followSource;
+    if (!src) return;
+    if (this._mode === 'followRandom') {
+      this.followT += dt;
+      if (this.followT >= FOLLOW_S) { this.followT = 0; src.pickRandom(); }
+    }
+    const yaw = src.pose(this._followPos);
+    if (!Number.isFinite(yaw)) return; // no cars: freeze on the last pose
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw); // travel dir (placeAt conv.)
+    this.pos.set(
+      this._followPos.x - fx * FOLLOW_BACK,
+      this._followPos.y + FOLLOW_UP,
+      this._followPos.z - fz * FOLLOW_BACK,
+    );
+    // Face the car: forward = (−sin yaw, 0, −cos yaw) must point (fx, fz);
+    // pitch down by the chase triangle (positive = looking down).
+    this.yaw = Math.atan2(-fx, -fz) / RAD;
+    this.pitch = Math.atan2(FOLLOW_UP, FOLLOW_BACK) / RAD;
+    this.applyToCamera();
+  }
+
+  /** §3.19 slider fields (clamped — a NaN/0 speed would wedge the fly cam). */
+  setSpeed(f: number): void { this.speed = CLAMP(f, 1, 500); }
+  setSensitivity(f: number): void { this.sensitivity = CLAMP(f, 0.005, 1); }
+
+  /** S8 canvas input: followPick picks the civvy under the cursor;
+   *  freeDrive clicks a map point (ray → y=0 plane; nearestIndex lands the
+   *  car on the road anyway — placeAt re-seats along the nearest sample).
+   *  Free mode belongs to the item layer; locked cursors to mouse-look. */
+  private readonly _ray = new THREE.Raycaster();
+  private readonly _ndc = new THREE.Vector2();
+
+  private readonly onCanvasPointerDown = (e: PointerEvent): void => {
+    if (!this.attachedFlag || e.button !== 0) return;
+    if (document.pointerLockElement) return;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this._ndc.set(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    if (this._mode === 'followPick') {
+      const src = this.followSource;
+      if (!src) return;
+      this._ray.setFromCamera(this._ndc, this.camera);
+      const i = src.pickByRay(this._ray);
+      if (i >= 0) { src.setIndex(i); this.followT = 0; }
+      return;
+    }
+    if (this._mode === 'freeDrive' && this.onDriveClick) {
+      this._ray.setFromCamera(this._ndc, this.camera);
+      const o = this._ray.ray.origin;
+      const d = this._ray.ray.direction;
+      if (d.y >= -0.02) return; // skyward click: nothing to drive to
+      const t = -o.y / d.y;
+      this.onDriveClick(o.x + d.x * t, o.z + d.z * t);
+    }
+  };
 
   private forward(out: THREE.Vector3): THREE.Vector3 {
     const yawR = this.yaw * RAD, pitchR = this.pitch * RAD;

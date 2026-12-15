@@ -190,6 +190,20 @@ interface CarVariant {
   roofY: number;
 }
 
+// Procedural silhouette names (S8 §3.14 grouping): index-parity with
+// VARIANTS — the comments on each variant below name them.
+const VARIANT_NAMES = ['sedan', 'wagon', 'pickup'] as const;
+
+/** §3.14 traffic-type grouping. GLB pool names (glbCars.ts A8_LEN):
+ *  traffic_bus/big_truck/truck/limo/police → city; traffic_pickup/suv →
+ *  countryside. Procedural: sedan/wagon → city, pickup → countryside.
+ *  UNKNOWN names default to 'city' (robust against pack renames — the
+ *  plan's §3.14 list mentions coupe/hatch/minivan, which do not exist in
+ *  this build; a rename must not silently empty the countryside pool). */
+export function trafficGroupOf(variantName: string): 'city' | 'countryside' {
+  return /pickup|suv/i.test(variantName) ? 'countryside' : 'city';
+}
+
 const VARIANTS: readonly CarVariant[] = [
   // sedan — upright greenhouse, trunk deck.
   {
@@ -492,6 +506,10 @@ export class TrafficFleet {
   private shadowInst: THREE.InstancedMesh | null = null;
   private headPoolInst: THREE.InstancedMesh | null = null;
   private headPoolOn = false;
+  /** S8 §3.13 show/hide gate: setVisible flips every owned instanced mesh
+   *  AND gates update() (frozen fleet = frozen AI; the shared world keeps
+   *  integrating the last queued forces until they bleed off). */
+  private fleetVisible = true;
   /** Rear-lens cull: last frame's camera position (update stores it; null =
    *  no camera info — title fleet, menu refresh — so no cull). Structural
    *  reference, zero-alloc. */
@@ -720,6 +738,7 @@ export class TrafficFleet {
 
   update(dt: number, player?: TrafficPlayer, center?: number,
          cam?: { x: number; y: number; z: number }): void {
+    if (!this.fleetVisible) return; // S8 §3.13: hidden fleet = frozen AI
     this.camPos = cam ?? null; // rear-lens cull reference (stored, not copied)
     this.phaseT += dt;
     const st = this.state();
@@ -1086,12 +1105,132 @@ export class TrafficFleet {
     if (this.headPoolInst) this.headPoolInst.visible = on;
   }
 
+  // ── S8 (§3.13/§3.14): show/hide, picking, type-group probes ────────────────
+
+  /** Every instanced mesh the fleet owns (setVisible/meshProbe share the
+   *  list; pickByRay uses a mappable subset). */
+  private allInsts(): (THREE.InstancedMesh | null)[] {
+    return [
+      ...this.bodyInsts, ...this.glassInsts,
+      this.wheelInst, this.rimInst, this.trimInst, this.shadowInst,
+      ...this.glbInsts.flat(),
+      ...this.headInsts, ...this.tailDimInsts, ...this.tailBrightInsts,
+      ...this.lightInsts,
+      this.headPoolInst,
+    ];
+  }
+
+  /** §3.13 traffic show/hide: flip .visible on every owned instanced mesh
+   *  AND gate update(). CAREFUL: headPoolInst.visible is OWNED by
+   *  setLightsOn (head-pool gate) — re-showing restores `v && headPoolOn`,
+   *  never forces it true (build-plan S8 risk note). */
+  setVisible(v: boolean): void {
+    this.fleetVisible = v;
+    for (const inst of this.allInsts()) {
+      if (inst && inst !== this.headPoolInst) inst.visible = v;
+    }
+    if (this.headPoolInst) this.headPoolInst.visible = v && this.headPoolOn;
+  }
+
+  /** Test probe (build-plan S8 test 1): owned-mesh census. `visible` counts
+   *  meshes with .visible === true; the head pool rides headPoolOn, so a
+   *  shown fleet with lights off reports visible === total − 1. */
+  meshProbe(): { total: number; visible: number; headPoolOn: boolean } {
+    let total = 0, visible = 0;
+    for (const inst of this.allInsts()) {
+      if (!inst) continue;
+      total++;
+      if (inst.visible) visible++;
+    }
+    return { total, visible, headPoolOn: this.headPoolOn };
+  }
+
+  /** Variant index of a body/lens instanced mesh (−1 = not ours). */
+  private variantIndexOf(inst: THREE.InstancedMesh): number {
+    if (this.glb) {
+      for (let v = 0; v < this.glbInsts.length; v++) {
+        if (this.glbInsts[v].includes(inst)) return v;
+      }
+      return -1;
+    }
+    return this.bodyInsts.indexOf(inst);
+  }
+
+  /** §3.14: the followed/picked civvy under the cursor. Intersects the
+   *  fleet's mappable instanced meshes and walks the hit back through
+   *  variantOf/slotOf (body/lens: variant+slot → civvy scan; wheels/rims
+   *  pack 4 per civvy; trim/shadow are 1:1). −1 = miss. Hidden fleets do
+   *  not pick (nothing to see). */
+  pickByRay(raycaster: THREE.Raycaster): number {
+    if (!this.fleetVisible) return -1;
+    const meshes: THREE.InstancedMesh[] = [];
+    if (this.glb) {
+      for (const insts of this.glbInsts) meshes.push(...insts);
+    } else {
+      meshes.push(...this.bodyInsts);
+    }
+    if (this.wheelInst) meshes.push(this.wheelInst);
+    if (this.rimInst) meshes.push(this.rimInst);
+    if (this.trimInst) meshes.push(this.trimInst);
+    if (this.shadowInst) meshes.push(this.shadowInst);
+    // three caches the instanced bounding sphere lazily and NEVER invalidates
+    // it on instance-matrix updates; InstancedMesh.raycast rejects the whole
+    // mesh when the ray misses the cached sphere — with the fleet driving the
+    // cache goes stale within seconds and picking dies silently (probe
+    // 2026-12-15: sphere centered on the spawn region while the followed car
+    // drove ~400 m away). Recompute per pick — click-rate, not per-frame.
+    for (const mesh of meshes) mesh.computeBoundingSphere();
+    const hits = raycaster.intersectObjects(meshes, false);
+    for (const hit of hits) {
+      const inst = hit.object as THREE.InstancedMesh;
+      const id = hit.instanceId;
+      if (id === undefined || id === null) continue;
+      if (inst === this.wheelInst || inst === this.rimInst) {
+        // Invariant: wheel/rim insts are built with exactly 4 instances per
+        // civvy (traffic.ts ctor), so id/4 is always a valid civilian index —
+        // no clamp needed (S8 review NIT 1).
+        return Math.floor(id / 4);
+      }
+      if (inst === this.trimInst || inst === this.shadowInst) return id;
+      const vi = this.variantIndexOf(inst);
+      if (vi < 0) continue;
+      for (let c = 0; c < this.civilians.length; c++) {
+        if (this.variantOf[c] === vi && this.slotOf[c] === id) return c;
+      }
+    }
+    return -1;
+  }
+
+  /** The fleet's variant name for civvy i (GLB bank name or procedural
+   *  silhouette name) — the input to trafficGroupOf. */
+  private variantName(i: number): string {
+    const v = this.variantOf[i];
+    if (this.glb) return this.glb[v]?.name ?? '';
+    return VARIANT_NAMES[v] ?? '';
+  }
+
+  /** Test probe (build-plan S8): per-civvy §3.14 type group. */
+  debugGroups(): ('city' | 'countryside')[] {
+    return this.civilians.map((_, i) => trafficGroupOf(this.variantName(i)));
+  }
+
+  /** Test probe: fleet size (editor.trafficProbe). */
+  get civilianCount(): number { return this.civilians.length; }
+
   // ── phase 24: attract-mode follow target (title camera) ───────────────────
   // pickFollowCar chooses a random civvy; followPose writes its world position
   // into the caller's vector and returns its travel yaw (the same heading math
   // place() bakes into the instance matrices). Zero-alloc: the spine tangent
   // comes from the module-level _frame scratch; NaN signals "no cars".
   private followIdx = 0;
+
+  /** S8 §3.15 followPick: the currently followed civvy (test-observable). */
+  get followIndex(): number { return this.followIdx; }
+
+  /** S8 §3.15 followPick: pin the follow target (out-of-range ignored). */
+  setFollowIndex(i: number): void {
+    if (i >= 0 && i < this.civilians.length) this.followIdx = i;
+  }
 
   pickFollowCar(): void {
     const n = this.civilians.length;

@@ -19,7 +19,7 @@ import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 
 import { updateOcean } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
 import { addRidgeImpostor, ridgeSetMood, setSkirtMood, addSkirtHaze } from './render/effects/impostors';
-import { SkyRig, type MoodId } from './render/sky';
+import { SkyRig, MOODS, type MoodId } from './render/sky';
 import { RenderKit } from './render/renderer';
 import { EditorCam, type EditorControlMode } from './edit/editorCam';
 import { ItemCatalog } from './edit/itemCatalog';
@@ -176,6 +176,25 @@ async function boot(): Promise<void> {
       if (id) itemLayer.transform(id, patch);
     },
   });
+  // Edit mode (S8): the SETTINGS section — every handler is a session-only
+  // live preview (§3.16): nothing here writes editDoc or the save.
+  editPanels.wireSettingsSection({
+    onControlMode: (m) => {
+      if (m === 'free' || m === 'followRandom' || m === 'followPick' || m === 'freeDrive') {
+        editorCam.controlMode = m;
+      }
+    },
+    onTrafficVisible: (v) => { editTraffic?.setVisible(v); },
+    onWeather: (wm, intensity) => {
+      const m = wm === 'rain' || wm === 'snow' ? wm : 'none';
+      weather.setWeather(m, m === 'none' ? 0 : intensity);
+    },
+    onMood: (id) => {
+      if (id in MOODS) applyMood(id as MoodId);
+    },
+    onSpeed: (f) => editorCam.setSpeed(f),
+    onSensitivity: (f) => editorCam.setSensitivity(f),
+  });
   reflectUniforms.tReflect.value = kit.reflectTexture; // phase 14 wet-road mirror RT
   reflectUniforms.tSsr.value = kit.ssrTexture; // phase 17 SSR march target
   window.addEventListener('resize', () => kit.resize());
@@ -244,7 +263,11 @@ async function boot(): Promise<void> {
     id === 'night' || id === 'twilight' || id === 'sunset';
 
   /** Mood application with ridge re-grade (phase 7: haze follows the sky). */
+  // S8 §3.16: the editor's mood preview is session-only — lastMood mirrors
+  // the applied mood so the SETTINGS panel can sync its select on enterEdit.
+  let lastMood: MoodId = 'sunset';
   const applyMood = (id: MoodId): void => {
+    lastMood = id;
     sky.setMood(id);
     ridgeSetMood(ridge, id);
     // Operator backdrop crop 2026-12-14: skirt disc + valley wall grade with
@@ -524,6 +547,47 @@ async function boot(): Promise<void> {
       : new TrafficFleet(scene, spine, { physics, civvyCount: TITLE_CIVVIES, groundCheck: (ch) => ring.hasChunk(ch) });
     editTraffic?.setLightsOn(false);
   };
+  // Edit mode (S8 §3.15): the editor camera's follow source + mode side
+  // effects. Every reader runs at event/frame time, so the nullable fleet
+  // stays optional (drag has no civvies — the follow modes simply freeze).
+  editorCam.followSource = {
+    pickRandom: () => { editTraffic?.pickFollowCar(); },
+    pose: (out) => (editTraffic ? editTraffic.followPose(out) : NaN),
+    sampleIndex: () => editTraffic?.followSampleIndex() ?? -1,
+    setIndex: (i) => { editTraffic?.setFollowIndex(i); },
+    pickByRay: (ray) => editTraffic?.pickByRay(ray) ?? -1,
+  };
+  editorCam.onModeChange = (m) => {
+    // freeDrive shows the hero + hands the view to ChaseCam; leaving the
+    // mode hides it again (§3.2). Outside edit the visibility owners
+    // (boot/titleToMenu/startMode) take over — never fight them.
+    if (mode !== 'edit') return;
+    if (m === 'freeDrive') {
+      car.group.visible = true;
+      cam.snap();
+    } else {
+      car.group.visible = false;
+    }
+  };
+  /** S8 freeDrive: nearest-sample seat at (x, z) — the canvas click path
+   *  and the editor.driveTo hook share this (build-plan S8 test 3). */
+  const driveTo = (x: number, z: number): void => {
+    const idx = spine.nearestIndex(x, z, vehicle.sampleIndex);
+    vehicle.placeAt(spine.samples[idx].s, 0);
+    // House settle pattern (boot / titleToMenu): pre-build the ring window
+    // under the seat, then settle the suspension synchronously — without it
+    // the car seats ~10 cm high on unbuilt chunks and throttle finds no
+    // traction (probe 2026-12-15: contacts 1, forwardSpeed pinned at 0).
+    ring.setCarIndex(vehicle.sampleIndex);
+    for (let k = 0; k < 12; k++) ring.update();
+    for (let i = 0; i < 90; i++) {
+      vehicle.step(STEP, { throttle: 0, brake: 0, steer: 0, handbrake: false });
+    }
+    car.applyRenderPose(1);
+    car.group.visible = true;
+    cam.snap();
+  };
+  editorCam.onDriveClick = driveTo;
   let mp: MPClient | null = null;
   let tt: TimeTrial | null = null;
   let drag: DragRace | null = null;
@@ -767,8 +831,14 @@ async function boot(): Promise<void> {
       spawnEditTraffic();
       editorCam.enter();
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
+      editorCam.controlMode = 'free'; // S8: fresh session rides the fly cam
       editDoc = docForTrack(spine.def, loadSlots()); // S4: resume own slot or build fresh
       editPanels.show();          // the two floating panels ride the edit state
+      editPanels.syncSettings({  // S8: mirror the session into the controls
+        controlMode: 'free',
+        trafficVisible: true,    // the fresh edit fleet spawns fully visible
+        mood: lastMood,
+      });
       itemLayer.enter();          // S6: canvas listeners + root visibility ride the state
       itemLayer.setItems(editDoc.items); // S4 resume: the doc's items rebuild the layer
       editRingHint = vehicle.sampleIndex;
@@ -786,6 +856,7 @@ async function boot(): Promise<void> {
     editDoc = null; // S4: the session doc dies with the state (slots persist)
     fade.dip(() => {
       editPending = false;
+      editorCam.controlMode = 'free'; // S8: drop freeDrive/follow state before the exit
       editorCam.exit(); // drop the edit listeners + any pointer lock
       itemLayer.exit(); // S6: drop the layer listeners, ghost + session items
       editPanels.hide();
@@ -1026,22 +1097,50 @@ async function boot(): Promise<void> {
         return;
       }
       if (mode === 'edit') {
-        // Edit mode (S1): traffic-only ambience, no player sim. The parked
-        // hero feeds the same standstill snapshot the title branch uses.
-        const tp = vehicle.chassis.translation();
-        playerPos.set(tp.x, tp.y, tp.z);
-        const ts = spine.samples[vehicle.sampleIndex];
-        trafficPlayer.arc = ts.s;
-        trafficPlayer.lateral = (playerPos.x - ts.x) * ts.sx + (playerPos.z - ts.z) * ts.sz;
-        trafficPlayer.speed = 0;
-        physics.step();
+        // Edit mode (S1): traffic-only ambience. S8 adds the control modes:
+        // freeDrive steps the hero via car.step (which owns the ONE world
+        // step — the race-branch rule); the other modes keep the parked-hero
+        // standstill snapshot the title branch uses.
+        const cm = editorCam.controlMode;
+        const driving = cm === 'freeDrive';
+        if (!driving) {
+          const tp = vehicle.chassis.translation();
+          playerPos.set(tp.x, tp.y, tp.z);
+          const ts = spine.samples[vehicle.sampleIndex];
+          trafficPlayer.arc = ts.s;
+          trafficPlayer.lateral = (playerPos.x - ts.x) * ts.sx + (playerPos.z - ts.z) * ts.sz;
+          trafficPlayer.speed = 0;
+          physics.step();
+        }
+        // AI queues BEFORE the step that integrates them (car.step steps the
+        // shared world in freeDrive; physics.step() above covers the rest).
         editTraffic?.update(dt, trafficPlayer, editTraffic.followArc());
         crossTraffic.update(dt);
-        // Ring follows the editor camera focus (S2: EditorCam.focusPoint(),
-        // 120 m along the view direction — §3.18).
-        const fp = editorCam.focusPoint(editRingPos);
-        editRingHint = spine.nearestIndex(fp.x, fp.z, editRingHint);
-        ring.setCarIndex(editRingHint);
+        if (driving) {
+          car.step(dt, input); // WASD via Input; vehicle.step integrates
+          // Moving-hero snapshot: traffic reads the chassis like in drive.
+          const tp = vehicle.chassis.translation();
+          playerPos.set(tp.x, tp.y, tp.z);
+          const ts = spine.samples[vehicle.sampleIndex];
+          trafficPlayer.arc = ts.s;
+          trafficPlayer.lateral = (playerPos.x - ts.x) * ts.sx + (playerPos.z - ts.z) * ts.sz;
+          trafficPlayer.speed = vehicle.forwardSpeed;
+          ring.setCarIndex(vehicle.sampleIndex);
+        } else {
+          // Ring centre (§3.15): the followed civvy's sample in the follow
+          // modes; the camera focus otherwise (S2: 120 m along the view —
+          // §3.18).
+          const fi = (cm === 'followRandom' || cm === 'followPick')
+            ? (editTraffic?.followSampleIndex() ?? -1) : -1;
+          if (fi >= 0) {
+            editRingHint = fi;
+            ring.setCarIndex(fi);
+          } else {
+            const fp = editorCam.focusPoint(editRingPos);
+            editRingHint = spine.nearestIndex(fp.x, fp.z, editRingHint);
+            ring.setCarIndex(editRingHint);
+          }
+        }
         ring.update();
         return;
       }
@@ -1137,7 +1236,12 @@ async function boot(): Promise<void> {
         car.idleBob(title.elapsed); // §3.7 suspension breathing
         title.update(frameDt);      // owns the camera while active
       } else if (mode === 'edit') {
-        editorCam.update(frameDt); // fly-cam integration (S2)
+        if (editorCam.controlMode === 'freeDrive') {
+          // S8: the ChaseCam owns the view while the hero drives.
+          cam.update(frameDt, car.renderPos, car.renderYaw, car.speed);
+        } else {
+          editorCam.update(frameDt); // fly + follow integration (S2/S8)
+        }
       } else {
         cam.update(frameDt, car.renderPos, car.renderYaw, car.speed);
       }
@@ -1429,6 +1533,33 @@ async function boot(): Promise<void> {
       commitMove: (): void => { itemLayer.commitMove(); },
       cancelMove: (): void => { itemLayer.cancelMove(); },
       getGhostState: (): 'idle' | 'moving' => itemLayer.ghostState,
+      /** S8 (§3.13): fleet show/hide + the owned-mesh census probe. */
+      setTrafficVisible: (v: boolean): void => { editTraffic?.setVisible(v); },
+      trafficMeshProbe: (): { total: number; visible: number; headPoolOn: boolean } =>
+        editTraffic
+          ? editTraffic.meshProbe()
+          : { total: 0, visible: 0, headPoolOn: false },
+      /** S8 (ledger `trafficProbe()`): fleet size + §3.14 type groups. */
+      trafficProbe: (): { civilianCount: number; groups: string[] } =>
+        editTraffic
+          ? { civilianCount: editTraffic.civilianCount, groups: editTraffic.debugGroups() }
+          : { civilianCount: 0, groups: [] },
+      /** S8 (§3.15): freeDrive seat at (x, z) — the click path's twin. Twin
+       *  semantics included: always seats + shows the car + snaps the chase
+       *  cam, so a test caller outside freeDrive inherits that behaviour
+       *  (S8 review NIT 2 — documented, not guarded: no non-test caller). */
+      driveTo: (x: number, z: number): void => { driveTo(x, z); },
+      /** S8 (§3.16): session-only previews — mood + weather never touch
+       *  editDoc (saveDoc round-trips stay byte-stable). */
+      setMood: (id: string): void => {
+        if (id in MOODS) applyMood(id as MoodId);
+      },
+      setWeatherPreview: (mode: string, intensity: number): void => {
+        const m = mode === 'rain' || mode === 'snow' ? mode : 'none';
+        // Intensity clamped like the mode (S8 review NIT 3): the DOM slider
+        // is already 0..1, but the hook must not pass a raw value through.
+        weather.setWeather(m, m === 'none' ? 0 : THREE.MathUtils.clamp(intensity, 0, 1));
+      },
     },
     get mw() { return mw; },
     get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },
