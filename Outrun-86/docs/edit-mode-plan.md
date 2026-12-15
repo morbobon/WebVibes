@@ -1,6 +1,8 @@
 # OUTRUN // 86 — Edit Mode: Plan (v2, post-review)
 
-Status: **final plan** (workflow step A.b complete).
+Status: **final plan** (workflow step A.b complete; **v2.1** folds the
+build-plan review's contract corrections — §2 `TRAFFIC_PICK` citation,
+§3.14 real variant taxonomy).
 Source spec: [`docs/edit-mode.txt`](edit-mode.txt) (operator brief, 2026-12-15).
 v2 folds in **two independent review sessions** (qvox, 2026-12-15): one
 code-audit review (findings R1-1…R1-12) and one design-critic review
@@ -48,10 +50,13 @@ by both review sessions):
   gates `update()` (§3.13).
 - **Traffic variant taxonomy does not exist yet (R1-7/R2-8):** the GLB bank
   is 11 bodies matched by name regex (`glbCars.ts` L431–436: bus,
-  big_truck, truck, limo, pickup, suv, police, …) and the procedural pool is
-  picked by `TRAFFIC_PICK = /sedan|wagon|pickup|minivan|suv|coupe|hatch/i`
-  (traffic.ts L74) with a flat `CIV_COLORS` tint. The plan **defines** the
-  city/countryside mapping (§3.14).
+  big_truck, truck, limo, pickup, suv, police, …); the GLB pack filter is
+  `TRAFFIC_PICK = /sedan|wagon|pickup|minivan|suv|coupe|hatch/i`
+  (**`glbCars.ts` L74** — build-plan review correction: it is broader than
+  the pools that actually ship) and the procedural pool is
+  `VARIANTS = sedan/wagon/pickup` (traffic.ts L193–215) with a flat
+  `CIV_COLORS` tint. The plan **defines** the city/countryside mapping
+  (§3.14) against the names that exist.
 - **Chunk streaming follows an index**: `ring.setCarIndex(i)` +
   `ring.update()` keeps a **2-behind/3-ahead** window (track.ts L1109 —
   note the doc comment at L1065 saying "1 behind / 5 ahead" is **stale**
@@ -265,13 +270,17 @@ by both review sessions):
       rebuild-on-change is decided, cost = one fleet rebuild, tens of ms,
       acceptable behind a 300 ms debounce). Variation re-seeds the colour/
       model jitter; type groups filter the variant pool per §3.14.
-14. **Vehicle-type taxonomy (spec §2.3; R1-7/R2-8) — defined here:**
-    groups `all` / `city` / `countryside`, mapped from the existing variant
-    pools via a new `trafficGroupOf(variant)` in traffic.ts:
-    - **city**: GLB `bus`, `big_truck`, `truck`, `limo`, `police` +
-      procedural `sedan`, `wagon`, `coupe`, `hatch`.
-    - **countryside**: GLB `pickup`, `suv` + procedural `pickup`, `minivan`,
-      `suv`.
+14. **Vehicle-type taxonomy (spec §2.3; R1-7/R2-8) — defined here
+    (v2.1 correction: mapped against the variant names that actually exist
+    — procedural pool is `sedan/wagon/pickup` only, traffic.ts L193–215):**
+    groups `all` / `city` / `countryside`, via a new `trafficGroupOf(variant)`
+    in traffic.ts:
+    - **city**: GLB `traffic_bus`, `traffic_big_truck`, `traffic_truck`,
+      `traffic_limo`, `traffic_police` + procedural `sedan`, `wagon`.
+    - **countryside**: GLB `traffic_pickup`, `traffic_suv` + procedural
+      `pickup`.
+    - **Unknown variant names default to `city`** (robust against future
+      packs; documented in a code comment — never crash on a new name).
     The fleet's variant pool is partitioned by this map; a map's
     `mapSettings.traffic.types` keeps the intersection of the active groups.
 15. **Free drive (spec §1.2.1.2):** click a point → hero car teleports to
