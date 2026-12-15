@@ -11,10 +11,11 @@
 //    Jim CC-BY-4.0 (decimated + 512 px textures for the 24 MB asset cap):
 //    10 named backdrop buildings, 29-180 m; the 233 m-wide city block is
 //    scaled 0.45 to fit the band.
-//  • modular-roads/modular-roads.glb — Mexnikt CC-BY-4.0: the five
-//    Road1Intersection pieces (cm scale) become one roadside CROSSING per
-//    chunk (×0.008 → ~9.6 m wide streets, ~24 m cross), yawed across the
-//    track so the downtown grid reads as side streets.
+//  • modular-roads/modular-roads.glb — Mexnikt CC-BY-4.0: the Road1
+//    intersection junction layouts (cm scale) become one CROSSING per chunk,
+//    centred on the spine and yawed across it (×0.01133 → 13.6 m wide
+//    streets, 34 m cross): the stubs protrude ~8 m past the ribbon edges on
+//    both sides, so the downtown grid reads as streets crossing at ~90°.
 //
 // Draw strategy (parallels stripProps.ts): everything instanced per chunk —
 // one InstancedMesh per (template, mesh-child), zero per-frame cost. The
@@ -55,10 +56,14 @@ const DECK_RANGE = 55;     // half-span the crossing cars run (metres)
 let T: MetropolTemplates | null = null;
 let loading: Promise<void> | null = null;
 
-// Crossing pieces ship in centimetres (Road1 = 1200 units wide). ×0.008 puts
-// a crossing street at ~9.6 m wide / ~24 m long — a side-street stub beside
-// the 18 m boulevard, not a highway interchange.
-const CROSS_SCALE = 0.008;
+// Crossing pieces ship in centimetres (junction cross-street = 1200 units
+// wide × 3000 long). ×0.0113333 ( = 1.1333 m per m ) puts the cross-street
+// at ~13.6 m wide and ~34 m long: centred on the spine its stubs reach
+// ±17 m = the 9 m ribbon half-width + ~8 m protrusion, so the side street
+// reads ACROSS the boulevard at ~90° instead of parked beside it (operator
+// 2026-12-15: "there are no crosssings - the streets should be mainly
+// 90 deg"). The junction's tangent-direction pads ride under the ribbon.
+const CROSS_SCALE = 0.0113333;
 // The 233 m-wide "Low-poly city block1_8" overhangs any band it lands in;
 // 0.45 brings its half-diagonal inside the far-row clamp.
 const BLOCK_SCALE = 0.45;
@@ -131,9 +136,19 @@ function isSliver(mesh: THREE.Mesh): boolean {
   return false;
 }
 
+interface TemplateOpts {
+  /** Ground plane in node space. Default: robustGroundY (lowest populated
+   *  bin). Road kits carry the drive surface at y=0 with the slab hanging
+   *  below, so robust grounding would lift the template into the air —
+   *  pass 0 for those. */
+  groundOverride?: number;
+  /** Drop meshes by name (kit artefacts that must not ride the template). */
+  meshFilter?: (mesh: THREE.Mesh) => boolean;
+}
+
 /** Building template from any subtree: bake child meshes relative to the
  *  node's world matrix, drop slivers, ground at y=0, footprint centred. */
-function makeTemplate(node: THREE.Object3D): BuildingTemplate | null {
+function makeTemplate(node: THREE.Object3D, opts: TemplateOpts = {}): BuildingTemplate | null {
   node.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(node.matrixWorld).invert();
   const group = new THREE.Group();
@@ -141,6 +156,7 @@ function makeTemplate(node: THREE.Object3D): BuildingTemplate | null {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
     if (isSliver(mesh)) return;
+    if (opts.meshFilter && !opts.meshFilter(mesh)) return;
     const geo = mesh.geometry.clone();
     geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, mesh.matrixWorld));
     geo.userData.shared = true; // template source: instanced meshes share it
@@ -150,7 +166,7 @@ function makeTemplate(node: THREE.Object3D): BuildingTemplate | null {
   });
   if (group.children.length === 0) return null;
   const meshes = group.children as THREE.Mesh[];
-  const ground = robustGroundY(meshes);
+  const ground = opts.groundOverride ?? robustGroundY(meshes);
   group.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(group);
   const cx = (box.min.x + box.max.x) / 2;
@@ -230,9 +246,24 @@ async function loadCrossings(out: MetropolTemplates): Promise<void> {
     ]) {
       const node = findNode(rootNode, name);
       if (!node) continue;
-      const tpl = makeTemplate(node);
+      // Each intersection node is a full junction layout: cross surface +
+      // nested Road1_1 arm strips + Guardrail* meshes whose geometry carries
+      // baked world-space y (24-44 m — probe 2026-12-15) + occasionally a
+      // sign piece. Keep the road meshes only (y band ±2 m in raw cm units),
+      // grounded at the drive surface (node y=0); the plaza square piece
+      // (Intersection5) keeps a single mesh and is rejected below.
+      const tpl = makeTemplate(node, {
+        groundOverride: 0,
+        meshFilter: (mesh) => {
+          if (/guardrail/i.test(mesh.name)) return false;
+          mesh.geometry.computeBoundingBox();
+          const bb = mesh.geometry.boundingBox!;
+          return bb.min.y > -200 && bb.max.y < 200;
+        },
+      });
       if (!tpl) continue;
-      scaleTemplate(tpl, CROSS_SCALE); // cm → ~9.6 m streets / ~24 m cross
+      if (tpl.group.children.length < 2) continue; // single-mesh plaza: not a cross
+      scaleTemplate(tpl, CROSS_SCALE); // cm → 13.6 m streets / 34 m cross
       out.crossings.push(tpl);
     }
   } catch { /* missing/broken file: category skipped */ }
@@ -307,17 +338,18 @@ export function metropolCrossLanes(def: TrackDef, spine: TrackSpine): CrossLane[
 }
 
 // Placement bands (lat = metres off the spine centreline; terrain ±140):
-//   near 16-28  mid-rises fronting the boulevard (keep-out at the crossing)
-//   mid  40-58  mid-rise / tower mix (keep-out around the crossing)
-//   far  68-82  skyline towers + backdrop silhouettes
-//   cross 24-32 the one modular-road intersection per chunk — hard beside
-//               the boulevard so its stubs read as a side street, not a
-//               distant prop (the clamp lifts it past the footprint half-
-//               diagonal; the near/mid rows keep out of its u-window)
+//   near 16-28   mid-rises fronting the boulevard (keep-out at the crossing)
+//   mid  60-80   mid-rise / tower mix (keep-out around the crossing)
+//   far  100-130 skyline towers + backdrop silhouettes. Operator 2026-12-15:
+//                "keep heights, widen setbacks" — the native 133-238 m towers
+//                move off the spine; placeSide's clamp lifts them inside
+//                terrainHalfWidth − halfDiag − 2 where the band overruns.
+//   cross  the modular-road strip is CENTRED on the spine at uInt (stubs
+//          protrude ~8 m past the ribbon edges at ~90°); the near/mid rows
+//          keep out of its u-window so nothing grows through the side street.
 const ROW_NEAR: readonly [number, number] = [16, 28];
-const ROW_MID: readonly [number, number] = [40, 58];
-const ROW_FAR: readonly [number, number] = [68, 82];
-const ROW_CROSS: readonly [number, number] = [24, 32];
+const ROW_MID: readonly [number, number] = [60, 80];
+const ROW_FAR: readonly [number, number] = [100, 130];
 
 /**
  * One 256 m chunk of Metropol dressing: mid-rises fronting the road, a
@@ -382,21 +414,26 @@ export function buildMetropolPropsChunk(
     }
   }
 
-  // ── crossing: one per chunk, yawed ACROSS the street (side-street read) ──
+  // ── crossing: one per chunk, CENTRED on the spine and yawed across it so
+  //    the strip's stubs protrude past both ribbon edges at ~90° (operator
+  //    2026-12-15: "there are no crosssings - the streets should be mainly
+  //    90 deg"). No ribbon skip-window: the strip's drive surface is grounded
+  //    at terrain −0.05 while the ribbon top rides +0.02 above it, so the
+  //    surfaces are 7 cm apart — non-coplanar, the ribbon wins the ±9 m
+  //    overlap cleanly and the stubs read out of its edges. ─────────────────
   if (t.crossings.length > 0) {
     const tpl = t.crossings[chunkIndex % t.crossings.length];
     const idx = THREE.MathUtils.clamp(
       Math.floor(THREE.MathUtils.lerp(i0, i1, uInt)), 0, spine.samples.length - 1,
     );
     const sm = spine.samples[idx];
-    const halfDiag = Math.hypot(tpl.halfW, tpl.halfD);
-    let lat = ROW_CROSS[0] + rnd() * (ROW_CROSS[1] - ROW_CROSS[0]);
-    lat = Math.max(lat, def.corridorHalf + 1.5 + halfDiag);
-    const side = rnd() < 0.5 ? 1 : -1;
-    const x = sm.x + sm.sx * side * lat;
-    const z = sm.z + sm.sz * side * lat;
-    const y = heightAt(x, z, def, side * lat, sm.bank, sm.elev) - 0.05;
-    const yaw = Math.atan2(sm.sx, sm.sz); // through-arm along the side axis
+    const x = sm.x;
+    const z = sm.z;
+    // −0.16 (not −0.05): the cross's curb lip tops out ~0.17 m above its drive
+    // surface at CROSS_SCALE; sunk 16 cm the lip stays under the +0.02 ribbon
+    // top instead of poking a raised line through the boulevard.
+    const y = heightAt(x, z, def, 0, sm.bank, sm.elev) - 0.16;
+    const yaw = Math.atan2(sm.sx, sm.sz); // one arm pair along the side axis
     const mats: THREE.Matrix4[] = [
       m.clone().compose(pos.set(x, y, z), q.setFromAxisAngle(up, yaw), one),
     ];
