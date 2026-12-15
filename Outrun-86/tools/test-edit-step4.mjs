@@ -1,17 +1,41 @@
 // S4 auto-test — map document model, slug rules, localStorage slots.
 // Build plan: docs/edit-mode-build-plan.md §S4. Run: node tools/test-edit-step4.mjs
 // (dev server on :5199). Pure-logic phase assertions run in-page.
-import { assert, launch, setMark, summary, waitFor } from './editmode-lib.mjs';
+//
+// Reset resistance (S4 review finding 2, build-plan risk 11): Vite
+// dep-optimize reloads / swiftshader resets can land mid-test. Every mode
+// wait is null-safe (`window.__outrun?.mode` — polling must never throw
+// "Cannot read properties of undefined") and guarded by guardReset +
+// re-dispatch; asserts fire exactly once per outcome.
+import { assert, guardReset, launch, setMark, summary } from './editmode-lib.mjs';
 
 const { browser, page, errors } = await launch();
 try {
-  await setMark(page);
+  await setMark(page); // reset-tolerant since the S4 fold (lib)
   // Clean slot state: the tests must not inherit a developer's localStorage.
   await page.evaluate(() => localStorage.removeItem('outrun86:editmaps:v1'));
 
+  /** waitFor without the lib's auto-assert: the call site asserts exactly
+   *  once, after any reset absorption (a waitFor FAIL pollutes the gate). */
+  const waitModeQuiet = (mode, timeout = 25000) =>
+    page.waitForFunction((m) => window.__outrun?.mode === m, { timeout, polling: 250 }, mode)
+      .then(() => true, () => false);
+
+  /** enterEdit + wait, absorbing ONE page reset: a reset reboots to title,
+   *  so the entry is re-dispatched after guardReset re-marks. */
+  const enterEditQuiet = async () => {
+    try { await page.evaluate(() => window.__outrun?.enterEdit?.()); } catch { /* reset in flight */ }
+    let ok = await waitModeQuiet('edit');
+    if (!ok && await guardReset(page)) {
+      try { await page.evaluate(() => window.__outrun.enterEdit()); } catch { /* ignore */ }
+      ok = await waitModeQuiet('edit');
+    }
+    return ok;
+  };
+
   // 1. enterEdit → saveDoc shape (§5): format, version, slug rule, items, points.
-  await page.evaluate(() => window.__outrun.enterEdit());
-  const entered = await waitFor(page, () => window.__outrun.mode === 'edit', 'enterEdit → edit');
+  const entered = await enterEditQuiet();
+  if (!entered) assert(false, 'enterEdit → edit (after reset absorption)');
   if (entered) {
     const s1 = await page.evaluate(() => window.__outrun.editor.saveDoc());
     const doc = JSON.parse(s1);
@@ -119,17 +143,75 @@ try {
 
     // 7. Slot persistence + resume: exit → slots survive in localStorage;
     //    re-entering edit resumes the track's own saved doc (docForTrack).
-    await page.evaluate(() => window.__outrun.exitEdit());
-    await waitFor(page, () => window.__outrun.mode === 'title', 'exitEdit → title');
+    //    Reset-resistant: a reboot lands on title (the exit goal) and the
+    //    re-entry is re-dispatched.
+    try { await page.evaluate(() => window.__outrun?.exitEdit?.()); } catch { /* reset */ }
+    let toTitle = await waitModeQuiet('title');
+    if (!toTitle && await guardReset(page)) toTitle = await waitModeQuiet('title');
+    assert(toTitle, 'exitEdit → title (reset-resistant)');
     const persisted = await page.evaluate(() =>
       Object.keys(JSON.parse(localStorage.getItem('outrun86:editmaps:v1') ?? '{}')));
     assert(persisted.includes('city-2') && persisted.includes('flat-test'),
       `slots persisted across exit (got ${JSON.stringify(persisted)})`);
-    await page.evaluate(() => window.__outrun.enterEdit());
-    await waitFor(page, () => window.__outrun.mode === 'edit', 're-enter edit');
+    const back = await enterEditQuiet();
+    assert(back, 're-enter edit (reset-resistant)');
     const resumed = JSON.parse(await page.evaluate(() => window.__outrun.editor.saveDoc()));
     assert(resumed.meta.slug === 'city-2' && resumed.meta.name === 'city',
       `re-entry resumes the track's saved slot (got ${resumed.meta.slug})`);
+
+    // 8. Drift regression (S4 review finding 1): taken-set drift can leave a
+    //    stale same-name slot under an old key; storeDoc's one-slot-per-name
+    //    sweep must repair it so saveDoc never false-throws against the
+    //    doc's own ghost. Exact scenario from the review:
+    //    seed 'my-map' (name "Other") → load "My Map" (derives my-map-2) →
+    //    drop the blocking slot → reload (re-derives my-map) → save must not
+    //    throw and the stale slot must be swept.
+    const drift = await page.evaluate(() => {
+      const mkDoc = (name) => JSON.stringify({
+        format: 'outrun86.map', version: 1,
+        meta: { name, slug: name.toLowerCase(), title: name, subtitle: '' },
+        track: {
+          id: 'drift', name: 'drift', seed: 7, mood: 'day',
+          points: [[0, 0], [100, 0], [100, 100], [0, 100]],
+          sampleSpacing: 2, chunkLength: 256, closed: true, lanes: 2, spawnIndex: 1,
+          roadWidth: 12, terrainHalfWidth: 100, corridorHalf: 8.5,
+          bankK: 0, maxBank: 0, pinesPerChunk: 0, rocksPerChunk: 0, surfaces: [],
+        },
+        items: [],
+        mapSettings: {
+          traffic: { enabled: true, density: 0.6, variation: 0.5, types: ['city'] },
+          modes: [], weather: [],
+        },
+        graphics: {},
+      });
+      const base = JSON.parse(localStorage.getItem('outrun86:editmaps:v1') ?? '{}');
+      base['my-map'] = JSON.parse(mkDoc('Other')); // blocking slot under the base slug
+      localStorage.setItem('outrun86:editmaps:v1', JSON.stringify(base));
+      const docJson = mkDoc('My Map');
+      const r1 = window.__outrun.editor.loadDoc(docJson);
+      let slug1 = '';
+      try { slug1 = JSON.parse(window.__outrun.editor.saveDoc()).meta.slug; } catch { /* counted below */ }
+      // Simulate dropDoc('my-map'): the blocking slot leaves the store.
+      const mid = JSON.parse(localStorage.getItem('outrun86:editmaps:v1') ?? '{}');
+      delete mid['my-map'];
+      localStorage.setItem('outrun86:editmaps:v1', JSON.stringify(mid));
+      // Reload the same name: the slug re-derives to 'my-map'; the stale
+      // 'my-map-2' must be swept by storeDoc's one-slot-per-name invariant.
+      const r2 = window.__outrun.editor.loadDoc(docJson);
+      let slug2 = '';
+      let threw = null;
+      try { slug2 = JSON.parse(window.__outrun.editor.saveDoc()).meta.slug; }
+      catch (e) { threw = String(e?.message ?? e); }
+      const keys = Object.keys(JSON.parse(localStorage.getItem('outrun86:editmaps:v1') ?? '{}'));
+      return { r1ok: r1.ok, r2ok: r2.ok, slug1, slug2, threw, hasOld: keys.includes('my-map-2'), hasNew: keys.includes('my-map') };
+    });
+    assert(drift.r1ok === true && drift.r2ok === true, 'drift scenario: both loads ok');
+    assert(drift.slug1 === 'my-map-2',
+      `drift: blocked first load derives my-map-2 (got "${drift.slug1}")`);
+    assert(drift.threw === null,
+      `drift: saveDoc does NOT false-throw after the reload (got ${drift.threw})`);
+    assert(drift.slug2 === 'my-map' && drift.hasNew && !drift.hasOld,
+      `drift: reload sweeps the stale slot (slug "${drift.slug2}", my-map present: ${drift.hasNew}, my-map-2 gone: ${!drift.hasOld})`);
   }
 
   assert(errors.length === 0, `no page/console errors (got ${errors.length})`);

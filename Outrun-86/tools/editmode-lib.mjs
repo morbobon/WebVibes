@@ -78,9 +78,24 @@ export async function waitFor(page, fn, msg, timeout = 20000) {
 // resets happen mid-test; every multi-phase test re-asserts state) ──────────
 const MARK = '__editTestMark';
 
-/** Stamp the current page instance (call once after launch). */
+/** Stamp the current page instance (call once after launch). Reset-tolerant
+ *  (S4 review finding 2 / build-plan risk 11): a Vite dep-optimize reload can
+ *  land between launch()'s ready gate and this stamp — re-check the gate and
+ *  retry instead of dying on "Execution context was destroyed". */
 export async function setMark(page) {
-  await page.evaluate((m) => { window[m] = (window[m] || 0) + 1; }, MARK);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      await page.waitForFunction(
+        () => window.__outrun && window.__outrun.title && !document.getElementById('loading'),
+        { timeout: 30000, polling: 250 },
+      );
+      await page.evaluate((m) => { window[m] = (window[m] || 0) + 1; }, MARK);
+      return;
+    } catch {
+      await sleep(500);
+    }
+  }
+  throw new Error('setMark: page kept resetting (6 attempts)');
 }
 
 /** If the page silently reset (window globals gone), re-wait the ready gate

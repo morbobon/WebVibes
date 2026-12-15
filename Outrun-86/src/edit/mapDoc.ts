@@ -445,6 +445,8 @@ export function findDuplicateName(doc: MapDoc, slots: Record<string, MapDoc>): s
  *  the built-in collision suffix kicks in, title = the track's display name). */
 export function docForTrack(def: TrackDef, slots: Record<string, MapDoc>): MapDoc {
   const lname = def.id.toLowerCase();
+  // storeDoc's one-slot-per-name sweep (S4 review finding 1) keeps this match
+  // unique — the first hit IS the canonical own slot.
   let own: MapDoc | null = null;
   for (const d of Object.values(slots)) {
     if (isObj(d) && isObj(d.meta) && isStr(d.meta.name) && d.meta.name.toLowerCase() === lname) {
@@ -537,10 +539,23 @@ export function loadSlots(): Record<string, MapDoc> {
 }
 
 /** Store (upsert) a doc, normalised through serialize → the slot JSON is
- *  always in canonical form (2-decimal rounding, stable key order). */
+ *  always in canonical form (2-decimal rounding, stable key order).
+ *  Also enforces the one-slot-per-name invariant (S4 review finding 1):
+ *  any OTHER slot sharing doc.meta.name (case-insensitive) is swept before
+ *  the upsert. Without the sweep, taken-set drift — e.g. dropDoc() of a
+ *  blocking slot between two loadDoc calls re-derives the slug to the old
+ *  key while the stale same-name slot sits under it — leaves two slots
+ *  carrying one name, and findDuplicateName then false-throws against the
+ *  doc's own ghost. The saveDoc path runs findDuplicateName first, so the
+ *  sweep is a no-op there; loadDoc (which stores without save-time
+ *  rejection) is where the drift gets repaired. */
 export function storeDoc(doc: MapDoc): void {
   try {
     const slots = loadSlots();
+    const name = doc.meta.name.toLowerCase();
+    for (const k of Object.keys(slots)) {
+      if (k !== doc.meta.slug && slots[k]?.meta?.name?.toLowerCase() === name) delete slots[k];
+    }
     slots[doc.meta.slug] = JSON.parse(serialize(doc)) as MapDoc;
     localStorage.setItem(SLOTS_KEY, JSON.stringify(slots));
   } catch {
