@@ -59,6 +59,13 @@
   .edit-panel-title {
     color: #59ffc2; font-size: 11px; letter-spacing: 0.22em; margin-bottom: 4px;
   }
+  /* Edit mode (build S10): the map dropdown row rides ABOVE the Editor
+     panel's sections — full-width select, muted label (§3.5). */
+  .edit-map-row {
+    display: flex; gap: 6px; align-items: center; margin-bottom: 6px;
+  }
+  .edit-map-label { color: #9aa4b5; font-size: 10px; letter-spacing: 0.12em; }
+  .edit-map-select { flex: 1; min-width: 0; max-width: none; }
   .edit-section { border-top: 1px solid #1c2230; }
   .edit-section-head {
     cursor: pointer; padding: 5px 2px; font-size: 11px; letter-spacing: 0.16em;

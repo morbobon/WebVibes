@@ -30,8 +30,11 @@ const FOLLOW_S = 7;          // s before the camera cuts to the next random car
 const FOLLOW_ORBIT_SPEED = 0.11;
 const FOLLOW_ORBIT_R = 8.5;
 const FOLLOW_ORBIT_H = 3.0;
-// insertion order, minus the drag strip (a mode-only world, not a menu track)
-const TRACK_ORDER = Object.keys(TRACKS).filter((id) => id !== 'drag');
+// Edit mode (build S10; §3.12 / R1-4): the track list is RUNTIME, not a
+// module const — built-ins + registered custom maps (the TRACKS record
+// mutation), minus the drag strip (a mode-only world, not a menu track).
+// refreshTrackList() recomputes it on registration + before enter()/refresh().
+const trackOrderOf = (): string[] => Object.keys(TRACKS).filter((id) => id !== 'drag');
 // Operator batch 2026-12-14 ("cool subtitle at the bottom with the name of
 // the track"): a per-stage flourish pairs with the track name in the bottom
 // strip; the attract cycler refreshes it on every stage switch.
@@ -56,6 +59,12 @@ export class TitleScreen {
   private enteredAt = 0;
   private modeIndex = 0;
   private trackIndex = 0;
+  /** S10 (§3.12 / R1-4): the runtime track list — see trackOrderOf(). */
+  private trackOrder: string[] = trackOrderOf();
+  /** S10 (§3.12b): per-map subtitle source — main fills this from the
+   *  registered docs' meta.subtitle. null = "no opinion" → the fixed
+   *  TRACK_TAGLINES table (built-ins) or blank (customs without one). */
+  private taglineProvider: ((trackId: string) => string | null) | null = null;
   /** CAR row batch: hero car selector index into HERO_CAR_IDS (0 = Porsche,
    *  the operator default). The mount itself lives in Car.setCar. */
   private carIndex = 0;
@@ -223,6 +232,26 @@ export class TitleScreen {
     if (this.active) this.refresh();
   }
 
+  /** S10 (§3.12 / R1-4): recompute the runtime track list from TRACKS
+   *  (built-ins + registered customs) and clamp both selector indices into
+   *  the new list. Called on registration (main's registerDocMap) and before
+   *  enter()/refresh() — a late registration must never strand an index. */
+  refreshTrackList(): void {
+    this.trackOrder = trackOrderOf();
+    const last = this.trackOrder.length - 1;
+    this.trackIndex = Math.max(0, Math.min(this.trackIndex, last));
+    this.attractIdx = Math.max(0, Math.min(this.attractIdx, last));
+  }
+
+  /** S10 test accessor (additive, §7-adjacent): the runtime track list. */
+  getTrackIds(): string[] { return [...this.trackOrder]; }
+
+  /** S10 (§3.12b): wire the per-map subtitle source (see taglineProvider). */
+  setTaglineProvider(fn: (trackId: string) => string | null): void {
+    this.taglineProvider = fn;
+    if (this.active) this.refresh();
+  }
+
   private cycleMode(delta: number): void {
     this.wake(); // an arrow click is input too (its pointerdown stops there)
     // Skip host-disabled modes — the selector must never land on one.
@@ -235,12 +264,13 @@ export class TitleScreen {
 
   private cycleTrack(delta: number): void {
     this.wake();
-    this.trackIndex = (this.trackIndex + delta + TRACK_ORDER.length) % TRACK_ORDER.length;
+    this.trackIndex = (this.trackIndex + delta + this.trackOrder.length) % this.trackOrder.length;
     this.refresh();
-    this.onTrackChange(TRACK_ORDER[this.trackIndex]);
+    this.onTrackChange(this.trackOrder[this.trackIndex]);
   }
 
   private refresh(): void {
+    this.refreshTrackList(); // S10: customs may have registered since last paint
     const m = MODES[this.modeIndex];
     this.overlay.querySelector('#mode-name')!.textContent = m.name;
     this.overlay.querySelector('#mode-hint')!.textContent = m.hint;
@@ -248,12 +278,15 @@ export class TitleScreen {
     // latter froze the bottom strip on the boot track while the world cycled
     // past it (operator 2026-12-14 round 4: "the subtitle is wrong" over a
     // desert stage that read CITY LIGHTS · NEON GRID AFTER DARK).
-    const tdef = TRACKS[TRACK_ORDER[this.attract ? this.attractIdx : this.trackIndex]];
+    const tdef = TRACKS[this.trackOrder[this.attract ? this.attractIdx : this.trackIndex]];
     this.overlay.querySelector('#track-name')!.textContent = tdef.name;
     // Bottom subtitle: track name + per-stage flourish (also rides the attract
-    // cycler — update() refreshes on every cycle step).
+    // cycler — update() refreshes on every cycle step). S10 (§3.12b): the
+    // provider (registered docs' meta.subtitle) wins when it has an opinion;
+    // the fixed table stays the built-in fallback.
     this.overlay.querySelector('#sub-name')!.textContent = tdef.name;
-    this.overlay.querySelector('#sub-tag')!.textContent = TRACK_TAGLINES[tdef.id] ?? '';
+    this.overlay.querySelector('#sub-tag')!.textContent =
+      this.taglineProvider?.(tdef.id) ?? TRACK_TAGLINES[tdef.id] ?? '';
     this.overlay.querySelector('#car-name')!.textContent = HERO_CAR_NAMES[HERO_CAR_IDS[this.carIndex]];
   }
 
@@ -337,7 +370,10 @@ export class TitleScreen {
     this.overlay.classList.add('show');
     // Sync the selector to the world behind the menu (boot = city; after a
     // race the selector already matches; post-attract the cycler's track).
-    const ti = TRACK_ORDER.indexOf(trackId);
+    // S10: the list is recomputed first — a registration since the last
+    // enter() may have appended customs behind the current selection.
+    this.refreshTrackList();
+    const ti = this.trackOrder.indexOf(trackId);
     if (ti >= 0) this.trackIndex = ti;
     this.refresh();
     this.buildScene(carPos, carYaw);
@@ -362,9 +398,9 @@ export class TitleScreen {
         this.attractT += dt;
         if (this.attractT >= TRACK_CYCLE_S) {
           this.attractT = 0;
-          this.attractIdx = (this.attractIdx + 1) % TRACK_ORDER.length;
+          this.attractIdx = (this.attractIdx + 1) % this.trackOrder.length;
           this.refresh(); // the bottom subtitle follows the cycled stage
-          this.onTrackChange(TRACK_ORDER[this.attractIdx]);
+          this.onTrackChange(this.trackOrder[this.attractIdx]);
         }
       }
     }

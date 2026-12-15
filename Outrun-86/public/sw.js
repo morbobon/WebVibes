@@ -54,6 +54,29 @@ self.addEventListener('fetch', (e) => {
     );
     return;
   }
+  // S10 (R2-3): committed maps must reach PWA users WITHOUT a cache-version
+  // bump — maps/ traffic (the index + every map file) goes NETWORK-FIRST with
+  // runtime fill instead of the cache-first branch below. BASE-relative
+  // matching keeps the GitHub Pages subpath safe (same rule as BASE above).
+  const base = BASE.pathname;
+  const reqPath = new URL(req.url).pathname;
+  const rel = reqPath.startsWith(base) ? reqPath.slice(base.length) : null;
+  if (rel !== null && (rel.startsWith('maps/') || rel.endsWith('maps.json'))) {
+    e.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then(
+          (r) => r || new Response('offline — map not cached', { status: 504 }),
+        )),
+    );
+    return;
+  }
   e.respondWith(
     caches.match(req).then(
       (hit) => hit || fetch(req).then((res) => {

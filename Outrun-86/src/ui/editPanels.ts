@@ -172,27 +172,39 @@ export class EditPanels {
     tp: Map<string, HTMLInputElement>;
     spawnSlider: HTMLInputElement;
   } | null = null;
+  // S10 (Editor panel): the map dropdown — built-ins + registered customs.
+  private mapSelEl: HTMLSelectElement | null = null;
+  private mapSelProvider: (() => string[]) | null = null;
   private hasSel = false;
   private moving = false;
 
   constructor() {
     this.root = document.createElement('div');
     this.root.className = 'edit-panels';
-    const panel = (id: EditPanelId, label: string): string => `
+    const panel = (id: EditPanelId, label: string, extra = ''): string => `
       <div class="edit-panel" data-panel="${id}">
         <div class="edit-panel-title">${label}</div>
+        ${extra}
         ${SECTIONS[id].map(([name, head]) => `
         <section class="edit-section" data-section="${name}">
           <div class="edit-section-head" data-head="${name}">${head}</div>
           <div class="edit-section-body" data-body="${name}"></div>
         </section>`).join('')}
       </div>`;
+    // S10 (§3.5 / build-plan review finding 1): the map dropdown rides ABOVE
+    // the Editor panel's sections — the "maps chosen freely" control.
     this.root.innerHTML =
-      panel('editor', 'EDITOR') +
+      panel('editor', 'EDITOR', `
+        <div class="edit-map-row">
+          <span class="edit-map-label">MAP</span>
+          <select class="edit-map-select" data-map-select
+            title="Switch the edited map (built-ins + registered customs)"></select>
+        </div>`) +
       panel('map', 'MAP') +
       `<div class="edit-hint" data-hint></div>`;
     document.body.appendChild(this.root);
     this.hintEl = this.root.querySelector('[data-hint]') as HTMLDivElement;
+    this.mapSelEl = this.root.querySelector('[data-map-select]') as HTMLSelectElement;
 
     // Section headers toggle their section's .open class (collapsed by default).
     this.root.addEventListener('click', (e) => {
@@ -223,6 +235,7 @@ export class EditPanels {
   show(): void {
     this.root.classList.add('show');
     for (const sec of this.root.querySelectorAll('.edit-section.open')) sec.classList.remove('open');
+    this.refreshMapSelect(); // S10 §8 discipline: options rebuild on every open
   }
   hide(): void {
     this.root.classList.remove('show');
@@ -230,6 +243,33 @@ export class EditPanels {
     this.hintEl.classList.remove('show');
   }
   get visible(): boolean { return this.root.classList.contains('show'); }
+
+  // ── Map dropdown (build plan S10; plan §3.5 "maps chosen freely") ─────────
+  // Options = main's provider list (built-in menu tracks + registered
+  // customs). Rebuilt on show() (§8 discipline — the catalog dropdown's
+  // twin) and on every syncMapSelect; a programmatic .value write fires no
+  // events, so the panel and main never ping-pong.
+
+  /** Wire the dropdown: provider = the id list, onSelect = main's selectMap. */
+  wireMapSelect(provider: () => string[], onSelect: (id: string) => void): void {
+    this.mapSelProvider = provider;
+    if (!this.mapSelEl) return;
+    this.mapSelEl.addEventListener('change',
+      () => onSelect(this.mapSelEl?.value ?? ''));
+    this.refreshMapSelect();
+  }
+
+  /** Rebuild the options from the provider; `selectId` (when given) moves
+   *  the selection (enterEdit / selectMap / registration keep panel == world).
+   *  Without it the current value is preserved when still valid. */
+  refreshMapSelect(selectId?: string): void {
+    const sel = this.mapSelEl;
+    if (!sel || !this.mapSelProvider) return;
+    const ids = this.mapSelProvider();
+    const keep = selectId ?? sel.value;
+    sel.innerHTML = ids.map((id) => `<option value="${id}">${id}</option>`).join('');
+    if (ids.includes(keep)) sel.value = keep;
+  }
 
   /** Transient hint popup (S6 clone hint, S7 "no space found", …). */
   showHint(msg: string): void {

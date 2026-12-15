@@ -399,3 +399,21 @@ export const TRACKS: Record<string, TrackDef> = {
   desert: DESERT,
   drag: DRAG_STRIP,
 };
+
+// Edit mode (build S10; §3.12 / R1-5): the built-in ids snapshotted at module
+// load — registerCustomMap refuses to overwrite these.
+const BUILTIN_TRACK_IDS = new Set(Object.keys(TRACKS));
+
+/** Register a custom map's def into the static TRACKS record — this is what
+ *  makes `loadTrack(id)` (and every other TRACKS lookup: title list, zone
+ *  table fallback, prop dispatch) find it. Idempotent per id: re-registering
+ *  replaces the entry. Built-in ids are REFUSED with a console.warn (house
+ *  "console clean" rule — a refusal warns, never throws); the `custom:` slug
+ *  prefix means the editor's registration path can never collide by design. */
+export function registerCustomMap(def: TrackDef): void {
+  if (BUILTIN_TRACK_IDS.has(def.id)) {
+    console.warn(`registerCustomMap: refusing to overwrite built-in track "${def.id}"`);
+    return;
+  }
+  TRACKS[def.id] = def;
+}

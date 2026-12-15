@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { TrackSpine, ChunkRing, buildRoadChunk, reflectUniforms, loadRoadSurfaceAssets } from './world/track';
 import type { ChunkBuilder } from './world/track';
-import { TRACKS, type TrackDef } from './world/trackDef';
+import { TRACKS, registerCustomMap, type TrackDef } from './world/trackDef';
 import { buildTerrainChunk, fbm, heightAt } from './world/terrain';
 import { buildPropsChunk } from './world/props';
 import { loadWorldProps } from './world/propAssets';
@@ -25,7 +25,7 @@ import { EditorCam, type EditorControlMode } from './edit/editorCam';
 import { ItemCatalog } from './edit/itemCatalog';
 import { ItemLayer } from './edit/itemLayer';
 import {
-  docForTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
+  docForTrack, docDefToTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
   starterMapDoc, storeDoc, trackToDocDef,
   type ItemNormal, type ItemRecord, type MapDoc, type VehicleType,
 } from './edit/mapDoc';
@@ -434,13 +434,40 @@ async function boot(): Promise<void> {
   // stays on every track — it is the horizon filler behind the start-line void.
   const titleMood = (): MoodId => 'sunset';
 
+  // ── S10 (§3.12): the custom-map registry ──────────────────────────────────
+  // registeredDocs maps the canonical custom track ids (`custom:<slug>`) to
+  // the documents that registered them — boot-fetched committed maps and
+  // this session's loadDoc/loadDoc-registered maps alike. The title tagline
+  // provider, the mode gate and applyWeather all consult it; selectMap reads
+  // it to rebuild the session doc. Keyed by id, NOT slug: the slug can drift
+  // (taken-set changes), the id is what TRACKS and the UI carry.
+  const CUSTOM_PREFIX = 'custom:';
+  const registeredDocs: Record<string, MapDoc> = {};
+  /** The map dropdown's list — built-in menu tracks (minus the drag strip,
+   *  a mode-only world) + registered customs. Same rule as titleScreen's
+   *  runtime track list; the two stay in sync through the TRACKS record. */
+  const allMapIds = (): string[] => Object.keys(TRACKS).filter((id) => id !== 'drag');
+
   /** Week 8 weather particles per track (TDD §5): Nordic blizzard, city shower.
    *  Phase 24: the title menu always rides a CLEAR sky (operator) — particles
-   *  return with the track mood when a mode starts. `mode` is initialized
-   *  before any call site runs (boot settles → loop), so the title check is
-   *  safe from this closure defined above the state block. */
+   *  return with the track mood when a mode starts. S10: edit sessions ride
+   *  clear too (§3.16 — the weather PREVIEW hook is the only path that puts
+   *  particles in edit), and a registered custom map picks deterministically
+   *  from its doc's mapSettings.weather set, seeded by the map seed
+   *  (§3.12 / R2-1 — the same map always races in the same weather; an empty
+   *  set = no restriction = clear). Built-ins keep the hardcoded behaviour
+   *  verbatim. `mode` is initialized before any call site runs (boot settles
+   *  → loop), so the title/edit checks are safe from this closure. */
   const applyWeather = (trackId: string): void => {
-    if (mode === 'title') weather.setWeather('none', 0);
+    if (mode === 'title' || mode === 'edit') weather.setWeather('none', 0);
+    else if (registeredDocs[trackId]) {
+      const set = registeredDocs[trackId].mapSettings.weather
+        .filter((w) => w === 'none' || w === 'rain' || w === 'snow');
+      if (set.length === 0) { weather.setWeather('none', 0); return; }
+      const seed = Math.abs(Math.round(TRACKS[trackId]?.seed ?? 0));
+      const pick = set[seed % set.length];
+      weather.setWeather(pick, pick === 'snow' ? 1 : pick === 'rain' ? 0.5 : 0);
+    }
     else if (trackId === 'nordic') weather.setWeather('snow', 1);
     else if (trackId === 'city') weather.setWeather('rain', 0.5);
     else weather.setWeather('none', 0);
@@ -1081,6 +1108,7 @@ async function boot(): Promise<void> {
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
       editorCam.controlMode = 'free'; // S8: fresh session rides the fly cam
       editPanels.show();          // the two floating panels ride the edit state
+      editPanels.refreshMapSelect(spine.def.id); // S10: dropdown follows the live world
       editPanels.syncSettings({  // S8: mirror the session into the controls
         controlMode: 'free',
         trafficVisible: editDoc.mapSettings.traffic.enabled, // S9: the doc flag owns it
@@ -1224,6 +1252,7 @@ async function boot(): Promise<void> {
     if (!def || def.id === spine.def.id) return;
     if (mode !== 'title' && !force) return;
     rebuildWorld(def);
+    applyModeGate(); // S10 (§3.12): the new map's mode restriction re-gates the selector
     applyMood(titleMood()); // phase 24: every menu track rides the sunset
     if (mode === 'title') {
       spawnTitleTraffic();  // new spine → fresh attract flow (old fleet disposed inside)
@@ -1231,6 +1260,66 @@ async function boot(): Promise<void> {
       title.refollow();     // fresh fleet → re-pick + ring pre-stream on the new spine
     }
   };
+
+  /** S10 (§3.12 / R1-5): register a doc's track under `custom:<slug>` — the
+   *  TRACKS mutation is what makes loadTrack(id) find it. The DEF carries the
+   *  canonical custom id; the DOC keeps the file's draft track.id untouched —
+   *  parse re-derives the slug from meta.name (never from track.id), so the
+   *  draft is self-consistent on every reload, and leaving it alone keeps the
+   *  S4 byte-stable save/load round-trip honest (registration must not mutate
+   *  the document's serialised track). Idempotent per id (re-registering
+   *  replaces); built-in ids can never collide (registerCustomMap's prefix). */
+  const registerDocMap = (doc: MapDoc): string => {
+    const id = `${CUSTOM_PREFIX}${doc.meta.slug}`;
+    const def = docDefToTrack(doc.track);
+    def.id = id;
+    registerCustomMap(def);
+    // The registry holds the LIVE session doc on the loadDoc path — the
+    // aliasing is intentional (S10 review NIT 1): taglines/modes/weather
+    // consult the freshest doc, and selectMap clones on read.
+    registeredDocs[id] = doc;
+    title.refreshTrackList();      // the title list grows with the registration
+    editPanels.refreshMapSelect(); // …and so does the editor dropdown (value kept)
+    return id;
+  };
+
+  /** S10 (§3.5 / build-plan review finding 1): the editor's "maps chosen
+   *  freely" control. Validates against allMapIds(), swaps the world
+   *  (loadTrack force — edit mode is not the title path), then rebuilds the
+   *  session doc: the map's OWN slot first (canonical user save), else the
+   *  registered doc (boot-fetched file / this session's loadDoc), else a
+   *  fresh doc from the def. The edit-fleet re-spawn rides rebuildWorld's
+   *  mode==='edit' line; panels + dropdown follow the new world. */
+  const selectMap = (id: string): boolean => {
+    if (!allMapIds().includes(id)) return false;
+    if (id === spine.def.id) {
+      // Already on it — still sync the dropdown so one contract holds:
+      // selectMap always leaves panel == world (S10 review NIT 2).
+      editPanels.refreshMapSelect(id);
+      return true;
+    }
+    loadTrack(id, true);
+    if (mode === 'edit') {
+      const slots = loadSlots();
+      // Custom ids carry their slug after the prefix; built-ins match by
+      // name (docForTrack's own-slot rule). A slug that drifted since
+      // registration simply misses the slot tier and falls through.
+      const slug = id.startsWith(CUSTOM_PREFIX) ? id.slice(CUSTOM_PREFIX.length) : id;
+      const doc = slots[slug]
+        ?? (registeredDocs[id] ? structuredClone(registeredDocs[id]) : null)
+        ?? docForTrack(TRACKS[id], slots);
+      editDoc = structuredClone(doc);
+      itemLayer.setItems(editDoc.items);
+      syncMapNow();
+      editPanels.refreshMapSelect(id);
+    }
+    return true;
+  };
+  // S10 (§3.5): the Editor panel's map dropdown — provider = allMapIds,
+  // selection = selectMap (the single source; the editor hooks share it).
+  // Wired HERE (not beside the other wires at the top): the provider fires
+  // immediately, and allMapIds/selectMap are declared above this line.
+  editPanels.wireMapSelect(() => allMapIds(), (selId) => { selectMap(selId); });
 
   // Week 13 — credits / attribution screen (TDD risk §4): manifest-driven,
   // opened from the title (C key or the CREDITS link).
@@ -1260,6 +1349,10 @@ async function boot(): Promise<void> {
     },
     (outPos) => (titleTraffic ? titleTraffic.followPose(outPos) : NaN),
   );
+  // S10 (§3.12b): per-map subtitles come from the registered docs'
+  // meta.subtitle; null (built-ins, customs without a doc) falls back to the
+  // fixed TRACK_TAGLINES table inside titleScreen.
+  title.setTaglineProvider((trackId) => registeredDocs[trackId]?.meta.subtitle ?? null);
   // The PAINT swatch strips both menus carried were removed 2026-12-15 at
   // operator request ("remove the color selector bar from the UI"); the L-key
   // livery cycle below still mutates the car's materials in place.
@@ -1281,9 +1374,24 @@ async function boot(): Promise<void> {
 
   // Single-build hosting: probe the derived relay endpoint once and hide
   // MULTIPLAYER where it doesn't answer (see relayUrl() in net/client.ts).
+  // S10 (§3.12): the host filter is composed with the ACTIVE map's mode
+  // restriction (mapSettings.modes — empty = no restriction) in
+  // applyModeGate; built-ins keep the current behaviour (their docs are not
+  // in the registry, so mapModesOk returns true). loadTrack re-gates after
+  // every world swap (W/S, the attract cycler, selectMap, registrations).
+  let hostModeOk: (id: ModeId) => boolean = () => true;
+  const mapModesOk = (id: ModeId): boolean => {
+    const doc = registeredDocs[spine.def.id];
+    if (!doc) return true;
+    return doc.mapSettings.modes.length === 0 || doc.mapSettings.modes.includes(id);
+  };
+  const applyModeGate = (): void => {
+    title.setModeOk((id) => hostModeOk(id) && mapModesOk(id));
+  };
   const setMpOnline = (online: boolean): void => {
     mpOnline = online;
-    title.setModeOk((id) => id !== 'multiplayer' || online);
+    hostModeOk = (id) => id !== 'multiplayer' || online;
+    applyModeGate();
   };
   const mpParam = new URLSearchParams(location.search).get('mp');
   const localHost = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
@@ -1291,6 +1399,42 @@ async function boot(): Promise<void> {
   else if (mpParam === '1') setMpOnline(true);
   else if (localHost) setMpOnline(true);
   else void probeRelay().then(setMpOnline);
+
+  // ── S10 (§3.12 / R2-15): the committed-maps index ─────────────────────────
+  // maps/maps.json lists the repo's committed custom maps; every entry is
+  // fetched + parsed + registered (the TRACKS mutation), so the title list,
+  // the editor dropdown, applyWeather and the mode gate all see them. Same
+  // cap discipline as the asset races: a slow/failed fetch degrades to NO
+  // custom maps, console clean — the game is fully playable without them.
+  const loadCustomMaps = async (): Promise<void> => {
+    try {
+      const idxRes = await fetch('maps/maps.json');
+      if (!idxRes.ok) return;
+      const idx = await idxRes.json() as { maps?: unknown };
+      if (!Array.isArray(idx.maps)) return;
+      // Slug derivation matches the editor's loadDoc rule: built-in ids +
+      // slot keys are taken; each registration adds its own slug so two
+      // files with the same meta.name get -2, -3, … suffixes.
+      const taken = new Set<string>(Object.keys(TRACKS));
+      for (const slug of Object.keys(loadSlots())) taken.add(slug);
+      for (const entry of idx.maps) {
+        if (typeof entry !== 'object' || entry === null) continue;
+        const file = (entry as { file?: unknown }).file;
+        // Path guard: the index is ours, but a hand-edited entry must not be
+        // able to walk out of maps/ (or hit a non-JSON file).
+        if (typeof file !== 'string' || !/^[a-z0-9][a-z0-9-_]*\.json$/i.test(file)) continue;
+        try {
+          const res = await fetch(`maps/${file}`);
+          if (!res.ok) continue;
+          const parsed = parseMapDoc(await res.text(), taken);
+          if (!parsed.ok) continue;
+          taken.add(parsed.doc.meta.slug);
+          registerDocMap(parsed.doc);
+        } catch { /* one bad file never kills the batch */ }
+      }
+    } catch { /* degrade: no custom maps, console clean */ }
+  };
+  await Promise.race([loadCustomMaps(), new Promise((r) => setTimeout(r, 3500))]);
 
   let fps = 60;
   let firstFrame = true;
@@ -1742,8 +1886,9 @@ async function boot(): Promise<void> {
         if (!res.ok) return { ok: false, error: res.error };
         editDoc = res.doc;
         itemLayer.setItems(res.doc.items); // S6: doc → layer (live reload)
+        registerDocMap(res.doc); // S10: playable in-session (TRACKS + title list + dropdown)
         syncMapNow(); // S9: the Map panel mirrors the loaded doc
-        storeDoc(res.doc); // S4: load also writes the slot (track application lands in S10/S11)
+        storeDoc(res.doc); // S4: load also writes the slot (world application = selectMap/loadTrack)
         return { ok: true };
       },
       /** S4 test hook (additive, §7-adjacent): the §3.4 starter factory,
@@ -1846,6 +1991,11 @@ async function boot(): Promise<void> {
       setMeta: (patch: { name?: string; title?: string; subtitle?: string }): void => {
         applyMeta(patch);
       },
+      /** S10 (§3.12): the registered custom map ids (this session). */
+      registeredIds: (): string[] => Object.keys(registeredDocs),
+      /** S10 (§3.5 / review finding 1): the map dropdown's list + selection. */
+      mapIds: (): string[] => allMapIds(),
+      selectMap: (id: string): boolean => selectMap(id),
     },
     get mw() { return mw; },
     get tt() { return tt; }, get drag() { return drag; }, get weather() { return weather; },
