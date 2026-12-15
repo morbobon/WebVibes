@@ -427,6 +427,13 @@ export class SkyRig {
    *  to anchor the lens flare; never reallocated (zero-alloc house rule). */
   readonly sunWorld = new THREE.Vector3();
   private mood: Mood = MOODS.night;
+  // Edit mode (build S9, §6 footprint): light-intensity multipliers over the
+  // active mood's base values. The graphics panel drives them through
+  // editor.setGraphics; setMood re-applies them so a mood switch never
+  // silently resets the user's knobs. 1 = untouched mood base.
+  private sunMul = 1;
+  private hemiMul = 1;
+  private envMul = 1;
   private elapsed = 0;
   private readonly cloudMat: THREE.ShaderMaterial;
   private readonly clouds: THREE.Mesh;
@@ -549,11 +556,14 @@ export class SkyRig {
 
     this.hemi.color.setHex(mood.hemi.sky);
     this.hemi.groundColor.setHex(mood.hemi.ground);
-    this.hemi.intensity = mood.hemi.intensity;
+    this.hemi.intensity = mood.hemi.intensity * this.hemiMul;
     this.sun.color.setHex(mood.sun.color);
-    this.sun.intensity = mood.sun.intensity;
+    this.sun.intensity = mood.sun.intensity * this.sunMul;
     this.fill.color.setHex(mood.hemi.sky);
-    this.fill.intensity = 0.25 + mood.hemi.intensity * 0.35;
+    // Fill rides the SCALED hemi base (S9): the multiplier is a lighting
+    // balance knob, so the weak fill follows it instead of drifting from the
+    // mood base the hemi no longer matches.
+    this.fill.intensity = 0.25 + mood.hemi.intensity * this.hemiMul * 0.35;
 
     this.dome.visible = mood.sky === 'dome';
     this.addon.visible = mood.sky === 'addon';
@@ -576,6 +586,39 @@ export class SkyRig {
       this.cloudMat.uniforms.uOpacity.value = 0;
     }
     this.scene.environment = this.envCache.get(id) ?? null;
+    // S9: the env multiplier survives mood switches (three ≥ 0.163 has
+    // Scene.environmentIntensity; the guard keeps older builds honest).
+    if ('environmentIntensity' in this.scene) {
+      this.scene.environmentIntensity = this.envMul;
+    }
+  }
+
+  // ── Edit mode (build S9): light-intensity setters (§6 footprint) ──────────
+  // Multipliers over the ACTIVE mood's base; stored and re-applied inside
+  // setMood so the knobs outlive a mood switch. The graphics panel is the
+  // only caller (via editor.setGraphics); f = 1 restores the mood base.
+
+  /** Sun key multiplier (default 1). */
+  setSunIntensity(f: number): void {
+    this.sunMul = f;
+    this.sun.intensity = this.mood.sun.intensity * f;
+  }
+
+  /** Hemisphere multiplier (default 1). The derived fill light follows the
+   *  scaled hemi term so the pair stays balanced (see setMood). */
+  setHemiIntensity(f: number): void {
+    this.hemiMul = f;
+    this.hemi.intensity = this.mood.hemi.intensity * f;
+    this.fill.intensity = 0.25 + this.mood.hemi.intensity * f * 0.35;
+  }
+
+  /** Environment-map intensity multiplier (default 1; no-op without
+   *  Scene.environmentIntensity). */
+  setEnvIntensity(f: number): void {
+    this.envMul = f;
+    if ('environmentIntensity' in this.scene) {
+      this.scene.environmentIntensity = f;
+    }
   }
 
   /** Per-frame: camera-centre the skies, follow the car with the key light. */

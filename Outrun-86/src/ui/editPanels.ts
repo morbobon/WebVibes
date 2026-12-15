@@ -8,8 +8,11 @@
 // Map panel's ITEM section (build plan §S6): Add row + Clone/Move + the
 // selection transform controls. S8 fills the Editor panel's SETTINGS section
 // (control modes, traffic show/hide, weather + mood previews, §3.19 sliders);
-// S9/S11 fill the rest (map settings/graphics, file menu).
+// S9 fills the Map panel's TITLE/GRAPHICS/MAP SETTINGS/TERRAIN sections (the
+// document-facing controls — everything here persists through the doc);
+// S11 fills the rest (file menu).
 import type { ItemRecord } from '../edit/mapDoc';
+import { MODES } from '../modes/registry';
 
 export type EditPanelId = 'editor' | 'map';
 
@@ -56,6 +59,46 @@ interface SettingsEls {
   intensity: HTMLInputElement;
   speed: HTMLInputElement;
   sens: HTMLInputElement;
+}
+
+/** What main.ts must supply for the Map panel sections (S9; plan §3.4/§3.12/
+ *  §3.13/§3.14/§3.19). Everything here feeds the map DOCUMENT — the panel
+ *  is the doc-facing twin of the session-only SETTINGS section. */
+export interface MapPanelHandlers {
+  onMeta(patch: { name?: string; title?: string; subtitle?: string }): void;
+  onGraphics(patch: Record<string, number | boolean>): void;
+  onResetGraphics(): void;
+  onMapSettings(patch: {
+    traffic?: {
+      enabled?: boolean; density?: number; variation?: number;
+      types?: ('city' | 'countryside')[];
+    };
+    modes?: string[];
+    weather?: string[];
+  }): void;
+  onTrackPatch(patch: {
+    terrainAmp?: number; elevAmp?: number; bankK?: number; maxBank?: number;
+    terrainHalfWidth?: number; seed?: number; spawnIndex?: number;
+  }): void;
+}
+
+/** State the Map panel mirrors from main (enterEdit sync + post-rebuild).
+ *  graphics arrives defaults-merged (getGraphics() semantics); maxBankDeg is
+ *  the rad clamp expressed in degrees for the slider; spawnMax = the last
+ *  valid spawn index of the live spine. */
+export interface MapView {
+  name: string;
+  title: string;
+  subtitle: string;
+  graphics: Record<string, number | boolean>;
+  traffic: { enabled: boolean; density: number; variation: number; types: string[] };
+  modes: string[];
+  weather: string[];
+  terrain: {
+    terrainAmp: number; elevAmp: number; bankK: number; maxBankDeg: number;
+    terrainHalfWidth: number; seed: number; spawnIndex: number; spawnMax: number;
+  };
+  readout: string;
 }
 
 interface ItemEls {
@@ -108,6 +151,26 @@ export class EditPanels {
     intensity: HTMLInputElement;
     speed: HTMLInputElement;
     sens: HTMLInputElement;
+  } | null = null;
+  // S9 (Map panel): element registry. gfx/ms/tp maps hold the per-control
+  // inputs (range or checkbox — the kind decides the event, see
+  // wireMapSections); handlers close over main's appliers directly.
+  private mapEls: {
+    readout: HTMLElement;
+    name: HTMLInputElement;
+    title: HTMLInputElement;
+    subtitle: HTMLInputElement;
+    gfx: Map<string, HTMLInputElement>;
+    typeAll: HTMLInputElement;
+    typeCity: HTMLInputElement;
+    typeRural: HTMLInputElement;
+    trafficEnabled: HTMLInputElement;
+    density: HTMLInputElement;
+    variation: HTMLInputElement;
+    modeCbs: Map<string, HTMLInputElement>;
+    weatherCbs: Map<string, HTMLInputElement>;
+    tp: Map<string, HTMLInputElement>;
+    spawnSlider: HTMLInputElement;
   } | null = null;
   private hasSel = false;
   private moving = false;
@@ -422,5 +485,272 @@ export class EditPanels {
     els.modeSel.value = view.controlMode;
     els.trafficCb.checked = view.trafficVisible;
     els.moodSel.value = view.mood;
+  }
+
+  // ── Map panel sections (build plan S9; plan §3.4/§3.12/§3.13/§3.14/§3.19) ──
+  // TITLE (meta textboxes), GRAPHICS (grouped Lighting/Effects/Post rows +
+  // reset-to-defaults), MAP SETTINGS (traffic enable/density/variation/type
+  // groups + game modes from the MODES registry + weather set), TERRAIN
+  // (the TrackDef knobs — "terrain editor lite"). Everything here writes the
+  // map document through main's handlers; the session-only previews live in
+  // the SETTINGS section instead (§3.16).
+  //
+  // Event cadence: meta textboxes fire on 'change' (commit on blur/Enter —
+  // no patch storms per keystroke); graphics rows fire on 'input' (live
+  // preview, cheap); density/variation fire on 'input' (main debounces the
+  // fleet rebuild 300 ms, §3.13); TERRAIN sliders fire on 'change' ONLY —
+  // a patch rebuilds the whole world (ring + spine + settle + fleet), far
+  // too heavy for per-pixel drags.
+  wireMapSections(h: MapPanelHandlers): void {
+    // ── TITLE ──
+    const titleBody = this.bodyEl('map', 'title');
+    let nameEl: HTMLInputElement, titleEl: HTMLInputElement, subtitleEl: HTMLInputElement;
+    if (titleBody) {
+      titleBody.innerHTML = `
+        <div class="edit-item-row">
+          <span>Name</span>
+          <input type="text" data-map="name" spellcheck="false">
+        </div>
+        <div class="edit-item-row">
+          <span>Title</span>
+          <input type="text" data-map="title" spellcheck="false">
+        </div>
+        <div class="edit-item-row">
+          <span>Subtitle</span>
+          <input type="text" data-map="subtitle" spellcheck="false">
+        </div>
+        <div class="edit-item-note">Name drives the save slug + duplicate check; title/subtitle ride the map card.</div>`;
+      nameEl = titleBody.querySelector('[data-map="name"]') as HTMLInputElement;
+      titleEl = titleBody.querySelector('[data-map="title"]') as HTMLInputElement;
+      subtitleEl = titleBody.querySelector('[data-map="subtitle"]') as HTMLInputElement;
+      nameEl.addEventListener('change', () => h.onMeta({ name: nameEl.value }));
+      titleEl.addEventListener('change', () => h.onMeta({ title: titleEl.value }));
+      subtitleEl.addEventListener('change', () => h.onMeta({ subtitle: subtitleEl.value }));
+    } else {
+      nameEl = document.createElement('input');
+      titleEl = document.createElement('input');
+      subtitleEl = document.createElement('input');
+    }
+
+    // §3.19 geometry readout under the Map panel title.
+    const panelTitle = this.root.querySelector('[data-panel="map"] .edit-panel-title');
+    const readout = document.createElement('div');
+    readout.className = 'edit-item-note';
+    readout.textContent = '—';
+    panelTitle?.after(readout);
+
+    // ── GRAPHICS ──
+    const gfxBody = this.bodyEl('map', 'graphics');
+    const gfx = new Map<string, HTMLInputElement>();
+    if (gfxBody) {
+      gfxBody.innerHTML = `
+        <details class="edit-gfx-group" open>
+          <summary>Lighting</summary>
+          <div class="edit-item-row"><span>Sun</span><input type="range" data-gfx="sunIntensity" min="0" max="3" step="0.05"></div>
+          <div class="edit-item-row"><span>Ambient</span><input type="range" data-gfx="hemiIntensity" min="0" max="3" step="0.05"></div>
+          <div class="edit-item-row"><span>Env</span><input type="range" data-gfx="envIntensity" min="0" max="3" step="0.05"></div>
+        </details>
+        <details class="edit-gfx-group" open>
+          <summary>Effects</summary>
+          <div class="edit-item-row"><label><input type="checkbox" data-gfx="ao"> Ambient occlusion</label></div>
+          <div class="edit-item-row"><span>AO scale</span><input type="range" data-gfx="aoScale" min="0.25" max="1" step="0.05"></div>
+          <div class="edit-item-row"><span>SSR</span><input type="range" data-gfx="ssr" min="0" max="1" step="0.05"></div>
+          <div class="edit-item-row"><span>Haze</span><input type="range" data-gfx="haze" min="0" max="1" step="0.05"></div>
+        </details>
+        <details class="edit-gfx-group" open>
+          <summary>Post</summary>
+          <div class="edit-item-row"><span>Exposure</span><input type="range" data-gfx="exposure" min="0.2" max="2.5" step="0.01"></div>
+          <div class="edit-item-row"><span>Bloom str</span><input type="range" data-gfx="bloomStrength" min="0" max="1.5" step="0.01"></div>
+          <div class="edit-item-row"><span>Bloom thr</span><input type="range" data-gfx="bloomThreshold" min="0" max="2" step="0.01"></div>
+          <div class="edit-item-row"><span>Bloom rad</span><input type="range" data-gfx="bloomRadius" min="0" max="1.5" step="0.01"></div>
+          <div class="edit-item-row"><label><input type="checkbox" data-gfx="flare"> Lens flare</label></div>
+        </details>
+        <div class="edit-item-row">
+          <button data-map-gfx-reset>Reset graphics to defaults</button>
+        </div>
+        <div class="edit-item-note">Saved per map (§3.12). Mood switches re-base exposure/lighting — previews stay session-only (§3.16).</div>`;
+      for (const el of gfxBody.querySelectorAll('[data-gfx]')) {
+        gfx.set((el as HTMLElement).getAttribute('data-gfx')!, el as HTMLInputElement);
+      }
+      for (const [key, el] of gfx) {
+        if (el.type === 'checkbox') {
+          el.addEventListener('change', () => h.onGraphics({ [key]: el.checked }));
+        } else {
+          el.addEventListener('input', () => h.onGraphics({ [key]: Number(el.value) }));
+        }
+      }
+      (gfxBody.querySelector('[data-map-gfx-reset]') as HTMLButtonElement)
+        .addEventListener('click', () => h.onResetGraphics());
+    }
+
+    // ── MAP SETTINGS ──
+    const msBody = this.bodyEl('map', 'map-settings');
+    const modeCbs = new Map<string, HTMLInputElement>();
+    const weatherCbs = new Map<string, HTMLInputElement>();
+    let trafficEnabled: HTMLInputElement, density: HTMLInputElement,
+        variation: HTMLInputElement, typeAll: HTMLInputElement,
+        typeCity: HTMLInputElement, typeRural: HTMLInputElement;
+    if (msBody) {
+      const modeRows = MODES.map((m) =>
+        `<label><input type="checkbox" data-ms-mode="${m.id}"> ${m.name}</label>`).join('');
+      msBody.innerHTML = `
+        <div class="edit-item-row">
+          <label><input type="checkbox" data-ms="trafficEnabled" checked> Traffic</label>
+        </div>
+        <div class="edit-item-row"><span>Density</span><input type="range" data-ms="density" min="0" max="1" step="0.05"></div>
+        <div class="edit-item-row"><span>Variation</span><input type="range" data-ms="variation" min="0" max="1" step="0.05"></div>
+        <div class="edit-item-row">
+          <span>Types</span>
+          <label><input type="checkbox" data-ms="typeAll" checked> All</label>
+          <label><input type="checkbox" data-ms="typeCity" checked> City</label>
+          <label><input type="checkbox" data-ms="typeRural" checked> Countryside</label>
+        </div>
+        <div class="edit-item-row">${modeRows}</div>
+        <div class="edit-item-row">
+          <span>Weather</span>
+          <label><input type="checkbox" data-ms-weather="none"> None</label>
+          <label><input type="checkbox" data-ms-weather="rain"> Rain</label>
+          <label><input type="checkbox" data-ms-weather="snow"> Snow</label>
+        </div>
+        <div class="edit-item-note">Density/variation/types rebuild the fleet (300 ms debounce, §3.13). No modes/weather checked = no restriction (all allowed, §3.12).</div>`;
+      trafficEnabled = msBody.querySelector('[data-ms="trafficEnabled"]') as HTMLInputElement;
+      density = msBody.querySelector('[data-ms="density"]') as HTMLInputElement;
+      variation = msBody.querySelector('[data-ms="variation"]') as HTMLInputElement;
+      typeAll = msBody.querySelector('[data-ms="typeAll"]') as HTMLInputElement;
+      typeCity = msBody.querySelector('[data-ms="typeCity"]') as HTMLInputElement;
+      typeRural = msBody.querySelector('[data-ms="typeRural"]') as HTMLInputElement;
+      trafficEnabled.addEventListener('change', () =>
+        h.onMapSettings({ traffic: { enabled: trafficEnabled.checked } }));
+      density.addEventListener('input', () =>
+        h.onMapSettings({ traffic: { density: Number(density.value) } }));
+      variation.addEventListener('input', () =>
+        h.onMapSettings({ traffic: { variation: Number(variation.value) } }));
+      const fireTypes = (): void => {
+        const types: ('city' | 'countryside')[] = [];
+        if (typeCity.checked) types.push('city');
+        if (typeRural.checked) types.push('countryside');
+        h.onMapSettings({ traffic: { types } });
+      };
+      const syncAll = (): void => { typeAll.checked = typeCity.checked && typeRural.checked; };
+      typeCity.addEventListener('change', () => { syncAll(); fireTypes(); });
+      typeRural.addEventListener('change', () => { syncAll(); fireTypes(); });
+      // "All" is a shortcut + indicator: on → check both, off → uncheck both
+      // (unchecking both = the empty types array = "no restriction", §3.14).
+      typeAll.addEventListener('change', () => {
+        typeCity.checked = typeAll.checked;
+        typeRural.checked = typeAll.checked;
+        fireTypes();
+      });
+      for (const el of msBody.querySelectorAll('[data-ms-mode]')) {
+        const cb = el as HTMLInputElement;
+        modeCbs.set(cb.getAttribute('data-ms-mode')!, cb);
+        cb.addEventListener('change', () => h.onMapSettings({ modes: collectChecked(modeCbs) }));
+      }
+      for (const el of msBody.querySelectorAll('[data-ms-weather]')) {
+        const cb = el as HTMLInputElement;
+        weatherCbs.set(cb.getAttribute('data-ms-weather')!, cb);
+        cb.addEventListener('change', () => h.onMapSettings({ weather: collectChecked(weatherCbs) }));
+      }
+    } else {
+      trafficEnabled = document.createElement('input');
+      density = document.createElement('input');
+      variation = document.createElement('input');
+      typeAll = document.createElement('input');
+      typeCity = document.createElement('input');
+      typeRural = document.createElement('input');
+    }
+
+    // ── TERRAIN ──
+    const tpBody = this.bodyEl('map', 'terrain');
+    const tp = new Map<string, HTMLInputElement>();
+    let spawnSlider: HTMLInputElement;
+    if (tpBody) {
+      tpBody.innerHTML = `
+        <div class="edit-item-row"><span>Terrain amp</span><input type="range" data-tp="terrainAmp" min="0" max="2" step="0.05"></div>
+        <div class="edit-item-row"><span>Elev amp</span><input type="range" data-tp="elevAmp" min="0" max="12" step="0.1"></div>
+        <div class="edit-item-row"><span>Bank K</span><input type="range" data-tp="bankK" min="0" max="40" step="1"></div>
+        <div class="edit-item-row"><span>Max bank °</span><input type="range" data-tp="maxBankDeg" min="0" max="20" step="0.5"></div>
+        <div class="edit-item-row"><span>Terrain width</span><input type="range" data-tp="terrainHalfWidth" min="40" max="160" step="5"></div>
+        <div class="edit-item-row"><span>Seed</span><input type="range" data-tp="seed" min="0" max="99999" step="1"></div>
+        <div class="edit-item-row"><span>Spawn idx</span><input type="range" data-tp="spawnIndex" min="0" max="100" step="1"></div>
+        <div class="edit-item-note">Knobs apply on release — each patch rebuilds the world (§3.4 "terrain editor lite"). Max bank shows degrees; the def stores radians.</div>`;
+      for (const el of tpBody.querySelectorAll('[data-tp]')) {
+        tp.set((el as HTMLElement).getAttribute('data-tp')!, el as HTMLInputElement);
+      }
+      spawnSlider = tp.get('spawnIndex')!;
+      for (const [key, el] of tp) {
+        el.addEventListener('change', () => h.onTrackPatch(tpPatch(key, Number(el.value))));
+      }
+    } else {
+      spawnSlider = document.createElement('input');
+    }
+
+    this.mapEls = {
+      readout, name: nameEl, title: titleEl, subtitle: subtitleEl, gfx,
+      typeAll, typeCity, typeRural, trafficEnabled, density, variation,
+      modeCbs, weatherCbs, tp, spawnSlider,
+    };
+  }
+
+  /** enterEdit sync + post-rebuild refresh: mirror the doc state into the
+   *  Map panel controls. Programmatic .value/.checked writes fire no events
+   *  — the same no-feedback-loop contract as the ITEM/SETTINGS sections. */
+  syncMap(view: MapView): void {
+    const els = this.mapEls;
+    if (!els) return;
+    els.readout.textContent = view.readout;
+    els.name.value = view.name;
+    els.title.value = view.title;
+    els.subtitle.value = view.subtitle;
+    for (const [key, el] of els.gfx) {
+      const v = view.graphics[key];
+      if (el.type === 'checkbox') el.checked = v === true;
+      else if (typeof v === 'number') el.value = String(v);
+    }
+    els.trafficEnabled.checked = view.traffic.enabled;
+    els.density.value = String(view.traffic.density);
+    els.variation.value = String(view.traffic.variation);
+    els.typeCity.checked = view.traffic.types.includes('city');
+    els.typeRural.checked = view.traffic.types.includes('countryside');
+    els.typeAll.checked = els.typeCity.checked && els.typeRural.checked;
+    for (const [id, cb] of els.modeCbs) cb.checked = view.modes.includes(id);
+    for (const [id, cb] of els.weatherCbs) cb.checked = view.weather.includes(id);
+    const t = view.terrain;
+    // max FIRST (S9 review NIT 1): the markup hardcodes max="100", so a doc
+    // with a larger spawnIndex would otherwise have its value clamped by the
+    // slider before the live max lands.
+    els.spawnSlider.max = String(Math.max(0, t.spawnMax));
+    const vals: Record<string, number> = {
+      terrainAmp: t.terrainAmp, elevAmp: t.elevAmp, bankK: t.bankK,
+      maxBankDeg: t.maxBankDeg, terrainHalfWidth: t.terrainHalfWidth,
+      seed: t.seed, spawnIndex: t.spawnIndex,
+    };
+    for (const [key, el] of els.tp) el.value = String(vals[key] ?? 0);
+  }
+}
+
+/** Collect the checked ids of a data-ms-{mode,weather} checkbox map. */
+function collectChecked(cbs: Map<string, HTMLInputElement>): string[] {
+  const out: string[] = [];
+  for (const [id, cb] of cbs) if (cb.checked) out.push(id);
+  return out;
+}
+
+/** TERRAIN slider value → track patch (the maxBank slider speaks degrees;
+ *  TrackDef.maxBank is radians — §3.4 knob list). */
+function tpPatch(
+  key: string, v: number,
+): {
+  terrainAmp?: number; elevAmp?: number; bankK?: number; maxBank?: number;
+  terrainHalfWidth?: number; seed?: number; spawnIndex?: number;
+} {
+  switch (key) {
+    case 'terrainAmp': return { terrainAmp: v };
+    case 'elevAmp': return { elevAmp: v };
+    case 'bankK': return { bankK: v };
+    case 'maxBankDeg': return { maxBank: (v * Math.PI) / 180 };
+    case 'terrainHalfWidth': return { terrainHalfWidth: v };
+    case 'seed': return { seed: v };
+    default: return { spawnIndex: v };
   }
 }

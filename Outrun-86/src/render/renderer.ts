@@ -54,6 +54,10 @@ const WARMUP_FRAMES = 240;         // ignore the first ~4 s: boot hitches
 export class RenderKit {
   readonly renderer: THREE.WebGLRenderer;
   readonly composer: EffectComposer;
+  /** Edit mode (build S9, R1-2): the bloom pass, named so the graphics
+   *  setters (and the S9 test) can reach it — the chain used to addPass an
+   *  anonymous instance. */
+  readonly bloomPass: UnrealBloomPass;
 
   private readonly camera: THREE.PerspectiveCamera;
   private readonly crt = createCRTPass(); // §3.8 #1 — disabled until Synth mode
@@ -190,7 +194,8 @@ export class RenderKit {
     // spread that into a halo. Neon (emissive 4) keeps a visible bloom.
     // strength 0.35→0.24, radius 0.4→0.3: the sun sheet is gone with the
     // tighter clamp; lamps keep a faint halo at the reduced strength.
-    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.24, 0.3, 1.0)); // strength, radius, HDR threshold
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.24, 0.3, 1.0); // strength, radius, HDR threshold
+    this.composer.addPass(this.bloomPass);
     // Realism pass: lens flare AFTER bloom, BEFORE OutputPass — reads the
     // post-clamp/post-bloom linear HDR and additively composites base+flare
     // (needsSwap = true, the ShaderPass default). Never touches the bloom
@@ -379,6 +384,20 @@ export class RenderKit {
 
   /** Lens flare user switch (the shed gate still applies per frame). */
   setLensFlare(on: boolean): void { this.flareUserOn = on; }
+
+  // ── Edit mode (build S9, R1-2): bloom setters over the named pass ─────────
+  // Thin writes to UnrealBloomPass's public fields; the graphics panel drives
+  // them through editor.setGraphics. No clamping beyond what the pass itself
+  // does — the panel sliders bound the ranges.
+
+  /** Bloom strength (default 0.24 — the anti-sun-sheet value above). */
+  setBloomStrength(v: number): void { this.bloomPass.strength = v; }
+
+  /** Bloom HDR threshold (default 1.0 — pinned; emissives > 1 glow). */
+  setBloomThreshold(v: number): void { this.bloomPass.threshold = v; }
+
+  /** Bloom radius (default 0.3). */
+  setBloomRadius(v: number): void { this.bloomPass.radius = v; }
 
   /** Phase 21: anchor the lens flare on the rig's sun. main passes the live
    *  sky.sunWorld vector; stored by reference (SkyRig mutates it in place,

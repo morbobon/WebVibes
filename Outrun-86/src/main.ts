@@ -26,7 +26,8 @@ import { ItemCatalog } from './edit/itemCatalog';
 import { ItemLayer } from './edit/itemLayer';
 import {
   docForTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
-  starterMapDoc, storeDoc, type ItemNormal, type ItemRecord, type MapDoc,
+  starterMapDoc, storeDoc, trackToDocDef,
+  type ItemNormal, type ItemRecord, type MapDoc, type VehicleType,
 } from './edit/mapDoc';
 import { ChaseCam } from './render/cameraRig';
 import { Loop, STEP } from './core/loop';
@@ -49,7 +50,7 @@ import { MostWanted } from './modes/mostWanted';
 import { QuickRace } from './modes/quickRace';
 import { TimeTrial } from './modes/timeTrial';
 import { DragRace } from './modes/dragRace';
-import { modeInfo, type ModeId } from './modes/registry';
+import { modeInfo, MODES, type ModeId } from './modes/registry';
 import { Championship, standingsLine, CHAMP_ROUNDS } from './modes/championship';
 import { LAP_CONFIG, SPRINT_CONFIG, spineIsClosed } from './race/race';
 import { loadSave, patchSave, type SaveData, type SettingsSave, type TierPref } from './game/save';
@@ -69,6 +70,43 @@ import { createCRTPass } from './render/post/crtPass';
 declare global {
   interface Window { __outrun?: Record<string, unknown> }
 }
+
+// Edit mode (build S9): the graphics block's default values — one entry per
+// knob the GRAPHICS panel exposes. Every value mirrors the live system
+// default at boot (renderer.ts bloom/exposure, main ssrStrength, HazeBands
+// master, kit flare gate, sky multipliers at 1 = untouched mood base), so a
+// fresh document's getGraphics() equals "what the game already does".
+const GRAPHICS_DEFAULTS: Record<string, number | boolean> = {
+  exposure: 1.27,       // renderer.ts boot default (applyMood re-bases per mood)
+  bloomStrength: 0.24,  // renderer.ts UnrealBloomPass strength
+  bloomThreshold: 1.0,  // renderer.ts UnrealBloomPass HDR threshold
+  bloomRadius: 0.3,     // renderer.ts UnrealBloomPass radius
+  ao: true,             // kit aoUserOn
+  aoScale: 1,           // kit aoScale (phase-16 audited full-res)
+  ssr: 0.45,            // main ssrStrength (operator wet-road rule)
+  haze: 1,              // HazeBands master strength
+  flare: true,          // kit flareUserOn
+  sunIntensity: 1,      // sky sun multiplier (1 = mood base)
+  hemiIntensity: 1,     // sky hemi multiplier
+  envIntensity: 1,      // scene.environmentIntensity multiplier
+};
+
+// Per-key bounds for the graphics knobs — the panel sliders' own ranges
+// (S9 review NIT 2): the hook and hand-edited documents must not be able to
+// blow live state up (exposure 1e9 would white out the frame). Clamped at
+// apply time; the doc keeps the raw stored number.
+const GFX_BOUNDS: Record<string, [number, number]> = {
+  exposure: [0.2, 2.5],
+  bloomStrength: [0, 1.5],
+  bloomThreshold: [0, 2],
+  bloomRadius: [0, 1.5],
+  aoScale: [0.25, 1],
+  ssr: [0, 1],
+  haze: [0, 1],
+  sunIntensity: [0, 3],
+  hemiIntensity: [0, 3],
+  envIntensity: [0, 3],
+};
 
 async function boot(): Promise<void> {
   await initRapier(); // WASM decode before the first frame (TDD §1)
@@ -194,6 +232,20 @@ async function boot(): Promise<void> {
     },
     onSpeed: (f) => editorCam.setSpeed(f),
     onSensitivity: (f) => editorCam.setSensitivity(f),
+  });
+  // Edit mode (S9): the Map panel sections — the doc-facing controls (plan
+  // §3.4/§3.12/§3.13/§3.14/§3.19). Every handler routes through the same
+  // apply* functions the __outrun.editor hooks use (single source of truth);
+  // the closures bind names declared below — event-time only, safe.
+  editPanels.wireMapSections({
+    onMeta: (patch) => { applyMeta(patch); },
+    onGraphics: (patch) => { applyGraphics(patch); },
+    onResetGraphics: () => {
+      applyGraphics({ ...GRAPHICS_DEFAULTS });
+      syncMapNow(); // sliders + checkboxes follow the reset
+    },
+    onMapSettings: (patch) => { applyMapSettings(patch); },
+    onTrackPatch: (patch) => { applyTrackPatch(patch); },
   });
   reflectUniforms.tReflect.value = kit.reflectTexture; // phase 14 wet-road mirror RT
   reflectUniforms.tSsr.value = kit.ssrTexture; // phase 17 SSR march target
@@ -540,12 +592,32 @@ async function boot(): Promise<void> {
   // (built WITHOUT a vehicle ref so the parked hero never takes bump
   // impulses), lights gated off for the clear-weather editor session.
   let editTraffic: TrafficFleet | null = null;
+  // §3.13: density 0..1 → fleet size. 0.6 (defaultMapSettings' density) maps
+  // to the 60-civvy edit default — continuity with TITLE_CIVVIES; the floor
+  // keeps the fleet's spawn-loop division (s0 = i/civvyCount·length) safe.
+  const editCivvyCount = (density: number): number =>
+    Math.max(8, Math.min(100, Math.round(density * 100)));
+  // §3.13: the rebuild-on-change debounce handle (setMapSettings traffic
+  // knobs); exitEdit clears it so a pending rebuild can't spawn a fleet on
+  // the title screen.
+  let trafficRebuildTimer = 0;
   const spawnEditTraffic = (): void => {
     editTraffic?.dispose();
+    const ms = editDoc?.mapSettings.traffic; // S9: the doc's traffic block
     editTraffic = spine.def.id === 'drag'
       ? null
-      : new TrafficFleet(scene, spine, { physics, civvyCount: TITLE_CIVVIES, groundCheck: (ch) => ring.hasChunk(ch) });
+      : new TrafficFleet(scene, spine, {
+          physics,
+          civvyCount: ms ? editCivvyCount(ms.density) : TITLE_CIVVIES,
+          groundCheck: (ch) => ring.hasChunk(ch),
+          variation: ms?.variation,
+          types: ms?.types,
+        });
     editTraffic?.setLightsOn(false);
+    // The doc's enabled flag gates the fresh fleet (S9): the SETTINGS
+    // session toggle is transient by design (§3.16) — a rebuild re-reads
+    // the doc, which is the persistent owner.
+    if (ms && !ms.enabled) editTraffic?.setVisible(false);
   };
   // Edit mode (S8 §3.15): the editor camera's follow source + mode side
   // effects. Every reader runs at event/frame time, so the nullable fleet
@@ -812,6 +884,181 @@ async function boot(): Promise<void> {
   let editRingHint = 0; // moving-window hint for the camera-follow ring index
   const editRingPos = new THREE.Vector3(); // preallocated focus point (S2, no per-frame alloc)
   let editDoc: MapDoc | null = null;       // S4: the session map document
+
+  // ── S9: the doc-facing appliers ───────────────────────────────────────────
+  // The Map panel handlers (wireMapSections above) and the __outrun.editor
+  // hooks (getGraphics/setGraphics/setMapSettings/setTrackPatch/setMeta)
+  // route through these — one source of truth for both surfaces. Every one
+  // guards on editDoc (outside an edit session there is no document).
+
+  /** The graphics view: defaults merged under the doc's stored values. */
+  const graphicsView = (): Record<string, number | boolean> =>
+    editDoc ? { ...GRAPHICS_DEFAULTS, ...editDoc.graphics } : { ...GRAPHICS_DEFAULTS };
+
+  /** Apply a graphics patch: store into editDoc.graphics (serialize r2-rounds
+   *  on save), then re-apply the FULL merged set to the live systems — the
+   *  panel only sends one knob at a time, and the full re-apply keeps live
+   *  state == doc state without ordering worries. NOTE: applyMood re-bases
+   *  exposure/lighting on every mood switch (§3.16 previews own the live
+   *  value); the doc keeps the user's numbers — they return on the next
+   *  setGraphics/reset, never silently. */
+  const applyGraphics = (patch: Record<string, number | boolean>): void => {
+    if (!editDoc) return;
+    Object.assign(editDoc.graphics, patch);
+    const g = graphicsView();
+    const num = (k: string): number => {
+      const raw = typeof g[k] === 'number'
+        ? (g[k] as number) : (GRAPHICS_DEFAULTS[k] as number);
+      const b = GFX_BOUNDS[k];
+      return b ? THREE.MathUtils.clamp(raw, b[0], b[1]) : raw;
+    };
+    const bool = (k: string): boolean =>
+      typeof g[k] === 'boolean' ? (g[k] as boolean) : (GRAPHICS_DEFAULTS[k] as boolean);
+    kit.renderer.toneMappingExposure = num('exposure');
+    kit.setBloomStrength(num('bloomStrength'));
+    kit.setBloomThreshold(num('bloomThreshold'));
+    kit.setBloomRadius(num('bloomRadius'));
+    kit.setAOEnabled(bool('ao'));
+    kit.setAoScale(num('aoScale'));
+    ssrStrength = num('ssr');
+    kit.setHazeStrength(num('haze'));
+    kit.setLensFlare(bool('flare'));
+    sky.setSunIntensity(num('sunIntensity'));
+    sky.setHemiIntensity(num('hemiIntensity'));
+    sky.setEnvIntensity(num('envIntensity'));
+  };
+
+  /** Map-settings patch: traffic block (enable flips the fleet live;
+   *  density/variation/types schedule the §3.13 debounced fleet rebuild),
+   *  modes/weather validate + store for S10's title/applyWeather consult. */
+  const applyMapSettings = (patch: {
+    traffic?: {
+      enabled?: boolean; density?: number; variation?: number;
+      types?: VehicleType[];
+    };
+    modes?: string[];
+    weather?: string[];
+  }): void => {
+    if (!editDoc) return;
+    const ms = editDoc.mapSettings;
+    const t = patch.traffic;
+    if (t) {
+      let rebuild = false;
+      if (t.enabled !== undefined) {
+        ms.traffic.enabled = t.enabled;
+        editTraffic?.setVisible(t.enabled); // immediate — no rebuild needed
+      }
+      if (t.density !== undefined) {
+        const d = THREE.MathUtils.clamp(t.density, 0, 1);
+        if (d !== ms.traffic.density) { ms.traffic.density = d; rebuild = true; }
+      }
+      if (t.variation !== undefined) {
+        const v = THREE.MathUtils.clamp(t.variation, 0, 1);
+        if (v !== ms.traffic.variation) { ms.traffic.variation = v; rebuild = true; }
+      }
+      if (t.types !== undefined) {
+        const types = t.types.filter((x): x is VehicleType => x === 'city' || x === 'countryside');
+        // Set-compare (order-insensitive): the panel's checkbox order must
+        // not schedule rebuild storms.
+        const same = types.length === ms.traffic.types.length &&
+          types.every((x) => ms.traffic.types.includes(x));
+        if (!same) { ms.traffic.types = types; rebuild = true; }
+      }
+      if (rebuild) {
+        // §3.13 decided: rebuild-on-change behind a 300 ms debounce (one
+        // fleet rebuild, tens of ms). The timer guard covers exit landing
+        // mid-drag; exitEdit also clears it explicitly.
+        window.clearTimeout(trafficRebuildTimer);
+        trafficRebuildTimer = window.setTimeout(() => {
+          trafficRebuildTimer = 0;
+          if (mode === 'edit') spawnEditTraffic();
+        }, 300);
+      }
+    }
+    if (patch.modes !== undefined) {
+      const valid = new Set<string>(MODES.map((m) => m.id));
+      ms.modes = patch.modes.filter((m) => valid.has(m));
+    }
+    if (patch.weather !== undefined) {
+      ms.weather = patch.weather.filter((w) => w === 'none' || w === 'rain' || w === 'snow');
+    }
+  };
+
+  /** §3.4 "terrain editor lite": clone the LIVE def, patch the knobs,
+   *  rebuild the world. The clone keeps TRACKS pristine (built-ins are
+   *  shared records — loadTrack/title previews must never see the patch);
+   *  editDoc.track mirrors the clone so save carries the knobs. The live
+   *  world switches to the patched def at once; note the doc↔world split
+   *  for RESUMED sessions (a slot's track knobs apply with the S10
+   *  registration path, not on edit entry). */
+  const applyTrackPatch = (patch: {
+    terrainAmp?: number; elevAmp?: number; bankK?: number; maxBank?: number;
+    terrainHalfWidth?: number; seed?: number; spawnIndex?: number;
+  }): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const def = spine.def;
+    const cloned: TrackDef = {
+      ...def,
+      points: def.points.map((p) => [p[0], p[1]] as [number, number]),
+      surfaces: def.surfaces.map((s) => ({ ...s })),
+    };
+    if (patch.terrainAmp !== undefined) cloned.terrainAmp = patch.terrainAmp;
+    if (patch.elevAmp !== undefined) cloned.elevAmp = patch.elevAmp;
+    if (patch.bankK !== undefined) cloned.bankK = patch.bankK;
+    if (patch.maxBank !== undefined) cloned.maxBank = patch.maxBank;
+    if (patch.terrainHalfWidth !== undefined) cloned.terrainHalfWidth = patch.terrainHalfWidth;
+    if (patch.seed !== undefined) cloned.seed = patch.seed;
+    if (patch.spawnIndex !== undefined) {
+      cloned.spawnIndex = Math.max(0, Math.min(Math.round(patch.spawnIndex), spine.samples.length - 1));
+    }
+    rebuildWorld(cloned); // re-seat + settle + edit-fleet respawn (mode==='edit')
+    editDoc.track = trackToDocDef(cloned);
+    syncMapNow(); // panel reflects the new def (knobs + spawnMax + readout)
+  };
+
+  /** Meta strings (title/subtitle/name). Slug re-derivation + the duplicate
+   *  check land with the S10/S11 registration path — here the doc simply
+   *  carries the user's strings. */
+  const applyMeta = (patch: { name?: string; title?: string; subtitle?: string }): void => {
+    if (!editDoc) return;
+    if (patch.name !== undefined) editDoc.meta.name = patch.name;
+    if (patch.title !== undefined) editDoc.meta.title = patch.title;
+    if (patch.subtitle !== undefined) editDoc.meta.subtitle = patch.subtitle;
+  };
+
+  /** Mirror the doc + live world into the Map panel (enterEdit, after a
+   *  track patch, after reset, after loadDoc). Programmatic writes fire no
+   *  events — no feedback loop with the panel handlers. */
+  const syncMapNow = (): void => {
+    if (!editDoc) return;
+    const def = spine.def;
+    editPanels.syncMap({
+      name: editDoc.meta.name,
+      title: editDoc.meta.title,
+      subtitle: editDoc.meta.subtitle,
+      graphics: graphicsView(),
+      traffic: {
+        enabled: editDoc.mapSettings.traffic.enabled,
+        density: editDoc.mapSettings.traffic.density,
+        variation: editDoc.mapSettings.traffic.variation,
+        types: editDoc.mapSettings.traffic.types,
+      },
+      modes: editDoc.mapSettings.modes,
+      weather: editDoc.mapSettings.weather,
+      terrain: {
+        terrainAmp: def.terrainAmp ?? 1,
+        elevAmp: def.elevAmp ?? 0,
+        bankK: def.bankK,
+        maxBankDeg: Math.round((def.maxBank * 180) / Math.PI * 100) / 100,
+        terrainHalfWidth: def.terrainHalfWidth,
+        seed: def.seed,
+        spawnIndex: def.spawnIndex,
+        spawnMax: spine.samples.length - 1,
+      },
+      readout: `${(spine.length / 1000).toFixed(2)} km · ${def.points.length} pts · ${spine.samples.length} samples`,
+    });
+  };
+
   const enterEdit = (): void => {
     if (mode === 'edit' || editPending) return;
     editPending = true;
@@ -828,17 +1075,18 @@ async function boot(): Promise<void> {
       car.idleBob(null);
       car.group.visible = false;             // traffic-only world
       weather.setWeather('none', 0);         // clear weather on entry (§3.16)
-      spawnEditTraffic();
+      editDoc = docForTrack(spine.def, loadSlots()); // S4: resume own slot or build fresh
+      spawnEditTraffic();                    // S9: reads the resumed doc's traffic block
       editorCam.enter();
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
       editorCam.controlMode = 'free'; // S8: fresh session rides the fly cam
-      editDoc = docForTrack(spine.def, loadSlots()); // S4: resume own slot or build fresh
       editPanels.show();          // the two floating panels ride the edit state
       editPanels.syncSettings({  // S8: mirror the session into the controls
         controlMode: 'free',
-        trafficVisible: true,    // the fresh edit fleet spawns fully visible
+        trafficVisible: editDoc.mapSettings.traffic.enabled, // S9: the doc flag owns it
         mood: lastMood,
       });
+      syncMapNow();               // S9: mirror the doc into the Map panel
       itemLayer.enter();          // S6: canvas listeners + root visibility ride the state
       itemLayer.setItems(editDoc.items); // S4 resume: the doc's items rebuild the layer
       editRingHint = vehicle.sampleIndex;
@@ -854,6 +1102,8 @@ async function boot(): Promise<void> {
     editTraffic?.dispose();
     editTraffic = null;
     editDoc = null; // S4: the session doc dies with the state (slots persist)
+    window.clearTimeout(trafficRebuildTimer); // S9: no pending fleet rebuild
+    trafficRebuildTimer = 0;    // may fire on the title screen otherwise
     fade.dip(() => {
       editPending = false;
       editorCam.controlMode = 'free'; // S8: drop freeDrive/follow state before the exit
@@ -958,6 +1208,11 @@ async function boot(): Promise<void> {
     }
     car.applyRenderPose(1);
     setDocTitle();
+    // S9: a world rebuild in edit mode swaps the spine under the edit fleet —
+    // re-spawn it on the new spine (the fleet binds spine + groundCheck at
+    // construction; spawnEditTraffic disposes the old one and re-reads the
+    // doc's traffic block).
+    if (mode === 'edit') spawnEditTraffic();
   };
 
   // `force` is the dev/lab hook: during a race the guard protects the live
@@ -1487,6 +1742,7 @@ async function boot(): Promise<void> {
         if (!res.ok) return { ok: false, error: res.error };
         editDoc = res.doc;
         itemLayer.setItems(res.doc.items); // S6: doc → layer (live reload)
+        syncMapNow(); // S9: the Map panel mirrors the loaded doc
         storeDoc(res.doc); // S4: load also writes the slot (track application lands in S10/S11)
         return { ok: true };
       },
@@ -1559,6 +1815,36 @@ async function boot(): Promise<void> {
         // Intensity clamped like the mode (S8 review NIT 3): the DOM slider
         // is already 0..1, but the hook must not pass a raw value through.
         weather.setWeather(m, m === 'none' ? 0 : THREE.MathUtils.clamp(intensity, 0, 1));
+      },
+      /** S9 (§3.12/§3.19): the graphics block — defaults-merged view in,
+       *  patch applied live + stored into editDoc.graphics. */
+      getGraphics: (): Record<string, number | boolean> => graphicsView(),
+      setGraphics: (patch: Record<string, number | boolean>): void => {
+        applyGraphics(patch);
+        syncMapNow(); // panel sliders follow programmatic patches
+      },
+      /** S9 (§3.13/§3.14): map settings — traffic knobs rebuild the fleet
+       *  (300 ms debounce); modes/weather validate + store (S10 consumes). */
+      setMapSettings: (patch: {
+        traffic?: {
+          enabled?: boolean; density?: number; variation?: number;
+          types?: VehicleType[];
+        };
+        modes?: string[];
+        weather?: string[];
+      }): void => {
+        applyMapSettings(patch);
+        syncMapNow();
+      },
+      /** S9 (§3.4): terrain-editor-lite knobs — clone the live def, patch,
+       *  rebuild the world (the edit-fleet respawn rides rebuildWorld). */
+      setTrackPatch: (patch: {
+        terrainAmp?: number; elevAmp?: number; bankK?: number; maxBank?: number;
+        terrainHalfWidth?: number; seed?: number; spawnIndex?: number;
+      }): void => { applyTrackPatch(patch); },
+      /** S9 (§3.12): meta strings — slug re-derivation lands with S10/S11. */
+      setMeta: (patch: { name?: string; title?: string; subtitle?: string }): void => {
+        applyMeta(patch);
       },
     },
     get mw() { return mw; },

@@ -107,6 +107,17 @@
      get the grid's width treatment, bare span labels pick up the muted tone. */
   .edit-item-row input[type="range"] { width: 110px; accent-color: #59ffc2; }
   .edit-item-row > span { color: #9aa4b5; font-size: 10px; min-width: 62px; }
+  /* Edit mode (build S9): Map panel — meta textboxes + the collapsible
+     graphics groups (details/summary) ride the same monospace/neon look. */
+  .edit-item-row input[type="text"] {
+    background: #0c0f16; color: #e8ecf4; border: 1px solid #2a3140;
+    border-radius: 3px; font: inherit; font-size: 11px; width: 150px; padding: 1px 4px;
+  }
+  .edit-gfx-group { margin-bottom: 5px; }
+  .edit-gfx-group summary {
+    color: #59ffc2; font-size: 10px; letter-spacing: 0.08em; cursor: pointer;
+    margin-bottom: 3px; user-select: none;
+  }
   /* Week 9 — C64 / Synth mode (§3.8): in-car radio widget + pixel cluster. */
   #hud .radio {
     position: absolute; right: 26px; top: 40px; padding: 3px 9px;

@@ -62,6 +62,16 @@ import { applyLensShade, bakeClusterShade } from '../render/lensShade';
 // + tail×2 = 12 instanced draws (was 3), never per-civvy.
 
 const CIV_COLORS = [0x8395a7, 0x576574, 0xc8d6e5, 0x62748a, 0xa4b0be, 0x4a6572];
+
+/** S9 (§3.13): deterministic [0,1) hash of an integer — feeds the traffic
+ *  variation jitter so a fleet rebuild reproduces the same tints (no
+ *  Math.random: the flow must never re-shuffle across rebuilds). */
+const hash01 = (n: number): number => {
+  let h = (n + 0x9e3779b9) | 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+};
 // Cruise bands: downtown keeps the old 11–16 m/s (~40–58 km/h); rural stages
 // run 9–13 m/s — slower readers on open road, same atmosphere budget.
 const CRUISE_CITY: readonly [number, number] = [11, 16];
@@ -467,6 +477,16 @@ export interface TrafficOpts {
    *  moment they leave it instead of free-falling through the unbuilt
    *  ribbon — the visible burial IS the operator's sunk-car crop. */
   groundCheck?: (chunk: number) => boolean;
+  /** S9 (§3.13): colour-jitter amplitude 0..1 over the CIV_COLORS palette
+   *  (procedural paint path only — GLB variants carry their own liveries,
+   *  so the knob is a no-op there). Deterministic per civvy index: the same
+   *  fleet rebuilds with the same tints. Default 0 = pure palette. */
+  variation?: number;
+  /** S9 (§3.14): allowed type groups — the variant pool is filtered through
+   *  trafficGroupOf. Omitted/empty = all groups. A filter that empties the
+   *  pool falls back to the full pool (a renamed pack must not spawn void —
+   *  same robustness rule as the unknown-name default above). */
+  types?: ('city' | 'countryside')[];
 }
 
 export class TrafficFleet {
@@ -539,12 +559,23 @@ export class TrafficFleet {
     const bankTraffic = getCarBank()?.traffic ?? null;
     this.glb = bankTraffic && bankTraffic.length > 0 ? bankTraffic : null;
     const nVar = this.glb ? this.glb.length : VARIANTS.length;
+    // S9 (§3.14): filter the variant pool by the allowed type groups. The
+    // name source mirrors variantName() below (GLB bank names / procedural
+    // silhouette names); an empty filter result falls back to the full pool.
+    const nameOfVi = (vi: number): string =>
+      this.glb ? (this.glb[vi]?.name ?? '') : (VARIANT_NAMES[vi] ?? '');
+    const wanted = opts.types && opts.types.length > 0 ? new Set(opts.types) : null;
+    const pool: number[] = [];
+    for (let vi = 0; vi < nVar; vi++) {
+      if (!wanted || wanted.has(trafficGroupOf(nameOfVi(vi)))) pool.push(vi);
+    }
+    if (pool.length === 0) for (let vi = 0; vi < nVar; vi++) pool.push(vi);
     // Slot → variant mapping (deterministic: the flow never re-shuffles).
     this.variantOf = new Uint8Array(civvyCount);
     this.slotOf = new Int32Array(civvyCount);
     const perVariant = new Array<number>(nVar).fill(0);
     for (let i = 0; i < civvyCount; i++) {
-      this.variantOf[i] = i % nVar;
+      this.variantOf[i] = pool[i % pool.length];
       this.slotOf[i] = perVariant[this.variantOf[i]]++;
     }
 
@@ -619,8 +650,21 @@ export class TrafficFleet {
         inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         inst.frustumCulled = false; // instances move every frame
       }
+      // S9 (§3.13): variation jitters each civvy's palette tint in lightness
+      // (±25% at full amplitude, deterministic hash01 per index); the 0.55
+      // luminance cap below still applies afterwards, so the pinned bloom
+      // threshold never moves. GLB path keeps the models' own liveries —
+      // the knob is a no-op there (TrafficOpts doc).
+      const variation = THREE.MathUtils.clamp(opts.variation ?? 0, 0, 1);
       for (let i = 0; i < civvyCount; i++) {
         _col.setHex(CIV_COLORS[i % CIV_COLORS.length]);
+        if (variation > 0) {
+          const k = 1 + (hash01(i) * 2 - 1) * variation * 0.25;
+          _col.multiplyScalar(k);
+          _col.r = Math.min(1, _col.r);
+          _col.g = Math.min(1, _col.g);
+          _col.b = Math.min(1, _col.b);
+        }
         const lum = 0.2126 * _col.r + 0.7152 * _col.g + 0.0722 * _col.b;
         if (lum > 0.55) _col.multiplyScalar(0.55 / lum);
         this.bodyInsts[this.variantOf[i]].setColorAt(this.slotOf[i], _col);
