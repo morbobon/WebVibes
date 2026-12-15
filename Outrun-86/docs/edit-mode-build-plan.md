@@ -104,6 +104,7 @@ JSON-in/JSON-out or a primitive, never a scene graph across the boundary.
 | `addItem(catalogId, pos)` / `transformItem(id, patch)` / `removeItem(id)` / `getItems()` | S6 | §7 |
 | `select(id)` / `getSelected()` / `cloneSelected()` / `moveSelected(pos?)` / `commitMove()` / `cancelMove()` / `getGhostState()` | S6 | additive (selection/clone/ghost-move hooks) |
 | `terrainProbe(x, z)` → `{height, slope}` | S7 | additive (auto-place assertions) |
+| `autoPlaceNear(catalogId, nearId)` → `string \| null` | S7 | additive (§3.9 sampler) |
 | `setTrafficVisible(v)` / `trafficMeshProbe()` / `trafficProbe()` | S8/S9 | §7 + additive probes |
 | `setMood(id)` / `setWeatherPreview(mode, intensity)` | S8 | §7 |
 | `setGraphics(patch)` / `getGraphics()` | S9 | §7 |

@@ -152,11 +152,11 @@ async function boot(): Promise<void> {
     onAdd: (catalogId, normal, autoplace) => {
       const n: ItemNormal = normal === 'terrain' || normal === 'default' ? normal : 'up';
       if (autoplace && itemLayer.selected) {
-        // §3.9: checked + a selection → ring-place around it. The only null
-        // path left is a missing catalog template (S6 review NIT 2 — the
-        // hint must not claim "no selection" when there IS one).
+        // §3.9: checked + a selection → the sampler places it near the
+        // selection; null = no space (the sampler's only failure mode here —
+        // the branch already requires a selection; S6 review NIT 2).
         if (!itemLayer.addAroundSelection(catalogId, n)) {
-          editPanels.showHint('Item template unavailable');
+          editPanels.showHint('No space found near the selection');
         }
       } else {
         itemLayer.armPlace(catalogId, n); // §3.9 manual path: click to place
@@ -164,7 +164,8 @@ async function boot(): Promise<void> {
       }
     },
     onClone: () => {
-      if (!itemLayer.cloneSelected()) editPanels.showHint('Select an item to clone');
+      if (!itemLayer.selected) { editPanels.showHint('Select an item to clone'); return; }
+      if (!itemLayer.cloneSelected()) editPanels.showHint('No space found near the selection');
     },
     onMove: () => {
       if (itemLayer.ghostState === 'moving') { itemLayer.commitMove(); return; }
@@ -805,7 +806,10 @@ async function boot(): Promise<void> {
       // §3.10 (S6): C clones the selection (hint when nothing is selected),
       // Delete/Backspace removes it. e.repeat guards the clone spam.
       else if (!e.repeat && e.code === 'KeyC') {
-        if (!itemLayer.cloneSelected()) editPanels.showHint('Select an item to clone');
+        if (!itemLayer.selected) editPanels.showHint('Select an item to clone');
+        else if (!itemLayer.cloneSelected()) {
+          editPanels.showHint('No space found near the selection');
+        }
       } else if (!e.repeat && (e.code === 'Delete' || e.code === 'Backspace')) {
         const id = itemLayer.selected;
         if (id) itemLayer.remove(id);
@@ -1401,10 +1405,22 @@ async function boot(): Promise<void> {
       select: (id: string | null): void => { itemLayer.select(id); },
       getSelected: (): string | null => itemLayer.selected,
       cloneSelected: (): ItemRecord | null => {
+        // §3.10 + S7: two distinct failure hints — no selection vs no space.
+        if (!itemLayer.selected) { editPanels.showHint('Select an item to clone'); return null; }
         const rec = itemLayer.cloneSelected();
-        if (!rec) editPanels.showHint('Select an item to clone'); // §3.10
+        if (!rec) editPanels.showHint('No space found near the selection');
         return rec;
       },
+      /** S7 (ledger): the §3.9 sampler against an explicit near-record. */
+      autoPlaceNear: (catalogId: string, nearId: string): string | null => {
+        const near = itemLayer.getRecord(nearId);
+        if (!near) throw new Error(`unknown item: ${nearId}`);
+        const rec = itemLayer.autoPlaceNear(near, catalogId);
+        return rec ? rec.id : null;
+      },
+      /** S7 (ledger): seated height + slope magnitude at (x, z). */
+      terrainProbe: (x: number, z: number): { height: number; slope: number } =>
+        itemLayer.probe(x, z),
       moveSelected: (pos?: [number, number]): boolean => {
         const ok = itemLayer.moveSelected(pos);
         if (!ok) editPanels.showHint('Select an item to move');

@@ -218,6 +218,7 @@ export class EditPanels {
 
     els.addBtn.addEventListener('click',
       () => h.onAdd(els.catalogSel.value, els.normalSel.value, els.autoplace.checked));
+    els.autoplace.addEventListener('change', () => this.syncAddLabel());
     els.cloneBtn.addEventListener('click', () => h.onClone());
     els.moveBtn.addEventListener('click', () => h.onMove());
     els.snapCb.addEventListener('change', () => h.onTransform({ snapTerrain: els.snapCb.checked }));
@@ -280,6 +281,15 @@ export class EditPanels {
       els.scaleInputs.forEach((s, i) => { s.value = String(rec.scale[i]); });
       els.snapCb.checked = rec.snapTerrain;
     }
+    this.syncAddLabel();
+  }
+
+  /** §3.9 / brief §2.1 flip: autoplace checked with NO selection can only
+   *  mean click-to-place — the Add button says so instead of lying. */
+  private syncAddLabel(): void {
+    if (!this.itemEls) return;
+    this.itemEls.addBtn.textContent =
+      this.itemEls.autoplace.checked && !this.hasSel ? 'Click to place' : 'Add';
   }
 
   /** Move-button state: idle = "Move" (start the ghost), moving = "Place"

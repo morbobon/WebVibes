@@ -23,7 +23,7 @@
 // (§3.2). Ghost follow ignores locked pointers (no cursor position exists).
 import * as THREE from 'three';
 import type { TrackSpine } from '../world/track';
-import { heightAt } from '../world/terrain';
+import { heightAt, slopeAt } from '../world/terrain';
 import type { CatalogTemplate, ItemCatalog } from './itemCatalog';
 import type { ItemNormal, ItemRecord } from './mapDoc';
 
@@ -31,8 +31,13 @@ const r2 = (v: number): number => Math.round(v * 100) / 100; // §3.12 write-tim
 const RAD = Math.PI / 180;
 const GHOST_OPACITY = 0.5; // §3.11 "half-transparent ghost copy"
 const SLOPE_E = 6;         // central-difference epsilon — mirrors terrain.ts slopeAt L235
-const RING_MARGIN = 1.5;   // §3.9 ring radius = both footprints + margin
-const RING_ANGLES = 8;     // deterministic first-fit ring (S6 "naive ring"; S7 adds sampling)
+// §3.9 / build-plan S7 rejection sampler:
+const RING_MARGIN = 2;       // candidate radius = footprintA + footprintB + 2 m
+const RING_CANDIDATES = 48;  // golden-angle spread per spiral ring
+const RING_STEP = 3;         // spiral expansion per fully-rejected ring
+const RING_RINGS = 8;        // cap: base .. base + 21 m
+const SLOPE_MAX = 0.35;      // steep-slope rejection (§3.9c)
+const CORRIDOR_PAD = 0.5;    // corridor rejection margin past corridorHalf + footprint
 
 export type GhostState = 'idle' | 'moving';
 
@@ -148,6 +153,11 @@ export class ItemLayer {
 
   getSelectedRecord(): ItemRecord | null {
     return this.selectedId ? structuredClone(this.entries.get(this.selectedId)!.rec) : null;
+  }
+
+  getRecord(id: string): ItemRecord | null {
+    const e = this.entries.get(id);
+    return e ? structuredClone(e.rec) : null;
   }
 
   private template(catalogId: string): CatalogTemplate | null {
@@ -320,38 +330,71 @@ export class ItemLayer {
     this.onSelectionChange?.(id);
   }
 
-  /** §3.9 ring placement around a host: radius = both footprints + margin,
-   *  deterministic 8-angle first fit against the other items' footprint
-   *  circles. S6 ships the naive ring; S7 adds rejection sampling (corridor
-   *  + slope + footprint). Falls back to angle 0 when every angle clashes. */
-  private ringPlace(
-    host: ItemRecord, catalogId: string,
-    opts: { normal?: ItemNormal; snapTerrain?: boolean; inheritHost: boolean },
+  /** §3.9 rejection sampler: golden-angle candidate ring at
+   *  footprintA + footprintB + 2 m, expanding spiral while every candidate
+   *  is rejected on (a) the other items' footprint circles, (b) the road
+   *  corridor (surfaceAt lateral < corridorHalf + footprint + 0.5), (c) steep
+   *  slope (slopeAt > 0.35). First clean candidate wins; null = no space (the
+   *  UI hints "No space found near the selection"). Clone + autoplace paths
+   *  both route through here — S6's naive ring is replaced (build-plan S7). */
+  autoPlaceNear(
+    near: ItemRecord, catalogId: string,
+    opts?: { normal?: ItemNormal; snapTerrain?: boolean; inheritHost?: boolean },
   ): ItemRecord | null {
-    const ht = this.template(host.catalog);
     const nt = this.template(catalogId);
-    if (!ht || !nt) return null;
-    const radius = ht.footprint + nt.footprint + RING_MARGIN;
-    let x = host.position[0] + radius; // fallback: angle 0 (+X)
-    let z = host.position[2];
-    for (let k = 0; k < RING_ANGLES; k++) {
-      const a = (k / RING_ANGLES) * Math.PI * 2;
-      const cx = host.position[0] + Math.cos(a) * radius;
-      const cz = host.position[2] + Math.sin(a) * radius;
-      if (!this.clashes(cx, cz, nt.footprint, host.id)) { x = cx; z = cz; break; }
+    const ht = this.template(near.catalog);
+    if (!nt || !ht) return null;
+    const base = ht.footprint + nt.footprint + RING_MARGIN;
+    for (let ring = 0; ring < RING_RINGS; ring++) {
+      const radius = base + ring * RING_STEP;
+      for (let k = 0; k < RING_CANDIDATES; k++) {
+        // Golden-angle spread (~137.5°) + a per-ring phase so no two rings
+        // repeat an angle; deterministic by construction (no RNG in the loop).
+        const a = k * 2.399963229728653 + ring * 0.6180339887498949;
+        const x = near.position[0] + Math.cos(a) * radius;
+        const z = near.position[2] + Math.sin(a) * radius;
+        if (this.accepts(x, z, nt.footprint, near.id)) {
+          const rec = this.makeRecord(catalogId, x, z, opts);
+          if (!rec.snapTerrain) rec.position[1] = near.position[1];
+          if (opts?.inheritHost) {
+            rec.rotation = [near.rotation[0], near.rotation[1], near.rotation[2]];
+            rec.scale = [near.scale[0], near.scale[1], near.scale[2]];
+            rec.settings = structuredClone(near.settings);
+          }
+          this.spawn(rec);
+          this.onChange?.();
+          // Boundary contract: callers get a clone (S6 review NIT 1).
+          return structuredClone(rec);
+        }
+      }
     }
-    const rec = this.makeRecord(catalogId, x, z, opts);
-    if (!rec.snapTerrain) rec.position[1] = host.position[1];
-    if (opts.inheritHost) {
-      rec.rotation = [host.rotation[0], host.rotation[1], host.rotation[2]];
-      rec.scale = [host.scale[0], host.scale[1], host.scale[2]];
-      rec.settings = structuredClone(host.settings);
-    }
-    this.spawn(rec);
-    this.onChange?.();
-    // Boundary contract (ledger: plain JSON out, never internals): callers
-    // get a clone — `spawn` already holds the internal ref (S6 review NIT 1).
-    return structuredClone(rec);
+    return null;
+  }
+
+  /** One candidate's three rejections (§3.9 a/b/c). */
+  private accepts(x: number, z: number, foot: number, exceptId: string): boolean {
+    if (this.clashes(x, z, foot, exceptId)) return false; // (a) footprints
+    const spine = this.getSpine();
+    const hit = spine.surfaceAt(x, z, this.hint);
+    this.hint = hit.index;
+    const sm = spine.samples[hit.index];
+    if (hit.lateral < spine.def.corridorHalf + foot + CORRIDOR_PAD) return false; // (b)
+    const lat = (x - sm.x) * sm.sx + (z - sm.z) * sm.sz; // signed, seat convention
+    return slopeAt(x, z, spine.def, lat, sm.bank, sm.elev) <= SLOPE_MAX; // (c)
+  }
+
+  /** Ledger probe (S7): seated height + slope magnitude at (x, z) — the
+   *  headless handle for the sampler's assertions. */
+  probe(x: number, z: number): { height: number; slope: number } {
+    const spine = this.getSpine();
+    const hit = spine.surfaceAt(x, z, this.hint);
+    this.hint = hit.index;
+    const sm = spine.samples[hit.index];
+    const lat = (x - sm.x) * sm.sx + (z - sm.z) * sm.sz;
+    return {
+      height: heightAt(x, z, spine.def, lat, sm.bank, sm.elev),
+      slope: slopeAt(x, z, spine.def, lat, sm.bank, sm.elev),
+    };
   }
 
   private clashes(x: number, z: number, foot: number, exceptId: string): boolean {
@@ -367,26 +410,25 @@ export class ItemLayer {
     return false;
   }
 
-  /** §3.10: clone the selected item, ring-auto-place it (§3.9), and make the
-   *  clone the selection. null = nothing selected (main shows the hint). */
+  /** §3.10: clone the selected item, auto-place it through the §3.9 sampler,
+   *  and make the clone the selection. null = nothing selected OR no space
+   *  (main distinguishes the two hints). */
   cloneSelected(): ItemRecord | null {
     if (!this.selectedId) return null;
     const host = this.entries.get(this.selectedId)!.rec;
-    const rec = this.ringPlace(host, host.catalog, {
+    const rec = this.autoPlaceNear(host, host.catalog, {
       normal: host.normal, snapTerrain: host.snapTerrain, inheritHost: true,
     });
     if (rec) this.select(rec.id);
     return rec;
   }
 
-  /** §3.9 autoplace: ring the new catalog item around the current selection.
-   *  null = nothing selected (the panel falls back to click-to-place). */
+  /** §3.9 autoplace: ring the new catalog item around the current selection
+   *  through the same sampler. null = nothing selected OR no space. */
   addAroundSelection(catalogId: string, normal: ItemNormal): ItemRecord | null {
     if (!this.selectedId) return null;
     const host = this.entries.get(this.selectedId)!.rec;
-    return this.ringPlace(host, catalogId, {
-      normal, snapTerrain: true, inheritHost: false,
-    });
+    return this.autoPlaceNear(host, catalogId, { normal, snapTerrain: true });
   }
 
   // ── ghost-move (§3.11) ─────────────────────────────────────────────────────
