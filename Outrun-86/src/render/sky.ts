@@ -20,7 +20,7 @@ import { valueNoise2D, fbm } from './textures';
 //     from updateFx(); the grade pass deliberately got NO distance-desat
 //     term — it runs post-OutputPass in sRGB with no depth available, and
 //     the haze bands already carry the distance cue (spec escape clause).
-export type MoodId = 'night' | 'sunset' | 'overcast' | 'twilight' | 'day';
+export type MoodId = 'night' | 'sunset' | 'overcast' | 'twilight' | 'day' | 'neutral';
 
 export interface Mood {
   sky: 'dome' | 'addon';
@@ -161,6 +161,33 @@ export const MOODS: Record<MoodId, Mood> = {
     clouds: { cover: 0.62, top: 0xffffff, under: 0xbcc6d4, opacity: 0.78 },
     dome: {
       zenith: 0x1e5fa8, horizon: 0xd9c9a6, ground: 0xc9b489,
+      auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,
+    },
+  },
+  // S23 (D11) — the editor's "white room": flat white key + neutral hemi,
+  // light-grey fog, no colour cast. Dome, not the addon sky: the physical Sky
+  // shader carries its own hot sun + Rayleigh tint (the overcast lesson
+  // above); the dome gradient is the controllable one. Every channel is an
+  // equal-RGB grey — nothing tints placed items while editing.
+  neutral: {
+    sky: 'dome',
+    // Fog color IS the dome horizon (day/night idiom) — the horizon band
+    // reads as one flat grey sheet. Near/far sit between day's open corridor
+    // and overcast's tight one: the editor flies both ground and aerial.
+    fog: { color: 0xb8b8b8, near: 160, far: 950 },
+    background: 0xb8b8b8,
+    exposure: 1.0, // the reference exposure — the other moods are tuned off it
+    hemi: { sky: 0xffffff, ground: 0x8f8f8f, intensity: 0.8 },
+    // Flat white key: high but not straight overhead, so placement shadows
+    // stay readable without any colour cast.
+    sun: { color: 0xffffff, intensity: 2.4, elevationDeg: 55, azimuthDeg: 150 },
+    // Faint grey haze — a depth cue, never a tint.
+    haze: { color: 0xb8b8b8, strength: 0.22 },
+    // Whisper of cloud shelves (S23's scope names the clouds field):
+    // near-white at low opacity — sky texture without the cast.
+    clouds: { cover: 0.68, top: 0xf2f2f2, under: 0xcfcfcf, opacity: 0.3 },
+    dome: {
+      zenith: 0x969696, horizon: 0xb8b8b8, ground: 0x8f8f8f,
       auroraColor: 0x000000, starAmount: 0, auroraAmount: 0,
     },
   },
@@ -310,6 +337,9 @@ const DOME_SUN: Record<MoodId, { core: number; glow: number }> = {
   overcast: { core: 0.1, glow: 0.3 },
   twilight: { core: 0.05, glow: 0.4 },
   day: { core: 0.03, glow: 0.55 },
+  // S23: a faint white disc — the key's direction reads, no colour, peak
+  // (0.485 grey base + 0.33) stays under the pinned 1.0 bloom threshold.
+  neutral: { core: 0.03, glow: 0.3 },
 };
 
 const _domeSun = new THREE.Vector3();

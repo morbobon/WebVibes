@@ -573,6 +573,7 @@ export class EditPanels {
       <div class="edit-item-row">
         <label>Time of day
           <select data-set-mood>
+            <option value="neutral">Neutral</option>
             <option value="night">Night</option>
             <option value="sunset">Sunset</option>
             <option value="overcast">Overcast</option>

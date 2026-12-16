@@ -242,7 +242,9 @@ async function boot(): Promise<void> {
       weather.setWeather(m, m === 'none' ? 0 : intensity);
     },
     onMood: (id) => {
-      if (id in MOODS) applyMood(id as MoodId);
+      if (!(id in MOODS)) return;
+      editorMoodChoice = id as MoodId; // S23 (D11): remember the pick in-session
+      applyMood(id as MoodId);
     },
     onSpeed: (f) => editorCam.setSpeed(f),
     onSensitivity: (f) => editorCam.setSensitivity(f),
@@ -357,6 +359,11 @@ async function boot(): Promise<void> {
   // S8 §3.16: the editor's mood preview is session-only — lastMood mirrors
   // the applied mood so the SETTINGS panel can sync its select on enterEdit.
   let lastMood: MoodId = 'sunset';
+  // S23 (D11): the white room is the editor's default — entering edit lands
+  // on neutral unless the user already picked a mood this session. The pick
+  // is session-only like the whole §3.16 preview block: it never touches
+  // the map doc, and race/title moods are untouched by it.
+  let editorMoodChoice: MoodId | null = null;
   const applyMood = (id: MoodId): void => {
     lastMood = id;
     sky.setMood(id);
@@ -514,8 +521,9 @@ async function boot(): Promise<void> {
 
   // ── look pass (TDD §3.3/§3.4): mood presets + cached PMREM envs ───────────
   const sky = new SkyRig(scene, kit.renderer);
-  sky.prewarm('night'); // bake both envs behind the loading screen
+  sky.prewarm('night'); // bake the title/race envs behind the loading screen
   sky.prewarm('sunset');
+  sky.prewarm('neutral'); // S23 (D11): the editor white room — no first-entry hitch
   // Realism pass — FX lighting: hand RenderKit the rig's live lights by
   // reference (one-time wiring; updateFx reads color/intensity every frame
   // so the smoke plume inherits TOD color + brightness).
@@ -1280,6 +1288,10 @@ async function boot(): Promise<void> {
       car.idleBob(null);
       car.group.visible = false;             // traffic-only world
       weather.setWeather('none', 0);         // clear weather on entry (§3.16)
+      // S23 (D11): the white room is the editor's default — the user's
+      // in-session pick (if any) wins. Session-only like the rest of the
+      // §3.16 preview block (the edit fleet's lamps stay hard-off, S8).
+      applyMood(editorMoodChoice ?? 'neutral');
       editDoc = docForTrackId(spine.def.id); // S4/S11: resume own slot or build fresh
       spawnEditTraffic();                    // S9: reads the resumed doc's traffic block
       editorCam.enter();
@@ -2131,10 +2143,17 @@ async function boot(): Promise<void> {
        *  cam, so a test caller outside freeDrive inherits that behaviour
        *  (S8 review NIT 2 — documented, not guarded: no non-test caller). */
       driveTo: (x: number, z: number): void => { driveTo(x, z); },
+      /** S23 (D11): the applied mood id — lastMood mirrors every applyMood
+       *  (title/race moods included; the editor's default rides enterEdit). */
+      mood: (): MoodId => lastMood,
       /** S8 (§3.16): session-only previews — mood + weather never touch
        *  editDoc (saveDoc round-trips stay byte-stable). */
       setMood: (id: string): void => {
-        if (id in MOODS) applyMood(id as MoodId);
+        if (!(id in MOODS)) return;
+        // S23 (D11): the pick is remembered in-session — re-entering edit
+        // restores it instead of forcing the neutral default again.
+        editorMoodChoice = id as MoodId;
+        applyMood(id as MoodId);
       },
       setWeatherPreview: (mode: string, intensity: number): void => {
         const m = mode === 'rain' || mode === 'snow' ? mode : 'none';
