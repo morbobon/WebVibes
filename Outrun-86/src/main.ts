@@ -23,7 +23,7 @@ import { addRidgeImpostor, ridgeSetMood, setSkirtMood, addSkirtHaze } from './re
 import { SkyRig, MOODS, type MoodId } from './render/sky';
 import { RenderKit } from './render/renderer';
 import { EditorCam, type EditorControlMode } from './edit/editorCam';
-import { ItemCatalog } from './edit/itemCatalog';
+import { ItemCatalog, colliderDefault } from './edit/itemCatalog';
 import { ItemLayer } from './edit/itemLayer';
 import {
   docForTrack, docDefToTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
@@ -180,7 +180,13 @@ async function boot(): Promise<void> {
     () => mode === 'edit' && editorCam.controlMode === 'free',
   );
   const syncItemPanel = (): void => {
-    editPanels.setSelection(itemLayer.getSelectedRecord());
+    const rec = itemLayer.getSelectedRecord();
+    // S13 (D4): the checkbox shows the EFFECTIVE state — the record's
+    // override flag resolved against the catalog default (the panel never
+    // imports the catalog; main resolves, the panel renders).
+    editPanels.setSelection(rec
+      ? { ...rec, collider: rec.collider ?? colliderDefault(rec.catalog) }
+      : null);
     editPanels.setMoving(itemLayer.ghostState === 'moving');
   };
   itemLayer.onSelectionChange = syncItemPanel;
@@ -281,6 +287,10 @@ async function boot(): Promise<void> {
   // builds the city world first; W/S still cycles every stage track.
   let spine = new TrackSpine(TRACKS.city);
   const physics = new PhysicsWorld();
+  // S13 (D4): placed items ride the shared physics world — the layer was
+  // constructed above (line ~178) but the world only exists here; nothing
+  // can place an item between the two (edit mode boots after main()).
+  itemLayer.setPhysics(physics);
   const builder: ChunkBuilder = (def, sp, chunkIndex) => {
     const road = buildRoadChunk(def, sp, chunkIndex);
     const terrain = buildTerrainChunk(def, sp, chunkIndex);
@@ -2061,6 +2071,7 @@ async function boot(): Promise<void> {
       transformItem: (id: string, patch: {
         position?: [number, number, number]; rotation?: [number, number, number];
         scale?: [number, number, number]; normal?: ItemNormal; snapTerrain?: boolean;
+        collider?: boolean; // S13 (D4): physics-body override
       }): void => { itemLayer.transform(id, patch); },
       removeItem: (id: string): void => { itemLayer.remove(id); },
       getItems: (): ItemRecord[] => itemLayer.getItems(),
@@ -2083,6 +2094,12 @@ async function boot(): Promise<void> {
       /** S7 (ledger): seated height + slope magnitude at (x, z). */
       terrainProbe: (x: number, z: number): { height: number; slope: number } =>
         itemLayer.probe(x, z),
+      /** S13 (D4): live item-body count + a downward ray at (x, z) filtered
+       *  to item bodies — terrain/road never answer, so a hit unambiguously
+       *  means "an item body sits under this spot". */
+      colliderCount: (): number => itemLayer.colliderCount,
+      colliderProbe: (x: number, z: number): { hit: boolean; toi: number } =>
+        itemLayer.probeCollider(x, z),
       moveSelected: (pos?: [number, number]): boolean => {
         const ok = itemLayer.moveSelected(pos);
         if (!ok) editPanels.showHint('Select an item to move');

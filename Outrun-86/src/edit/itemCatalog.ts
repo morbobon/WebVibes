@@ -42,6 +42,24 @@ const SIGNAL_LABELS = [
   'Traffic signal (amber)',
 ];
 
+/** Expansion plan S13 (D4): the per-type collider defaults — buildings,
+ *  big trees, rocks, poles, rails ON; small litter OFF. Roads are drive
+ *  surfaces: a body would wall the deck off from the player, so placed road
+ *  pieces default OFF (documented deviation — v1 road items are dressing;
+ *  S19's road editor owns drivable surfaces). Unknown ids fail CLOSED: no
+ *  body until the catalog says otherwise. Prefix rules, so late-arriving
+ *  banks (entries() is lazy) inherit defaults without template changes. */
+export function colliderDefault(catalogId: string): boolean {
+  if (catalogId.startsWith('veg:')) {
+    // Big trees + rocks are solid; shrub/cactus/grass read as litter.
+    return /^veg:(pine|snowpine|palm|rock)$/.test(catalogId);
+  }
+  if (catalogId.startsWith('city:') || catalogId.startsWith('strip:')) {
+    return true; // buildings + warehouse/construction + signal poles
+  }
+  return false; // roads: + anything unknown
+}
+
 const sphereRadius = (geo: THREE.BufferGeometry): number => {
   if (!geo.boundingSphere) geo.computeBoundingSphere();
   return geo.boundingSphere?.radius ?? 1;

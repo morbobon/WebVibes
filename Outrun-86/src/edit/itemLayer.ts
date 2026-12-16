@@ -24,8 +24,10 @@
 import * as THREE from 'three';
 import type { TrackSpine } from '../world/track';
 import { heightAt, slopeAt } from '../world/terrain';
+import type { PhysicsWorld } from '../physics/world';
 import type { CatalogTemplate, ItemCatalog } from './itemCatalog';
 import type { ItemNormal, ItemRecord } from './mapDoc';
+import { ItemColliderSync, type ColliderItemView } from './itemColliders';
 
 const r2 = (v: number): number => Math.round(v * 100) / 100; // §3.12 write-time rounding
 const RAD = Math.PI / 180;
@@ -49,6 +51,10 @@ export interface ItemPatch {
   scale?: [number, number, number];
   normal?: ItemNormal;
   snapTerrain?: boolean;
+  /** S13 (D4): physics-body override — true/false forces the body; leaving
+   *  it undefined keeps whatever the record carries (catalog default when
+   *  never toggled). */
+  collider?: boolean;
 }
 
 interface Entry { rec: ItemRecord; obj: THREE.Object3D | null; }
@@ -81,6 +87,11 @@ export class ItemLayer {
   private selectedId: string | null = null;
   private attachedFlag = false;
   private hint = 0; // spine window hint for seating (moving-window discipline)
+  /** S13 (D4): static Rapier bodies for the placed items. Attached once via
+   *  setPhysics (main.ts, after the world exists); null until then — the
+   *  edit session cannot place items before boot finishes, so nothing is
+   *  missed between construction and attachment. */
+  private colliders: ItemColliderSync | null = null;
 
   // Ghost-move state (§3.11).
   private state: GhostState = 'idle';
@@ -122,6 +133,40 @@ export class ItemLayer {
   get placing(): string | null { return this.placingCatalog; }
   /** Listener-attach observable (EditorCam pattern — S2 review finding 1). */
   get attached(): boolean { return this.attachedFlag; }
+  /** S13 (D4): live item-body count (the editor's `colliderCount` hook). */
+  get colliderCount(): number { return this.colliders?.count ?? 0; }
+
+  /** S13 (D4): attach the physics sync. main.ts calls this once, right
+   *  after the PhysicsWorld exists; the initial sync is a no-op on an
+   *  empty ledger. */
+  setPhysics(physics: PhysicsWorld): void {
+    this.colliders = new ItemColliderSync(physics);
+    this.syncColliders();
+  }
+
+  /** S13 test hook: downward ray at (x, z) against ITEM bodies only
+   *  (terrain/road never answer — itemColliders.probeDown). */
+  probeCollider(x: number, z: number): { hit: boolean; toi: number } {
+    return this.colliders?.probeDown(x, z) ?? { hit: false, toi: -1 };
+  }
+
+  /** Mutation notify (S13): bodies match the records FIRST, then the panel
+   *  hook. Ghost drags do NOT route here — the ghost owns no body (plan §2
+   *  ghost exclusion); its commit does, through the same changed() as any
+   *  other record mutation. */
+  private changed(): void {
+    this.syncColliders();
+    this.onChange?.();
+  }
+
+  private syncColliders(): void {
+    if (!this.colliders) return;
+    const items: ColliderItemView[] = this.order.map((id) => {
+      const e = this.entries.get(id)!;
+      return { id, rec: e.rec, obj: e.obj }; // by reference — sync only reads
+    });
+    this.colliders.sync(items);
+  }
 
   // ── lifecycle ──────────────────────────────────────────────────────────────
   enter(): void {
@@ -216,7 +261,7 @@ export class ItemLayer {
     const rec = this.makeRecord(catalogId, pos[0], pos[2], opts);
     if (!rec.snapTerrain) rec.position[1] = r2(pos[1]); // free placement: the caller's y
     this.spawn(rec);
-    this.onChange?.();
+    this.changed();
     return structuredClone(rec);
   }
 
@@ -228,7 +273,7 @@ export class ItemLayer {
     this.entries.delete(id);
     this.order.splice(this.order.indexOf(id), 1);
     if (this.selectedId === id) this.select(null);
-    this.onChange?.();
+    this.changed();
   }
 
   private clearItems(): void {
@@ -241,6 +286,7 @@ export class ItemLayer {
     this.order.length = 0;
     this.nextId = 1;
     this.selectedId = null; // silent: exit/reset path, no callback storm
+    this.colliders?.clear(); // S13 (D4): bodies die with the records
   }
 
   /** doc→layer (enterEdit resume / loadDoc live reload). Unresolvable catalog
@@ -253,7 +299,7 @@ export class ItemLayer {
       const m = /^i(\d+)$/.exec(rec.id);
       if (m) this.nextId = Math.max(this.nextId, parseInt(m[1], 10) + 1);
     }
-    this.onChange?.();
+    this.changed();
   }
 
   // ── transform (§3.6) ───────────────────────────────────────────────────────
@@ -287,8 +333,16 @@ export class ItemLayer {
       rec.snapTerrain = patch.snapTerrain;
       if (rec.snapTerrain) rec.position[1] = this.seatY(rec.position[0], rec.position[2]);
     }
+    // S13 (D4): the physics-body override. Runtime-validated at the
+    // boundary like every other patch field (§7 — automation sends anything).
+    if (patch.collider !== undefined) {
+      if (typeof patch.collider !== 'boolean') {
+        throw new Error('collider must be a boolean');
+      }
+      rec.collider = patch.collider;
+    }
     if (e.obj) this.applyTransform(e.obj, rec);
-    this.onChange?.();
+    this.changed();
   }
 
   private applyTransform(obj: THREE.Object3D, rec: ItemRecord): void {
@@ -362,7 +416,7 @@ export class ItemLayer {
             rec.settings = structuredClone(near.settings);
           }
           this.spawn(rec);
-          this.onChange?.();
+          this.changed();
           // Boundary contract: callers get a clone (S6 review NIT 1).
           return structuredClone(rec);
         }
@@ -496,7 +550,7 @@ export class ItemLayer {
       if (e.obj) this.applyTransform(e.obj, e.rec);
     }
     this.discardGhost();
-    this.onChange?.();
+    this.changed(); // S13: the body rebuilds at the committed position
   }
 
   /** Right-click cancel (§3.11): ghost discarded, original untouched. */

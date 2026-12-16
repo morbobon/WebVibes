@@ -26,12 +26,19 @@ export interface ItemPanelHandlers {
     rotation?: [number, number, number];
     scale?: [number, number, number];
     snapTerrain?: boolean;
+    /** S13 (D4): physics-body override for the selection. */
+    collider?: boolean;
   }): void;
 }
 
-/** The selection view the panel needs — structural subset of ItemRecord. */
+/** The selection view the panel needs — structural subset of ItemRecord.
+ *  `collider` is the EFFECTIVE state (expansion plan S13/D4): main.ts
+ *  resolves the record's override flag against the catalog default before
+ *  it gets here — the panel never imports the catalog. */
 export type ItemSelectionView =
-  Pick<ItemRecord, 'rotation' | 'scale' | 'normal' | 'snapTerrain'> | null;
+  Pick<ItemRecord, 'rotation' | 'scale' | 'normal' | 'snapTerrain'> & {
+    collider: boolean;
+  } | null;
 
 /** What main.ts must supply for the SETTINGS section (S8 §3.15/§3.16/§3.19). */
 export interface SettingsPanelHandlers {
@@ -120,6 +127,7 @@ interface ItemEls {
   cloneBtn: HTMLButtonElement;
   moveBtn: HTMLButtonElement;
   snapCb: HTMLInputElement;
+  colliderCb: HTMLInputElement;
   rotInputs: HTMLInputElement[];
   snapInputs: HTMLInputElement[];
   scaleInputs: HTMLInputElement[];
@@ -415,6 +423,10 @@ export class EditPanels {
         item yet: it lives in the track, not in the map doc.</div>
       <div class="edit-item-row">
         <label><input type="checkbox" data-item-snap checked> Snap to terrain</label>
+        <!-- S13 (D4): per-item physics-body override. The checkbox shows the
+             EFFECTIVE state (catalog default until toggled); toggling writes
+             the explicit flag into the record. -->
+        <label title="Physics body for this item — the player car collides with it"><input type="checkbox" data-item-collider checked> Collider</label>
       </div>
       <div class="edit-item-grid" data-item-rot></div>
       <div class="edit-item-grid" data-item-scale></div>
@@ -443,6 +455,7 @@ export class EditPanels {
       cloneBtn: q('[data-item-clone]'),
       moveBtn: q('[data-item-move]'),
       snapCb: q('[data-item-snap]'),
+      colliderCb: q('[data-item-collider]'),
       rotInputs: AXES.map((_, i) => q(`[data-item-rot="${i}"]`)),
       snapInputs: AXES.map((_, i) => q(`[data-item-rotsnap="${i}"]`)),
       scaleInputs: AXES.map((_, i) => q(`[data-item-scale="${i}"]`)),
@@ -455,6 +468,7 @@ export class EditPanels {
     els.cloneBtn.addEventListener('click', () => h.onClone());
     els.moveBtn.addEventListener('click', () => h.onMove());
     els.snapCb.addEventListener('change', () => h.onTransform({ snapTerrain: els.snapCb.checked }));
+    els.colliderCb.addEventListener('change', () => h.onTransform({ collider: els.colliderCb.checked }));
     els.rotInputs.forEach((sl, i) => sl.addEventListener('input', () => {
       if (els.snapInputs[i].checked) {
         // Snap checkbox = quantise to the 15° grid (the plan's 15/45/60/90
@@ -506,13 +520,14 @@ export class EditPanels {
     this.hasSel = rec !== null;
     els.cloneBtn.disabled = !this.hasSel;
     els.moveBtn.disabled = !this.moving && !this.hasSel;
-    for (const el of [...els.rotInputs, ...els.snapInputs, ...els.scaleInputs, els.snapCb]) {
+    for (const el of [...els.rotInputs, ...els.snapInputs, ...els.scaleInputs, els.snapCb, els.colliderCb]) {
       el.disabled = !this.hasSel;
     }
     if (rec) {
       els.rotInputs.forEach((s, i) => { s.value = String(rec.rotation[i]); });
       els.scaleInputs.forEach((s, i) => { s.value = String(rec.scale[i]); });
       els.snapCb.checked = rec.snapTerrain;
+      els.colliderCb.checked = rec.collider; // effective state (S13/D4)
     }
     this.syncAddLabel();
   }

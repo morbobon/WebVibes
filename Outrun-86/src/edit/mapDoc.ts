@@ -39,6 +39,11 @@ export interface ItemRecord {
   normal: ItemNormal;
   snapTerrain: boolean;
   settings: Record<string, unknown>;
+  /** Expansion plan S13 (D4): physics-body override. undefined = the
+   *  catalog default (itemCatalog.colliderDefault); true/false forces the
+   *  body on/off for THIS item. Serialised only when present — old docs
+   *  round-trip byte-stable (no key appears that wasn't set). */
+  collider?: boolean;
 }
 
 /** Full plain TrackDef as JSON (§5): every field, optional fields only when
@@ -242,6 +247,9 @@ export function serialize(doc: MapDoc): string {
       normal: it.normal,
       snapTerrain: it.snapTerrain,
       settings: it.settings,
+      // S13 (D4): the override key appears only when set — trailing, so the
+      // byte-stable order of unset records is untouched.
+      ...(typeof it.collider === 'boolean' ? { collider: it.collider } : {}),
     })),
     mapSettings: {
       traffic: {
@@ -341,7 +349,7 @@ function parseItems(raw: unknown): ItemRecord[] {
     const normal = isStr(it.normal) && (NORMALS as readonly string[]).includes(it.normal)
       ? (it.normal as ItemNormal)
       : 'up';
-    out.push({
+    const rec: ItemRecord = {
       id: it.id,
       catalog: it.catalog,
       position: vec3(it.position, [0, 0, 0]),
@@ -350,7 +358,10 @@ function parseItems(raw: unknown): ItemRecord[] {
       normal,
       snapTerrain: typeof it.snapTerrain === 'boolean' ? it.snapTerrain : true,
       settings: isObj(it.settings) ? { ...it.settings } : {},
-    });
+    };
+    // S13 (D4): unknown/absent collider → undefined (catalog default governs).
+    if (typeof it.collider === 'boolean') rec.collider = it.collider;
+    out.push(rec);
   }
   return out;
 }
