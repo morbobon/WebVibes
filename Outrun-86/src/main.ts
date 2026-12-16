@@ -932,6 +932,9 @@ async function boot(): Promise<void> {
     // head-pool gate now that the fleet is in place (same re-gate the rivals
     // get at line 536).
     traffic?.setLightsOn(moodLightsOn(spine.def.mood));
+    // S14 (D6): the race world renders what the map doc saved — no slot means
+    // empty items, i.e. the world equals the def.
+    applyWorldDoc(docForTrackId(spine.def.id));
   };
 
   /** Championship: line up round N's race on its venue track (§6.2). */
@@ -981,6 +984,8 @@ async function boot(): Promise<void> {
     car.applyRenderPose(1);
     car.group.visible = false; // the attract world is traffic-only
     title.enter(car.renderPos, car.renderYaw, spine.def.id);
+    // S14 (D6): the attract world matches the saved doc (plan §S14 contract).
+    applyWorldDoc(docForTrackId(spine.def.id));
   };
 
   // ── Week 11: pause + settings overlay (§7 W11) ────────────────────────────
@@ -1141,7 +1146,7 @@ async function boot(): Promise<void> {
     if (patch.spawnIndex !== undefined) {
       cloned.spawnIndex = Math.max(0, Math.min(Math.round(patch.spawnIndex), spine.samples.length - 1));
     }
-    rebuildWorld(cloned); // re-seat + settle + edit-fleet respawn (mode==='edit')
+    rebuildWorld(cloned, editDoc); // re-seat + settle + edit-fleet respawn (mode==='edit')
     editDoc.track = trackToDocDef(cloned);
     syncMapNow(); // panel reflects the new def (knobs + spawnMax + readout)
   };
@@ -1201,6 +1206,21 @@ async function boot(): Promise<void> {
     const own = slots[slug]
       ?? (registeredDocs[id] ? structuredClone(registeredDocs[id]) : null);
     return own ?? docForTrack(TRACKS[id], slots);
+  };
+
+  /** S14 (D6): doc → world items OUTSIDE edit. The runtime loads the saved
+   *  slot when present, so title/race worlds render what edit saved; no slot
+   *  → empty items → the world equals the def (bit-for-bit item count +
+   *  spine samples). Visibility is slot-conditional: outside edit the item
+   *  layer stays hidden unless the applied doc carries items —
+   *  test-edit-step22 asserts edit-items hidden outside edit and its items
+   *  are never saved, so no slot is born there. Edit mode returns early: the
+   *  session owns the layer (enterEdit resume, itemLayer.enter/exit). */
+  const applyWorldDoc = (doc: MapDoc | null): void => {
+    if (mode === 'edit') return;
+    const items = doc?.items ?? [];
+    itemLayer.setItems(items);
+    itemLayer.root.visible = items.length > 0;
   };
 
   // ── S11 (§3.12/§3.19): the FILE menu actions ──────────────────────────────
@@ -1466,7 +1486,10 @@ async function boot(): Promise<void> {
    * new spine in, car re-seated, then boot's pre-stream + settle ritual so
    * nothing ever shows pop-in or a car falling through an unbuilt world.
    */
-  const rebuildWorld = (def: TrackDef): void => {
+  // S14 (D6): the ONE world-build path — takes the doc the world renders.
+  // Callers that own a doc pass it (edit map swaps); everyone else gets the
+  // track's slot tier by default.
+  const rebuildWorld = (def: TrackDef, doc: MapDoc | null = docForTrackId(def.id)): void => {
     ring.disposeAll();
     traffic?.dispose(); traffic = null;
     spine = new TrackSpine(def);
@@ -1496,6 +1519,7 @@ async function boot(): Promise<void> {
     // construction; spawnEditTraffic disposes the old one and re-reads the
     // doc's traffic block).
     if (mode === 'edit') spawnEditTraffic();
+    else applyWorldDoc(doc); // S14 (D6): a rebuilt non-edit world renders the doc
   };
 
   // `force` is the dev/lab hook: during a race the guard protects the live
@@ -1706,6 +1730,7 @@ async function boot(): Promise<void> {
   applyWeather(spine.def.id); // → clear sky (the title branch of applyWeather)
   spawnTitleTraffic(); // phase 24: the dense attract flow behind the menu
   title.enter(car.renderPos, car.renderYaw, spine.def.id);
+  applyWorldDoc(docForTrackId(spine.def.id)); // S14 (D6): boot title = saved doc
   fade.reveal(); // boot: the covered div fades the whole app in
   setDocTitle();
   applyAccessibility(); // Week 11: meta-save toggles live from the first frame
