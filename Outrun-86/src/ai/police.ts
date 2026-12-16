@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from '../physics/world';
 import type { TrackSpine } from '../world/track';
-import { RapierVehicle } from '../physics/vehicle';
+import { RapierVehicle, chassisShapeFor } from '../physics/vehicle';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch } from './aiDrive';
 import { applyStrobePalette, buildCruiserMesh, createCruiserMats, getStrobeGeo, type CruiserMats } from '../cars/cruiserMesh';
 import { getCarBank } from '../cars/glbCars';
@@ -630,9 +630,16 @@ export class PoliceDirector {
     // cannot teleport-eject, which was the rear-end "car jump").
     // Phase 21: lane-slot fan (−1 / 0 / +1) from a monotonic spawn counter.
     const slot = (this.spawnSerial++ % 3) - 1;
-    const veh = new RapierVehicle(this.physics, this.spine);
-    veh.placeAt(clamped * this.spine.arcStep, slot * 2.3);
     const group = this.buildCruiser();
+    // S26 (D15): the cruiser's chassis hull from its built visual bbox —
+    // one path for the GLB unit and the procedural cruiserMesh alike (the
+    // group sits at the origin while building, so world bbox = template).
+    const bb = new THREE.Box3().setFromObject(group);
+    const shape = chassisShapeFor(
+      (bb.max.x - bb.min.x) / 2, (bb.max.z - bb.min.z) / 2,
+    );
+    const veh = new RapierVehicle(this.physics, this.spine, shape);
+    veh.placeAt(clamped * this.spine.arcStep, slot * 2.3);
     this.scene.add(group);
     this.units.push({
       body: veh.chassis, veh, st: newAiScratch(), group,

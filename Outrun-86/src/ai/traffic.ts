@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackSpine } from '../world/track';
-import { RapierVehicle } from '../physics/vehicle';
+import { RapierVehicle, chassisShapeFor, type ChassisShape } from '../physics/vehicle';
 import type { PhysicsWorld } from '../physics/world';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch, type Projection } from './aiDrive';
-import { getCarBank, type CarUnit } from '../cars/glbCars';
+import { getCarBank, unitExtents, type CarUnit } from '../cars/glbCars';
 import { getContactGeometry, makeCarContactMaterial, makeHeadPoolMaterial } from '../world/lightPool';
 import { applyLensShade, bakeClusterShade } from '../render/lensShade';
 
@@ -518,6 +518,10 @@ export class TrafficFleet {
   /** S25 (D14): per-variant spin-rate radius (m) = the unit's mean wheel
    *  radius (glbWheelR[vi]); 0.32 fallback matches the procedural wheels. */
   private readonly glbWheelR: number[] = [];
+  /** S26 (D15): per-variant chassis shape derived from the visual mesh
+   *  bounds at spawn; undefined = procedural variant (spans the hero length
+   *  by design) or no bank → the hero default fit. */
+  private readonly civShapes: (ChassisShape | undefined)[] = [];
   /** GLB path: per-variant emissive lens insts — the model's OWN optics
    *  triangles (splitLightGeo), null for a variant whose pack carries no
    *  optics geometry (operator 2026-12-15: the fallback lamp BARS are gone,
@@ -589,6 +593,14 @@ export class TrafficFleet {
     for (let i = 0; i < civvyCount; i++) {
       this.variantOf[i] = pool[i % pool.length];
       this.slotOf[i] = perVariant[this.variantOf[i]]++;
+    }
+    // S26 (D15): derive each GLB variant's chassis shape from its visual mesh
+    // bounds (spawn-time only — the bboxes are cached on the geos).
+    for (let vi = 0; vi < nVar; vi++) {
+      const u = this.glb?.[vi];
+      if (!u) continue;
+      const e = unitExtents(u);
+      this.civShapes[vi] = chassisShapeFor(e.halfX, e.halfZ);
     }
 
     if (this.glb) {
@@ -775,7 +787,8 @@ export class TrafficFleet {
       // slot (placeAt zeroes velocity + resyncs the FX baselines). Oncoming
       // civvies FACE their travel dir (flip) — otherwise pure pursuit steers
       // them off backwards down the oncoming lane (operator crop 2026-12-14).
-      const veh = new RapierVehicle(opts.physics, spine);
+      // S26 (D15): per-variant collider hull from the model's visual bounds.
+      const veh = new RapierVehicle(opts.physics, spine, this.civShapes[this.variantOf[i]]);
       veh.placeAt(s0, lat, dir === -1);
       this.civilians.push({
         s: s0,

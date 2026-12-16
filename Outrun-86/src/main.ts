@@ -40,10 +40,10 @@ import { Hud } from './ui/hud';
 import { TitleScreen } from './ui/titleScreen';
 import { Fade } from './ui/fade';
 import { initRapier, PhysicsWorld } from './physics/world';
-import { RapierVehicle, KNOBS } from './physics/vehicle';
+import { RapierVehicle, KNOBS, chassisShapeFor, DEFAULT_CHASSIS_SHAPE, type ChassisShape } from './physics/vehicle';
 import { Car } from './cars/controller';
 import { applyEnvironment } from './cars/environment'; // phase 18 car IBL bake
-import { loadCarBank, getCarBank } from './cars/glbCars'; // phase 23 GLB fleets
+import { loadCarBank, getCarBank, unitExtents, type CarUnit } from './cars/glbCars'; // phase 23 GLB fleets
 import { applyCarNightResponse } from './cars/carFill';  // night-city crop: mood env response
 import { ReflectionProbe } from './cars/reflectionProbe'; // operator: live reflection map, car paint
 import { HandlingLab } from './dev/lab';
@@ -2193,6 +2193,37 @@ async function boot(): Promise<void> {
         editTraffic
           ? { civilianCount: editTraffic.civilianCount, groups: editTraffic.debugGroups() }
           : { civilianCount: 0, groups: [] },
+      /** S26 (D15): per-model chassis fit — every bank unit's visual XZ
+       *  half-extents vs the derived collider shape (the 0.15 m coverage
+       *  band of the plan), plus the default shape the hero rides. */
+      chassisFitProbe: (): {
+        defaultShape: ChassisShape;
+        rows: {
+          name: string; visHalfX: number; visHalfZ: number;
+          halfX: number; halfZ: number;
+          cabHalfX: number; cabHalfZ: number; cabZ: number;
+        }[];
+      } => {
+        const bank = getCarBank();
+        const rows: {
+          name: string; visHalfX: number; visHalfZ: number;
+          halfX: number; halfZ: number;
+          cabHalfX: number; cabHalfZ: number; cabZ: number;
+        }[] = [];
+        const add = (name: string, u: CarUnit | null | undefined): void => {
+          if (!u) return;
+          const e = unitExtents(u);
+          rows.push({ name, visHalfX: e.halfX, visHalfZ: e.halfZ, ...chassisShapeFor(e.halfX, e.halfZ) });
+        };
+        bank?.traffic.forEach((u, i) => add(u.name ?? `traffic[${i}]`, u));
+        bank?.rivals.forEach((u, i) => add(u.name ?? `rival[${i}]`, u));
+        add('police', bank?.police);
+        return { defaultShape: DEFAULT_CHASSIS_SHAPE, rows };
+      },
+      /** S26 (D15): a bare test chassis with an explicit shape (the wall rig
+       *  in tools/test-chassis-fit.mjs); undefined shape = hero default. */
+      makeChassis: (shape?: ChassisShape): RapierVehicle =>
+        new RapierVehicle(physics, spine, shape),
       /** M3 (metro soak): worst AI lateral offset over the LIVE fleet (drive
        *  fleet during a race, edit fleet in the editor); −1 when no fleet. */
       trafficLateralMax: (): number =>

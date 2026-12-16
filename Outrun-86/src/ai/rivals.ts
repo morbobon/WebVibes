@@ -3,9 +3,9 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackSpine } from '../world/track';
 import { mulberry32 } from '../world/terrain';
 import { splitLightGeo, isLightMesh, type TrafficPlayer, type CivvySnap } from './traffic';
-import { getCarBank, type CarUnit } from '../cars/glbCars';
+import { getCarBank, unitExtents, type CarUnit } from '../cars/glbCars';
 import type { PhysicsWorld } from '../physics/world';
-import { RapierVehicle, type Controls } from '../physics/vehicle';
+import { RapierVehicle, chassisShapeFor, type ChassisShape, type Controls } from '../physics/vehicle';
 import { getContactGeometry, makeCarContactMaterial, makeHeadPoolMaterial } from '../world/lightPool';
 
 // Operator 2026-12-14: "the player and opponents cars should have real
@@ -415,6 +415,9 @@ export class RivalFleet {
   /** S25 (D14): per-variant spin-rate radius (m); 0.33 fallback = the
    *  procedural rivals' fixed wheel radius. */
   private readonly glbWheelR: number[] = [];
+  /** S26 (D15): per-variant chassis shape from the visual mesh bounds at
+   *  spawn; undefined = procedural rival → hero default fit. */
+  private readonly rivalShapes: (ChassisShape | undefined)[] = [];
   private paintMat: THREE.MeshPhysicalMaterial | null = null;
   /** One body + glass InstancedMesh per body variant (slot i → i % 3). */
   private readonly bodyInsts: THREE.InstancedMesh[] = [];
@@ -470,6 +473,13 @@ export class RivalFleet {
     for (let i = 0; i < count; i++) {
       this.variantOf[i] = i % nVar;
       this.slotOf[i] = perVariant[this.variantOf[i]]++;
+    }
+    // S26 (D15): derive each GLB rival's chassis shape from its visual bounds.
+    for (let vi = 0; vi < nVar; vi++) {
+      const u = this.glb?.[vi];
+      if (!u) continue;
+      const e = unitExtents(u);
+      this.rivalShapes[vi] = chassisShapeFor(e.halfX, e.halfZ);
     }
 
     // Round 5: one nose-mounted headlight cone per rival (dark + hidden until
@@ -636,7 +646,8 @@ export class RivalFleet {
         reaction: 0, band: 0, bandPeak: 0, errors: [],
         // PHYSICS-AI: the rival's simulated chassis (constructed at the spine
         // spawn; reset() stages the grid) + its driver/projection scratch.
-        veh: new RapierVehicle(physics, spine),
+        // S26 (D15): per-variant collider hull from the model's visual bounds.
+        veh: new RapierVehicle(physics, spine, this.rivalShapes[this.variantOf[i]]),
         st: newAiScratch(),
         proj: newProjection(),
       });

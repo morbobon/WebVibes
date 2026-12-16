@@ -91,6 +91,33 @@ export interface CarUnit {
   wheelRadius?: number;
 }
 
+/** S26 (D15): visual XZ half-extents (m) of a bank unit in template space —
+ *  the union of every body-bucket bbox and every wheel bbox translated to
+ *  its group centre. Spawn sites feed this into chassisShapeFor() so the
+ *  collider hull covers the model's footprint (plan band: 0.15 m). Allocates
+ *  one Box3 + one scratch; call at spawn time per variant, never per frame. */
+export function unitExtents(u: CarUnit): { halfX: number; halfZ: number } {
+  const box = new THREE.Box3();
+  const scratch = new THREE.Box3();
+  const off = new THREE.Vector3();
+  for (const m of u.meshes) {
+    m.geo.computeBoundingBox();
+    if (m.geo.boundingBox) box.union(m.geo.boundingBox);
+  }
+  for (const w of u.wheels) {
+    w.geo.computeBoundingBox();
+    if (!w.geo.boundingBox) continue;
+    scratch.copy(w.geo.boundingBox);
+    scratch.translate(off.set(w.center.x, w.center.y, w.center.z));
+    box.union(scratch);
+  }
+  if (!Number.isFinite(box.min.x)) return { halfX: 0, halfZ: 0 };
+  return {
+    halfX: (box.max.x - box.min.x) / 2,
+    halfZ: (box.max.z - box.min.z) / 2,
+  };
+}
+
 export interface CarBank {
   traffic: CarUnit[];
   rivals: CarUnit[];

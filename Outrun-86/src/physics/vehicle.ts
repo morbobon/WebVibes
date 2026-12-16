@@ -66,9 +66,62 @@ export const KNOBS = {
   relaxation: 9,
   rest: 0.35,          // suspension rest length
   radius: 0.34,
-  density: 180,        // chassis collider density → ~1.4 t car
+  density: 180,        // chassis collider density → ~1.4 t car (hero shape)
   linearDamping: 0.01,
 };
+
+// ── S26 (D15): per-model chassis fit ───────────────────────────────────────
+// The shared collider used to be the hero's two boxes for EVERY body — the
+// truck/bus/limo variants overhung it by metres (probe 2026-12-16: big-truck
+// visual halfZ 4.30 vs collider 2.10 → a 2.2 m nose buried in any wall before
+// the contact registered, operator report). A chassis shape is now a constructor
+// parameter: fleets derive it from the visual mesh bounds at spawn, the hero
+// keeps the default (byte-identical literals). Two boxes stay (TDD §5.1 pole
+// clearance): a lower body slab + a cabin box inside its footprint.
+export interface ChassisShape {
+  /** Body slab half-extents (m); slab height stays 0.35 at y 0.1. */
+  halfX: number;
+  halfZ: number;
+  /** Cabin box half-extents + z centre (cabin height 0.3 at y 0.55). */
+  cabHalfX: number;
+  cabHalfZ: number;
+  cabZ: number;
+}
+
+/** The pre-S26 hero fit — the default shape, literals byte-identical. */
+export const DEFAULT_CHASSIS_SHAPE: ChassisShape = {
+  halfX: 0.95, halfZ: 2.1, cabHalfX: 0.8, cabHalfZ: 1.1, cabZ: -0.2,
+};
+
+/** Derive a chassis shape from a model's visual XZ half-extents: the body
+ *  slab IS the footprint; the cabin scales with the default's proportions
+ *  (width ratio × length ratio) and stays inside the body by construction
+ *  (cabZ + cabHalfZ ≤ 0.2·cz + 1.1·cz = 1.3·cz < cz for cz ≥ 1, and the
+ *  width ratio keeps cabHalfX under halfX whenever the model is at least as
+ *  wide as the hero per metre of length — every bank model qualifies). */
+export function chassisShapeFor(visHalfX: number, visHalfZ: number): ChassisShape {
+  const d = DEFAULT_CHASSIS_SHAPE;
+  const kx = visHalfX / d.halfX;
+  const cz = visHalfZ / d.halfZ;
+  return {
+    halfX: visHalfX,
+    halfZ: visHalfZ,
+    cabHalfX: d.cabHalfX * kx,
+    cabHalfZ: d.cabHalfZ * cz,
+    cabZ: d.cabZ * cz,
+  };
+}
+
+/** Mass-band guard: collider volume grows with the shape, so density scales
+ *  DOWN by the volume ratio (clamped) to keep the ~1.4 t band — suspension
+ *  stiffness/rest are load-sensitive (staticLoad = mass·g/4) and a fat
+ *  collider at full density would sink the AI trucks in the road. */
+function shapeDensity(shape: ChassisShape): number {
+  const d = DEFAULT_CHASSIS_SHAPE;
+  const heroVol = d.halfX * d.halfZ + d.cabHalfX * d.cabHalfZ;
+  const vol = shape.halfX * shape.halfZ + shape.cabHalfX * shape.cabHalfZ;
+  return KNOBS.density * THREE.MathUtils.clamp(heroVol / vol, 0.25, 1);
+}
 
 // ── Handling profiles (operator 2026-12-15: "almost infinite grip at low
 // speeds and no grip at high speeds … look up how to do it properly and have
@@ -231,7 +284,13 @@ export class RapierVehicle {
   private pTraction = 1;
   private pSpeed = 0;
 
-  constructor(private readonly physics: PhysicsWorld, private track: TrackSpine) {
+  constructor(
+    private readonly physics: PhysicsWorld,
+    private track: TrackSpine,
+    // S26 (D15): per-model chassis fit; default = the pre-S26 hero fit
+    // (byte-identical numbers), so hero/rival-less callers are unchanged.
+    shape: ChassisShape = DEFAULT_CHASSIS_SHAPE,
+  ) {
     this.hint = track.def.spawnIndex;
     const start = track.poseAt(this.hint);
     const q = new THREE.Quaternion().setFromAxisAngle(UP, start.yaw);
@@ -243,12 +302,17 @@ export class RapierVehicle {
         .setLinearDamping(KNOBS.linearDamping),
     );
     // 2–3 cuboids, not one box: less pole penetration, better feel (TDD §5.1).
+    // S26: extents come from the shape; density scales with the volume ratio
+    // so a fat collider keeps the ~1.4 t band (shapeDensity).
+    const density = shapeDensity(shape);
     physics.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(0.95, 0.35, 2.1).setTranslation(0, 0.1, 0).setDensity(KNOBS.density),
+      RAPIER.ColliderDesc.cuboid(shape.halfX, 0.35, shape.halfZ)
+        .setTranslation(0, 0.1, 0).setDensity(density),
       this.chassis,
     );
     physics.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(0.8, 0.3, 1.1).setTranslation(0, 0.55, -0.2).setDensity(KNOBS.density),
+      RAPIER.ColliderDesc.cuboid(shape.cabHalfX, 0.3, shape.cabHalfZ)
+        .setTranslation(0, 0.55, shape.cabZ).setDensity(density),
       this.chassis,
     );
 
