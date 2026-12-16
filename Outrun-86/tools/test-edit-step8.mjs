@@ -53,22 +53,34 @@ try {
       // The ray drops straight down through the car's column: pickByRay
       // returns the NEAREST civvy hit, so a camera ray could legitimately
       // return a passing occluder between chase cam and target (suite saw
-      // hit=24 vs idx=0 on 2026-12-16) — nothing occludes a vertical ray,
-      // and the app-logic step under test (ray → civvy index) is unchanged.
+      // hit=24 vs idx=0 on 2026-12-16) — the vertical ray shrinks that to
+      // same-column occlusion only (an overtake / stacked lane crossing the
+      // followed car's column: suite saw hit 9 vs idx 21 at the S23 gate).
+      // The ray→index mapping under test is unchanged; on an occluded
+      // column re-pick and retry, so traffic luck can't flake the suite.
       await page.evaluate(() => { window.__outrun.editor.controlMode = 'followPick'; });
       await sleep(1200); // let followTick seat the chase cam behind the car
-      const pick = await page.evaluate(() => {
-        const ou = window.__outrun;
-        const pos = new ou.THREE.Vector3();
-        const yaw = ou.editTraffic.followPose(pos);
-        if (!Number.isFinite(yaw)) return { err: 'no pose' };
-        const ray = new ou.THREE.Raycaster();
-        ray.ray.origin.set(pos.x, pos.y + 20, pos.z);
-        ray.ray.direction.set(0, -1, 0);
-        return { hit: ou.editTraffic.pickByRay(ray), idx: ou.editTraffic.followIndex };
-      });
-      assert(pick.hit !== undefined && pick.hit === pick.idx && pick.hit >= 0,
-        `followPick: vertical ray through the followed car maps back to it (hit ${pick.hit}, idx ${pick.idx})`);
+      let pick = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        pick = await page.evaluate(() => {
+          const ou = window.__outrun;
+          const pos = new ou.THREE.Vector3();
+          const yaw = ou.editTraffic.followPose(pos);
+          if (!Number.isFinite(yaw)) return { err: 'no pose' };
+          const ray = new ou.THREE.Raycaster();
+          ray.ray.origin.set(pos.x, pos.y + 20, pos.z);
+          ray.ray.direction.set(0, -1, 0);
+          const hit = ou.editTraffic.pickByRay(ray);
+          const idx = ou.editTraffic.followIndex;
+          if (hit !== idx && hit >= 0) ou.editTraffic.pickFollowCar(); // occluded: re-pick
+          return { hit, idx };
+        });
+        if (!pick || pick.err) break;
+        if (pick.hit === pick.idx && pick.hit >= 0) break;
+        await sleep(600); // let the fleet move so a fresh column clears
+      }
+      assert(pick !== null && !pick.err && pick.hit === pick.idx && pick.hit >= 0,
+        `followPick: vertical ray through the followed car maps back to it (hit ${pick ? pick.hit : 'n/a'}, idx ${pick ? pick.idx : 'n/a'})`);
       // The DOM path: a center click in followPick runs the handler without
       // breaking state (miss or hit — the ray math mirrors the S6 pattern).
       await page.evaluate(() => {
