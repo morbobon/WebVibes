@@ -113,6 +113,19 @@ ahead of this plan — see §5.
 - **D12 — scroll-to-rotate selected items (2026-12-16).** With an item (placed
   or dressing) selected, mouse wheel over the canvas rotates it around world
   Y (UP): 5° per notch, Shift = 1° fine. Documented in the edit controls hint.
+- **D14 — wheels spin on ALL cars (2026-12-16).** The hero car already spins
+  (controller.ts binds spin/steer to the rig wheel centres). The rest do not:
+  the traffic glb pack resolves wheel nodes + centres per body (glbCars.ts)
+  but never animates them, and the police cruiser is deliberately one static
+  merged mesh ("units never animate wheels", cruiserMesh.ts). Operator:
+  "add to the plan to get wheels spinning on the cars - all of them."
+  Scope: every car fleet — hero (already), traffic civvies, cross-traffic,
+  title traffic, police. Spin rate = distance travelled / wheel radius (no
+  rigging, no per-frame allocation); steering front wheels keep the hero
+  convention. Cruiser trade-off: the merged rim discs split into 4 spin
+  meshes (+3 draws per unit; pursuit units are few) or the spin is skipped
+  for the cruiser if the draw-call audit objects — decided in S25 with the
+  audit numbers in hand.
 - **D13 — multi-layer terrain texturing (2026-12-16).** TERRAIN section grows
   a layer list: Select / Add / Remove / edit per layer. Per-layer controls:
   texture picker (the ground texture catalogue), **global opacity**,
@@ -275,8 +288,21 @@ contract (test assertions) → evidence → commit.
   mask (noise or hydrology) gates alpha; removing a layer restores the base;
   doc round-trip preserves every control. Evidence: s24-texture-layers.jpeg.
 
+- **S25 — wheel spin on all cars (D14).**
+  Scope: traffic glb bodies spin their resolved wheel nodes around the axle
+  (rate = speed / wheel radius, zero alloc); cross-traffic + title traffic
+  ride the same path; cruiser rims split into spin meshes if the draw-call
+  audit (tools/audit-drawcalls.mjs) accepts +3 draws per unit, else the
+  cruiser keeps static rims and the deviation is recorded here.
+  Contract: a moving traffic car's wheel node rotation.x advances by
+  Δdistance / radius ± tolerance (probe the node); at rest the wheels do not
+  advance; hero spin unchanged (S-era assertions still pass); draw-call
+  census before/after committed in the step message. Evidence:
+  s25-wheel-spin.jpeg (close-up, mid-spin) + audit numbers in the commit.
+
 S22/S23 are independent of S13–S21 and may land in any order (both are pure
-editor UX / mood-table work); S24's field side waits for S17.
+editor UX / mood-table work); S24's field side waits for S17; S25 is a pure
+visual pass independent of the editor steps.
 
 Parked (D8): hybrid spline↔modular; procedural crossings. Not before S21 lands.
 
@@ -301,6 +327,7 @@ Parked (D8): hybrid spline↔modular; procedural crossings. Not before S21 lands
 - [ ] Terrain texture layers: add/select/remove/edit with opacity, elevation
       band, variation, blend distance and optional mask (S24).
 - [ ] Wheel rotates the selected item around world Y (S16).
+- [ ] Every car fleet's wheels spin with distance travelled (S25).
 - [ ] Suites green at every commit; evidence committed; this doc's boxes
       ticked with per-item references at the end.
 
