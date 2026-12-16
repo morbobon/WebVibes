@@ -404,6 +404,17 @@ export class RivalFleet {
   /** Phase 23: GLB rival templates (porsche / delorean) or null = procedural. */
   private readonly glb: CarUnit[] | null;
   private readonly glbInsts: THREE.InstancedMesh[][] = [];
+  /** S25 (D14): GLB spin wheels — one InstancedMesh per (wheel group ×
+   *  material) entry per variant (loader-split, geos centred on their axle);
+   *  place() composes attitude × steer × spin at the group centre. Same
+   *  wiring as the civvy fleet (traffic.ts glbWheels). */
+  private readonly glbWheels: ({
+    insts: THREE.InstancedMesh[];
+    meta: { center: THREE.Vector3; front: boolean; steer: boolean }[];
+  } | null)[] = [];
+  /** S25 (D14): per-variant spin-rate radius (m); 0.33 fallback = the
+   *  procedural rivals' fixed wheel radius. */
+  private readonly glbWheelR: number[] = [];
   private paintMat: THREE.MeshPhysicalMaterial | null = null;
   /** One body + glass InstancedMesh per body variant (slot i → i % 3). */
   private readonly bodyInsts: THREE.InstancedMesh[] = [];
@@ -505,6 +516,26 @@ export class RivalFleet {
           scene.add(inst);
         }
         this.glbInsts.push(insts);
+        // S25 (D14): spin-wheel insts (same perVariant slot mapping); a
+        // model without wheel geometry contributes null.
+        const wheels = unit.wheels;
+        if (wheels.length === 0) {
+          this.glbWheels.push(null);
+        } else {
+          const wInsts: THREE.InstancedMesh[] = [];
+          for (const w of wheels) {
+            const inst = new THREE.InstancedMesh(w.geo, w.mat, perVariant[vi]);
+            inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+            inst.frustumCulled = false;
+            scene.add(inst);
+            wInsts.push(inst);
+          }
+          this.glbWheels.push({
+            insts: wInsts,
+            meta: wheels.map((w) => ({ center: w.center, front: w.front, steer: w.steer })),
+          });
+        }
+        this.glbWheelR.push(unit.wheelRadius ?? 0.33);
       });
       // Split the model's own Optics mesh head/tail and shade the triangles
       // with the emissive lamp mats — lenses land where the artist put them.
@@ -955,7 +986,9 @@ export class RivalFleet {
       r.veh.syncSuspension(dt);
       r.veh.postStep(dt);
       r.speed = r.veh.forwardSpeed; // measured (evidence + wheel spin)
-      r.wheelSpin -= (r.speed * dt) / 0.33;
+      // S25 (D14): spin rate = distance / radius — GLB variants ride their
+      // own mean wheel radius; the procedural wheels keep their fixed 0.33.
+      r.wheelSpin -= (r.speed * dt) / (this.glb ? this.glbWheelR[this.variantOf[idx]] : 0.33);
     }
     // Jitter fix: update() is the SIM pass — instance matrices ride
     // render(alpha) below at the loop's interpolation alpha.
@@ -1061,6 +1094,29 @@ export class RivalFleet {
       // GLB rivals: every material bucket shares the one car matrix, lamp
       // lenses included (the model's own Optics triangles, emissive-shaded).
       for (const inst of this.glbInsts[v]) inst.setMatrixAt(slot, _m);
+      // S25 (D14): wheels ride the loader-split insts — attitude × steer ×
+      // spin at each group's axle centre (mirrors the procedural loop below;
+      // front groups yaw with the controller, merged axle pairs spin-only).
+      const gw = this.glbWheels[v];
+      if (gw) {
+        _qSpin.setFromAxisAngle(_xAxis, r.wheelSpin);
+        for (let wI = 0; wI < gw.insts.length; wI++) {
+          const meta = gw.meta[wI];
+          const steer = meta.front && meta.steer
+            ? (r.veh.controller.wheelSteering(0) ?? 0)
+            : 0;
+          _qSteer.setFromAxisAngle(_upAxis, steer);
+          _qSteer.multiply(_qSpin).premultiply(_qBase);
+          _off.copy(meta.center).applyQuaternion(_qBase);
+          _p.set(x + _off.x, y + _off.y, z + _off.z);
+          _m.compose(_p, _qSteer, _one);
+          gw.insts[wI].setMatrixAt(slot, _m);
+        }
+        // _m/_p were the wheel scratch — restore the car matrix for the lens
+        // writes below.
+        _p.set(x, y, z);
+        _m.compose(_p, _qBase, _one);
+      }
       this.glbHeadInsts[v]?.setMatrixAt(slot, cullHead ? _mZero : _m);
       this.glbTailInsts[v]?.setMatrixAt(slot, _m);
       return;
@@ -1092,6 +1148,7 @@ export class RivalFleet {
   /** Upload this frame's instance matrices once, after all writes. */
   private flush(): void {
     for (const insts of this.glbInsts) for (const m of insts) m.instanceMatrix.needsUpdate = true;
+    for (const gw of this.glbWheels) if (gw) for (const m of gw.insts) m.instanceMatrix.needsUpdate = true;
     for (const inst of this.bodyInsts) inst.instanceMatrix.needsUpdate = true;
     for (const inst of this.glassInsts) inst.instanceMatrix.needsUpdate = true;
     if (this.wheelInst) this.wheelInst.instanceMatrix.needsUpdate = true;
@@ -1113,6 +1170,15 @@ export class RivalFleet {
     if (this.headPoolInst) this.headPoolInst.visible = on;
   }
 
+  /** S25 (D14) contract probe: per-rival wheel state (debug hook — allocates,
+   *  never per-frame). Same shape as TrafficFleet.wheelSpinProbe. */
+  wheelSpinProbe(): { spin: number; speed: number; radius: number }[] {
+    return this.rivals.map((r, i) => ({
+      spin: r.wheelSpin, speed: r.speed,
+      radius: this.glb ? (this.glbWheelR[this.variantOf[i]] ?? 0.33) : 0.33,
+    }));
+  }
+
   dispose(): void {
     // PHYSICS-AI: the rival chassis + vehicle controllers leave the shared
     // world (the player's vehicle lives on — app lifetime).
@@ -1121,6 +1187,13 @@ export class RivalFleet {
       for (const inst of insts) { this.scene.remove(inst); inst.dispose(); }
     }
     this.glbInsts.length = 0;
+    // S25: spin-wheel insts are fleet-owned scene objects like the body ones.
+    for (const gw of this.glbWheels) {
+      if (!gw) continue;
+      for (const inst of gw.insts) { this.scene.remove(inst); inst.dispose(); }
+    }
+    this.glbWheels.length = 0;
+    this.glbWheelR.length = 0;
     for (const inst of this.glbHeadInsts) if (inst) { this.scene.remove(inst); inst.dispose(); }
     for (const inst of this.glbTailInsts) if (inst) { this.scene.remove(inst); inst.dispose(); }
     this.glbHeadInsts.length = 0;

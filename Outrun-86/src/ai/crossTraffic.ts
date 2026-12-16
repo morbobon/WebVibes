@@ -67,11 +67,18 @@ export class CrossTrafficFleet {
   private readonly curX = new Float32Array(MAX_CARS);
   private readonly curZ = new Float32Array(MAX_CARS);
   private readonly yaw = new Float32Array(MAX_CARS);
+  /** S25 (D14): per-car wheel spin (rad). The nose rides local +Z here
+   *  (yaw = atan2(dx, dz)), so forward rolling is POSITIVE rotation about
+   *  the local axle X — the civvy/rival fleets' −Z noses run negative. */
+  private readonly spin = new Float32Array(MAX_CARS);
 
   // scratch (zero per-frame allocation)
   private readonly m = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
+  private readonly qs = new THREE.Quaternion();
+  private readonly qw = new THREE.Quaternion();
   private readonly up = new THREE.Vector3(0, 1, 0);
+  private readonly xAxis = new THREE.Vector3(1, 0, 0);
   private readonly pos = new THREE.Vector3();
   private readonly one = new THREE.Vector3(1, 1, 1);
 
@@ -131,6 +138,7 @@ export class CrossTrafficFleet {
     // seed prev/cur at t=0 so the first render frame has a valid pose
     for (let i = 0; i < n; i++) this.advance(i, 0);
     for (let i = 0; i < n; i++) { this.prevX[i] = this.curX[i]; this.prevZ[i] = this.curZ[i]; }
+    this.spin.fill(0); // fresh lanes → fresh wheel state
   }
 
   /** SIM pass: advance every car along its lane (fixed-dt kinematic). */
@@ -140,6 +148,8 @@ export class CrossTrafficFleet {
       this.prevX[i] = this.curX[i];
       this.prevZ[i] = this.curZ[i];
       this.advance(i, this.simT);
+      // S25 (D14): spin rate = speed / radius (the 0.32 m wheel geo).
+      this.spin[i] += (this.lanes[i].speed * dt) / 0.32;
     }
   }
 
@@ -171,13 +181,16 @@ export class CrossTrafficFleet {
       this.glassInst.setMatrixAt(i, this.m);
       this.headInst.setMatrixAt(i, this.m);
       this.tailInst.setMatrixAt(i, this.m);
-      // wheels: local (±0.8, 0.32, ±1.35) rotated by the car yaw
+      // wheels: local (±0.8, 0.32, ±1.35) rotated by the car yaw, S25 spin
+      // baked (yaw × spin about the local axle X — the discs read the roll)
       const c = Math.cos(this.yaw[i]), sn = Math.sin(this.yaw[i]);
+      this.qs.setFromAxisAngle(this.xAxis, this.spin[i]);
+      this.qw.copy(this.q).multiply(this.qs);
       for (let w = 0; w < 4; w++) {
         const ox = WHEEL_X[w] * c + WHEEL_Z[w] * sn;
         const oz = -WHEEL_X[w] * sn + WHEEL_Z[w] * c;
         this.pos.set(x + ox, ln.y + 0.32, z + oz);
-        this.m.compose(this.pos, this.q, this.one);
+        this.m.compose(this.pos, this.qw, this.one);
         this.wheelInst.setMatrixAt(i * 4 + w, this.m);
       }
     }

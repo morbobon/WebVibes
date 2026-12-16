@@ -66,6 +66,12 @@ interface Unit {
   /** Phase 21 lane-slot fan: −1 / 0 / +1 — chase units track offset lines
    *  around the player instead of stacking on one point. */
   slot: number;
+  /** S25 (D14): wheel spin (rad, nose-local −Z sign convention like the
+   *  civvy fleet) + the visual wheel meshes + the spin-rate radius (m).
+   *  Roadblocks sit at speed 0 — their wheels never advance. */
+  wheelSpin: number;
+  wheelMeshes: THREE.Mesh[];
+  wheelR: number;
 }
 
 interface Spike {
@@ -469,6 +475,10 @@ export class PoliceDirector {
     veh.syncSuspension(dt);
     veh.postStep(dt);
     u.speed = veh.forwardSpeed; // measured (cull + debug read it)
+    // S25 (D14): cruiser wheels spin — rate = speed / wheel radius, nose at
+    // local −Z so the sign convention matches the civvy fleet (wheelSpin
+    // decreases with forward speed). Roadblocks hold speed 0: frozen wheels.
+    u.wheelSpin -= (u.speed * dt) / u.wheelR;
     // Jitter fix (operator 2026-12-15): no matrix writes in the sim pass —
     // the cruiser visuals ride render(alpha) at the loop's interpolation.
 
@@ -538,6 +548,15 @@ export class PoliceDirector {
     u.group.position.set(_poseP.x, _poseP.y - veh.rideDrop, _poseP.z);
     _euler.setFromQuaternion(_quatP, 'YXZ');
     u.group.rotation.y = _euler.y;
+    // S25 (D14): spin the wheel meshes (rotation.x = the sim-pass accumulator;
+    // the render pass only READS state — the jitter-fix contract holds).
+    for (const wm of u.wheelMeshes) wm.rotation.x = u.wheelSpin;
+  }
+
+  /** S25 (D14) contract probe: per-unit wheel state (debug hook — allocates,
+   *  never per-frame). Roadblocks report speed 0 with frozen spin. */
+  wheelSpinProbe(): { spin: number; speed: number; role: Role }[] {
+    return this.units.map((u) => ({ spin: u.wheelSpin, speed: u.speed, role: u.role }));
   }
 
   private unitPos(u: Unit, out: THREE.Vector3): THREE.Vector3 {
@@ -551,9 +570,27 @@ export class PoliceDirector {
    *  removeUnit() keeps its no-dispose contract. */
   private buildCruiser(): THREE.Group {
     const unit = getCarBank()?.police ?? null;
-    if (!unit) return buildCruiserMesh(this.mats);
+    if (!unit) {
+      // Procedural fallback: buildCruiserMesh already carries the four S25
+      // spin rims in userData.wheelMeshes; the tyre radius is the spin rate.
+      const g = buildCruiserMesh(this.mats);
+      g.userData.wheelR = 0.34;
+      return g;
+    }
     const group = new THREE.Group();
     for (const e of unit.meshes) group.add(new THREE.Mesh(e.geo, e.mat));
+    // S25 (D14): the gallo's wheels ride the loader's wheel split — one mesh
+    // per (wheel × material), geo centred on its axle, positioned at the
+    // template-space centre; placeUnit turns rotation.x at speed/radius.
+    const wheelMeshes: THREE.Mesh[] = [];
+    for (const w of unit.wheels) {
+      const wm = new THREE.Mesh(w.geo, w.mat);
+      wm.position.copy(w.center);
+      group.add(wm);
+      wheelMeshes.push(wm);
+    }
+    group.userData.wheelMeshes = wheelMeshes;
+    group.userData.wheelR = unit.wheelRadius ?? 0.34;
     const lb = unit.lightbar ?? new THREE.Vector3(0, 1.4, 0);
     // Operator 2026-12-14 ("the blinking lights ... not in the right
     // position"): the rig used to ride the model's lightbar anchor lifted
@@ -600,8 +637,17 @@ export class PoliceDirector {
     this.units.push({
       body: veh.chassis, veh, st: newAiScratch(), group,
       idx: clamped, lateral: slot * 2.3, speed: 0, role: 'chase',
-      contactCd: 0, peel: 0, slot,
+      contactCd: 0, peel: 0, slot, ...this.wheelBits(group),
     });
+  }
+
+  /** S25 (D14): the spin-wheel state buildCruiser parked in userData. */
+  private wheelBits(group: THREE.Group): Pick<Unit, 'wheelSpin' | 'wheelMeshes' | 'wheelR'> {
+    return {
+      wheelSpin: 0,
+      wheelMeshes: (group.userData.wheelMeshes as THREE.Mesh[] | undefined) ?? [],
+      wheelR: (group.userData.wheelR as number | undefined) ?? 0.34,
+    };
   }
 
   private spawnRoadblock(playerIdx: number): void {
@@ -636,7 +682,7 @@ export class PoliceDirector {
       group.position.set(s.x + s.sx * lat, 0, s.z + s.sz * lat);
       group.rotation.y = Math.atan2(s.tx, s.tz);
       this.scene.add(group);
-      this.units.push({ body, veh: null, st: null, group, idx, lateral: lat, speed: 0, role: 'block', contactCd: 0, peel: 0, slot: 0 });
+      this.units.push({ body, veh: null, st: null, group, idx, lateral: lat, speed: 0, role: 'block', contactCd: 0, peel: 0, slot: 0, ...this.wheelBits(group) });
     }
   }
 

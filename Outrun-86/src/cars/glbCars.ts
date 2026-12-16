@@ -50,14 +50,45 @@ export interface CarUnitMesh {
   lens?: boolean;
 }
 
+/** S25 (D14): one wheel entry = one (wheel group × material) bucket. The
+ *  fleet spins these around local X at the group centre — spin rate =
+ *  distance / radius, the hero rig's attitude × steer × spin composition.
+ *  A "wheel group" is the nearest /wheel/i ancestor-or-self of the mesh
+ *  (see wheelOwnerOf): usually ONE wheel node, but a8's `WheelsPair*`
+ *  meshes are whole axle PAIRS — one group whose bbox centre sits ON the
+ *  axle line, so spinning it about X rolls both wheels correctly. */
+export interface CarUnitWheel {
+  /** Template-space geo centred on the group centre (front −Z, ground y=0
+   *  frame) — the spin instance rotates about this origin. */
+  geo: THREE.BufferGeometry;
+  mat: THREE.Material;
+  /** Group centre in template space (metres). Entries of one group SHARE
+   *  the same Vector3 instance (zero-copy for the fleets' matrix writes). */
+  center: THREE.Vector3;
+  /** Spin radius (m) = half the group bbox's vertical extent. */
+  radius: number;
+  /** Front-axle group (steer candidate — hero convention turns the fronts). */
+  front: boolean;
+  /** Single-wheel group: a merged axle-pair mesh (wide X extent) can't yaw
+   *  per wheel, so it rides spin-only (a8 trucks/buses/cars). */
+  steer: boolean;
+}
+
 export interface CarUnit {
-  /** Merged-per-material meshes in template space (front −Z, ground y=0). */
+  /** Merged-per-material meshes in template space (front −Z, ground y=0).
+   *  S25: wheel buckets are STRIPPED here — they ride `wheels`. */
   meshes: CarUnitMesh[];
   /** Lightbar centre in template space (gallo only; strobe rig anchor). */
   lightbar: THREE.Vector3 | null;
   /** Source pack name when the fleet needs it (S8 §3.14 type grouping:
    *  traffic.ts trafficGroupOf). Optional — rivals/police never ride it. */
   name?: string;
+  /** S25 (D14): spin-wheel entries (empty when the model carries no
+   *  wheel-named geometry — the fleet then rides the body buckets alone). */
+  wheels: CarUnitWheel[];
+  /** Mean wheel radius (m) — the fleets' spin-rate denominator
+   *  (speed / radius). Undefined when there are no wheel groups. */
+  wheelRadius?: number;
 }
 
 export interface CarBank {
@@ -177,24 +208,48 @@ export function isLightLensNode(o: THREE.Object3D): boolean {
   return false;
 }
 
+// ── S25 (D14): wheel-subtree resolution ─────────────────────────────────────
+// The fleets ANIMATE the wheels now, so the loader must know which merged
+// triangles are wheel geometry. Identity is name-driven, probed against all
+// six bank GLBs (2026-12-16): the nearest ancestor-or-self whose name carries
+// "wheel" owns the mesh — generic-pack `Wheel_C…`/`Wheel_F001…` (one mesh
+// each), kit `Wheel FL.001…` (tyre+rim meshes), gallo `Gallo99_WheelStock_FL…`,
+// porsche `3DWheel Front L…` (tyre + 2 rim materials), delorean
+// `wheel_FL_mesh_wheel_tire/rim…`, a8 `WheelsPairF…` axle-pair meshes under
+// `bone_wheel_axis_*`. Exclusions are the bodywork/interior impostors the
+// same probe found: delorean's `mesh_*_wheel_arch_*` fenders and gallo's
+// interior `Gallo99_Steering_Wheel` never own a road wheel (an excluded node
+// does not stop the walk — a real wheel group may sit above it).
+const WHEEL_NODE_RE = /wheel/i;
+const WHEEL_IMPOSTOR_RE = /arch|steering|hubcap|fender|well/i;
+
+function wheelOwnerOf(m: THREE.Object3D): THREE.Object3D | null {
+  for (let n: THREE.Object3D | null = m; n; n = n.parent) {
+    const name = n.name || '';
+    if (!name || !WHEEL_NODE_RE.test(name)) continue;
+    if (!WHEEL_IMPOSTOR_RE.test(name)) return n;
+  }
+  return null;
+}
+
 interface UnitSpec {
   nodes: THREE.Object3D[];      // meshes to bake
   front: THREE.Vector3 | null;  // resolved world-space front dir (XZ)
   lightbar?: THREE.Object3D | null;
 }
 
-/** Merge baked meshes per original material, normalize to template space. */
-function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
-  const meshes = bake(spec.nodes);
+/** Merge baked (world-space) meshes per original material, with the
+ *  attribute-key filter. S25 (D14): shared by the body pass and the wheel
+ *  pass — `lensMats` is null for wheels (a lens never sits under a wheel). */
+function mergeByMaterial(
+  meshes: THREE.Mesh[],
+  lensMats: Set<THREE.Material> | null,
+): { geo: THREE.BufferGeometry; mat: THREE.Material; lens: boolean }[] {
   // group by material uuid → one merged geo per material
   const groups = new Map<THREE.Material, THREE.BufferGeometry[]>();
-  // lens-tag pass (isLightLensNode): a material whose source mesh sat under a
-  // lens group IS the car's lens glass — the fleets strip it from the body and
-  // re-instance the triangles as a bright emissive card (player-pool rule).
-  const lensMats = new Set<THREE.Material>();
   for (const m of meshes) {
     const mat = foldGlass(m.material as THREE.Material);
-    if (isLightLensNode(m)) lensMats.add(mat);
+    if (lensMats && isLightLensNode(m)) lensMats.add(mat);
     const g = m.geometry.clone();
     g.applyMatrix4(m.matrixWorld);
     const ng = g.index ? g.toNonIndexed() : g;
@@ -203,7 +258,7 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
     if (!list) { list = []; groups.set(mat, list); }
     list.push(ng);
   }
-  const entries: CarUnitMesh[] = [];
+  const out: { geo: THREE.BufferGeometry; mat: THREE.Material; lens: boolean }[] = [];
   for (const [mat, geos] of groups) {
     // mergeGeometries requires identical attribute sets — keep the subset
     // matching the first geo's keys (a stray uv-less part must not kill the
@@ -213,13 +268,48 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
     for (const g of geos) if (!same.includes(g)) g.dispose();
     const merged = same.length === 1 ? same[0] : mergeGeometries(same, false);
     if (!merged) { for (const g of same) g.dispose(); continue; }
-    entries.push({ geo: merged, mat, lens: lensMats.has(mat) });
+    out.push({ geo: merged, mat, lens: lensMats ? lensMats.has(mat) : false });
+  }
+  return out;
+}
+
+/** Merge baked meshes per original material, normalize to template space.
+ *  S25 (D14): wheel subtrees are SPLIT OUT here (wheelOwnerOf) — the fleets
+ *  spin them, so they can't ride the body matrix. */
+function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
+  const meshes = bake(spec.nodes);
+  const wheelOf = new Map<string, THREE.Mesh[]>();
+  const bodyMeshes: THREE.Mesh[] = [];
+  for (const m of meshes) {
+    const owner = wheelOwnerOf(m);
+    if (!owner) { bodyMeshes.push(m); continue; }
+    const list = wheelOf.get(owner.uuid);
+    if (list) list.push(m); else wheelOf.set(owner.uuid, [m]);
+  }
+  // lens-tag pass (isLightLensNode): a material whose source mesh sat under a
+  // lens group IS the car's lens glass — the fleets strip it from the body and
+  // re-instance the triangles as a bright emissive card (player-pool rule).
+  const lensMats = new Set<THREE.Material>();
+  const entries: CarUnitMesh[] = mergeByMaterial(bodyMeshes, lensMats);
+  // S25: wheel entries — one merged geo per (wheel group × material), world
+  // space at this point (the unit transform below applies to BOTH passes).
+  const wheelEntries: { geo: THREE.BufferGeometry; mat: THREE.Material; owner: string }[] = [];
+  for (const [ownerUuid, wmeshes] of wheelOf) {
+    for (const e of mergeByMaterial(wmeshes, null)) {
+      wheelEntries.push({ geo: e.geo, mat: e.mat, owner: ownerUuid });
+    }
   }
   // scale by the extent along the resolved front axis, yaw to −Z, ground, centre
   const dir = spec.front ?? new THREE.Vector3(0, 0, -1);
+  // Wheel geos join the extent/recenter exactly as they rode the merged
+  // entries pre-split — the scale `s` and recenter stay byte-identical, so
+  // body placement (and the shared lamp bars' z ±2.2 fit) cannot shift.
+  const allGeos: THREE.BufferGeometry[] = [];
+  for (const e of entries) allGeos.push(e.geo);
+  for (const e of wheelEntries) allGeos.push(e.geo);
   const box = new THREE.Box3();
-  for (const e of entries) { e.geo.computeBoundingBox(); box.union(e.geo.boundingBox!); }
-  if (box.isEmpty()) return { meshes: [], lightbar: null };
+  for (const g of allGeos) { g.computeBoundingBox(); box.union(g.boundingBox!); }
+  if (box.isEmpty()) return { meshes: [], lightbar: null, wheels: [] };
   // Scale by the TRUE extent along the front axis, measured from the actual
   // vertices. The old AABB support (sz.x·|dx| + sz.z·|dz|) overestimates for
   // diagonal fronts — the empty AABB corners aren't body — so bodies landed
@@ -228,8 +318,8 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
   // the bumpers (operator crop 2026-12-14: "lights hanging in mid air").
   const dirX = dir.x, dirZ = dir.z;
   let lo = Infinity, hi = -Infinity;
-  for (const e of entries) {
-    const pos = e.geo.attributes.position;
+  for (const g of allGeos) {
+    const pos = g.attributes.position;
     for (let v = 0; v < pos.count; v++) {
       const p = pos.getX(v) * dirX + pos.getZ(v) * dirZ;
       if (p < lo) lo = p;
@@ -241,30 +331,78 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
   const theta = Math.atan2(dir.x, -dir.z);
   // lightbar anchor: world position through the SAME scale + yaw + recenter
   const lb = spec.lightbar ? new THREE.Vector3().setFromMatrixPosition(spec.lightbar.matrixWorld) : null;
-  for (const e of entries) {
-    e.geo.scale(s, s, s);
-    e.geo.rotateY(theta);
+  for (const g of allGeos) {
+    g.scale(s, s, s);
+    g.rotateY(theta);
   }
   // recenter: minY → 0, XZ centre → 0
   const nb = new THREE.Box3();
-  for (const e of entries) { e.geo.computeBoundingBox(); nb.union(e.geo.boundingBox!); }
+  for (const g of allGeos) { g.computeBoundingBox(); nb.union(g.boundingBox!); }
   const c = nb.getCenter(new THREE.Vector3());
-  for (const e of entries) {
-    e.geo.translate(-c.x, -nb.min.y, -c.z);
-    e.geo.computeBoundingSphere();
+  for (const g of allGeos) {
+    g.translate(-c.x, -nb.min.y, -c.z);
+    g.computeBoundingSphere();
   }
   if (lb) {
     lb.multiplyScalar(s).applyAxisAngle(_up, theta);
     lb.sub(new THREE.Vector3(c.x, nb.min.y, c.z));
   }
-  for (const e of entries) e.geo.userData.shared = true;
+  // S25 (D14): per-wheel-group spin metadata in template space. A group is
+  // one wheel NODE (single-wheel packs) or one merged axle-pair mesh (a8):
+  // the pair's bbox centre sits ON the axle line, so spinning the group
+  // about local X rolls both wheels correctly. Geos are then translated to
+  // their group centre — the fleet's spin instance rotates about the origin.
+  const ownerIdx = new Map<string, number>();
+  const groupGeos: THREE.BufferGeometry[][] = [];
+  for (const e of wheelEntries) {
+    let gi = ownerIdx.get(e.owner);
+    if (gi === undefined) { gi = groupGeos.length; ownerIdx.set(e.owner, gi); groupGeos.push([]); }
+    groupGeos[gi].push(e.geo);
+  }
+  const groupInfo = groupGeos.map((geos) => {
+    const bb = new THREE.Box3();
+    for (const g of geos) bb.union(g.boundingBox!);
+    return {
+      center: bb.getCenter(new THREE.Vector3()),
+      radius: (bb.max.y - bb.min.y) / 2,
+      xExt: bb.max.x - bb.min.x,
+    };
+  });
+  // Front flag: template front = −Z. The front quarter of the axle span is
+  // the front axle — four single-wheel groups mark both front wheels; a8's
+  // pair groups mark the front pair only (mid/rear axles never qualify).
+  let minZ = Infinity, maxZ = -Infinity;
+  for (const gi of groupInfo) {
+    minZ = Math.min(minZ, gi.center.z);
+    maxZ = Math.max(maxZ, gi.center.z);
+  }
+  const frontZ = minZ + 0.25 * (maxZ - minZ);
+  const wheels: CarUnitWheel[] = [];
+  for (const e of wheelEntries) {
+    const gi = groupInfo[ownerIdx.get(e.owner)!];
+    e.geo.translate(-gi.center.x, -gi.center.y, -gi.center.z);
+    e.geo.computeBoundingSphere();
+    wheels.push({
+      geo: e.geo, mat: e.mat, center: gi.center, radius: gi.radius,
+      front: gi.center.z < frontZ,
+      // A merged axle pair spans the track (>0.8 m in X) and cannot yaw per
+      // wheel — it rides spin-only; single-wheel groups keep the hero steer.
+      steer: gi.xExt < 0.8,
+    });
+  }
+  const wheelRadius = groupInfo.length
+    ? groupInfo.reduce((acc, gi) => acc + gi.radius, 0) / groupInfo.length
+    : undefined;
+  for (const g of allGeos) g.userData.shared = true;
   // House bloom rule AT LOAD (threshold pinned 1.0: white ≤ 0.85, coloured
   // ≤ 1.1): the BlendSwap GLBs ship emissive strengths far past the cap —
   // measured on the bank: the Porsche's `alphaadd` glow cards at white ×10 /
   // ×6.02 and the 991 glass at white ×1.0. Left as-is every one of them
   // blooms into a white box around the car's lights at night (the floating-
   // lamp complaint family). Clamp once per unit; idempotent on shared mats.
-  for (const e of entries) {
+  // S25: wheel entries join the pass — pre-split their materials rode the
+  // merged entries, so rim envMap floor / emissive caps behave identically.
+  for (const e of [...entries, ...wheelEntries]) {
     const m = e.mat as THREE.MeshStandardMaterial;
     // Operator crop 2026-12-14 (nordic/sunset): "the cars too dark" — the bank
     // ships near-black metallic liveries that silhouette against a bright
@@ -303,7 +441,7 @@ function buildUnit(spec: UnitSpec, targetLen: number): CarUnit {
       applyLensShade(m);
     }
   }
-  return { meshes: entries, lightbar: lb };
+  return { meshes: entries, lightbar: lb, wheels, wheelRadius };
 }
 
 // ── per-family unit extraction ───────────────────────────────────────────────
@@ -580,8 +718,16 @@ export async function loadCarBank(): Promise<CarBank | null> {
       names.push(s.name);
     }
     for (const u of traffic) {
-      for (const e of u.meshes) {
+      // S25: wheel materials left u.meshes with the split — walk them too so
+      // the mute behaviour is unchanged (a8 wheels ride the SHARED carpaint,
+      // which the body pass still mutes; `Wheel*`-named pack materials stay
+      // skipped by the regex either way). The seen-set keeps a material that
+      // rides several buckets muted exactly once.
+      const seen = new Set<THREE.Material>();
+      for (const e of [...u.meshes, ...u.wheels]) {
         const m = e.mat as THREE.MeshStandardMaterial;
+        if (seen.has(m)) continue;
+        seen.add(m);
         if (!m.map || /glass|optics|wheel/i.test(m.name)) continue;
         muteLivery(m);
       }

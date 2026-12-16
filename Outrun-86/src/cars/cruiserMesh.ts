@@ -25,8 +25,9 @@ const CONTACT_MAT = makeCarContactMaterial(0.66);
 //   • chrome: push bar + grille hint + bumpers in one merged mesh (metalness
 //     1.0 / roughness 0.16), the hero's trim language.
 //   • tyres: rubber (roughness 0.95) — the four WHEEL_SPOTS tyres merge into
-//     ONE static mesh (units never animate wheels); rims: one merged metallic
-//     disc mesh (4 face discs baked at the wheel positions).
+//     ONE static mesh (a uniform cylinder shows no rotation); rims: S25 (D14)
+//     FOUR spin meshes at the wheel positions (centred geos, rotation.x =
+//     wheelSpin — the "units never animate wheels" era is retired).
 //   • head/tail lamps under the bloom house rule (threshold pinned 1.0:
 //     white emissiveIntensity 0.85 stays under, coloured 1.05 gives the faint
 //     night halo); the strobe pair stays shared + palette-swappable.
@@ -34,9 +35,10 @@ const CONTACT_MAT = makeCarContactMaterial(0.66);
 //     ai/police.ts never dispose cruiser meshes/materials.
 //
 // DRAW-CALL TABLE (per cruiser): body 1 + glass 1 + chrome 1 + lightbar 1 +
-// strobe lamps 2 + head 1 + tail 1 + merged tyres 1 + merged rims 1 +
-// contact disc 1 = 11 (was 10 pre-round-3; the 4 tyre meshes were merged
-// into 1 via WHEEL_SPOTS earlier). ≤6 units on screen → ≤ +18 scene-wide.
+// strobe lamps 2 + head 1 + tail 1 + merged tyres 1 + SPIN rims 4 +
+// contact disc 1 = 14 (S25/D14: the merged rim mesh split into 4 spin
+// meshes, +3 per unit — audit-accepted 2026-12-16 against the 2000 cap:
+// city 545 / mountains 544 baseline). ≤6 units → ≤ +18 scene-wide.
 export interface CruiserMats {
   red: THREE.MeshStandardMaterial;
   blue: THREE.MeshStandardMaterial;
@@ -192,17 +194,19 @@ const TYRE_GEO = (() => {
   }
   return mergeGeometries(parts, false)!;
 })();
-// Rims: one disc per wheel position, merged into a single static mesh.
-const RIM_GEO = (() => {
-  const discs: THREE.BufferGeometry[] = [];
-  for (const [x, z] of WHEEL_SPOTS) {
-    discs.push(
-      new THREE.CylinderGeometry(0.2, 0.2, 0.28, 10).rotateZ(Math.PI / 2).translate(x, 0.34, z),
-    );
-  }
-  return mergeGeometries(discs, false)!;
-})();
-for (const g of [BODY_GEO, GLASS_GEO, CHROME_GEO, HEAD_GEO, TAIL_GEO, BAR_GEO, LAMP_GEO, TYRE_GEO, RIM_GEO]) {
+// Rims: S25 (D14) — FOUR spin meshes replace the old single merged static
+// mesh ("units never animate wheels" is retired). Each disc is centred on
+// its own axle (the mesh carries the wheel-spot position); the director
+// turns rotation.x at speed/rate. Draw-call audit accepted the +3 draws
+// per unit (2026-12-16 baseline: city 545 / mountains 544 vs the 2000 cap).
+// Tyres stay merged-static: a uniform black cylinder shows no rotation —
+// the rim facets carry the spin read.
+const RIM_GEOS: THREE.BufferGeometry[] = WHEEL_SPOTS.map(() => {
+  const g = new THREE.CylinderGeometry(0.2, 0.2, 0.28, 10).rotateZ(Math.PI / 2);
+  g.userData.shared = true;
+  return g;
+});
+for (const g of [BODY_GEO, GLASS_GEO, CHROME_GEO, HEAD_GEO, TAIL_GEO, BAR_GEO, LAMP_GEO, TYRE_GEO]) {
   g.userData.shared = true;
 }
 
@@ -247,8 +251,18 @@ export function buildCruiserMesh(mats: CruiserMats): THREE.Group {
     new THREE.Mesh(HEAD_GEO, HEAD_MAT),
     new THREE.Mesh(TAIL_GEO, TAIL_MAT),
     tyres,
-    new THREE.Mesh(RIM_GEO, RIM_MAT),
     contact,
   );
+  // S25 (D14): the four spin rims — positioned at their wheel spots, centred
+  // geos so rotation.x spins each disc on its own axle. police.ts reads
+  // userData.wheelMeshes and turns them at speed/rate.
+  const wheelMeshes: THREE.Mesh[] = [];
+  WHEEL_SPOTS.forEach(([x, z], i) => {
+    const rim = new THREE.Mesh(RIM_GEOS[i], RIM_MAT);
+    rim.position.set(x, 0.34, z);
+    group.add(rim);
+    wheelMeshes.push(rim);
+  });
+  group.userData.wheelMeshes = wheelMeshes;
   return group;
 }

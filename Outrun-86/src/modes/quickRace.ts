@@ -46,6 +46,9 @@ export interface RaceFleet {
   /** Phase-4 (AI fleets only): logged pace mistakes + band stats. */
   evidence?(): { name: string; skill: number; band: number; bandPeak: number;
                  errors: { t: number; kind: string; mag: number }[] }[];
+  /** S25 (D14, AI fleets only): per-rival wheel spin state (debug hook —
+   *  allocates, never per-frame); remote fleets ignore it. */
+  wheelSpinProbe?(): { spin: number; speed: number; radius: number }[];
 }
 
 export class QuickRace {
@@ -113,6 +116,9 @@ export class QuickRace {
 
   /** Phase-4 evidence passthrough (AI fleets only; RemoteFleet → null). */
   get rivalEvidence() { return this.fleet.evidence?.() ?? null; }
+
+  /** S25 (D14) wheel-spin passthrough (AI fleets only; RemoteFleet → null). */
+  get rivalWheelSpin() { return this.fleet.wheelSpinProbe?.() ?? null; }
 
   /** M3 (metro soak): worst rival |lateral| (measured racing line); -1 for
    *  remote fleets (no local rivals to census). */

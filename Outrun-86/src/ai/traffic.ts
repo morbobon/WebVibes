@@ -506,6 +506,18 @@ export class TrafficFleet {
   private readonly glb: CarUnit[] | null;
   /** One InstancedMesh per material bucket per GLB variant. */
   private readonly glbInsts: THREE.InstancedMesh[][] = [];
+  /** S25 (D14): GLB spin wheels — one InstancedMesh per (wheel group ×
+   *  material) entry per variant (the loader split them out of the body
+   *  buckets; geos are centred on their axle). `meta` carries the shared
+   *  per-group centre/front/steer; place() composes attitude × steer × spin
+   *  at the centre. null = a variant whose model carries no wheel geometry. */
+  private readonly glbWheels: ({
+    insts: THREE.InstancedMesh[];
+    meta: { center: THREE.Vector3; front: boolean; steer: boolean }[];
+  } | null)[] = [];
+  /** S25 (D14): per-variant spin-rate radius (m) = the unit's mean wheel
+   *  radius (glbWheelR[vi]); 0.32 fallback matches the procedural wheels. */
+  private readonly glbWheelR: number[] = [];
   /** GLB path: per-variant emissive lens insts — the model's OWN optics
    *  triangles (splitLightGeo), null for a variant whose pack carries no
    *  optics geometry (operator 2026-12-15: the fallback lamp BARS are gone,
@@ -593,6 +605,27 @@ export class TrafficFleet {
           scene.add(inst);
         }
         this.glbInsts.push(insts);
+        // S25 (D14): spin-wheel insts — one per (wheel group × material)
+        // entry, same perVariant slot mapping as the body buckets. A model
+        // without wheel geometry contributes null (rides body-only).
+        const wheels = unit.wheels;
+        if (wheels.length === 0) {
+          this.glbWheels.push(null);
+        } else {
+          const wInsts: THREE.InstancedMesh[] = [];
+          for (const w of wheels) {
+            const inst = new THREE.InstancedMesh(w.geo, w.mat, perVariant[vi]);
+            inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+            inst.frustumCulled = false; // instances move every frame
+            scene.add(inst);
+            wInsts.push(inst);
+          }
+          this.glbWheels.push({
+            insts: wInsts,
+            meta: wheels.map((w) => ({ center: w.center, front: w.front, steer: w.steer })),
+          });
+        }
+        this.glbWheelR.push(unit.wheelRadius ?? 0.32);
       });
       // Lens shading (operator round 4): split the model's own Optics mesh
       // head/tail and shade the triangles with the emissive light mats — the
@@ -995,7 +1028,10 @@ export class TrafficFleet {
       c.veh.syncSuspension(dt);
       c.veh.postStep(dt);
       c.speed = c.veh.forwardSpeed;
-      c.wheelSpin -= (c.speed * dt) / 0.32;
+      // S25 (D14): spin rate = distance / radius — GLB variants ride their
+      // own mean wheel radius (a8 truck wheels are bigger than civvy ones);
+      // the procedural wheels keep the fixed 0.32 their matrices bake.
+      c.wheelSpin -= (c.speed * dt) / (this.glb ? this.glbWheelR[this.variantOf[i]] : 0.32);
       // Open spines have no loop: a civvy that runs off one mouth respawns at
       // the other (closed circuits wrap through the projection instead).
       if (!closed && c.s > L - 20) { c.veh.placeAt(10, c.lateral, c.dir === -1); c.hint = Math.round(10 / this.spine.def.sampleSpacing); }
@@ -1082,9 +1118,33 @@ export class TrafficFleet {
     }
     const v = this.variantOf[i], slot = this.slotOf[i];
     if (this.glb) {
-      // GLB variants: every material bucket of the car shares the one car
-      // matrix; wheels are baked into the model (static — no spin insts).
+      // GLB variants: every body material bucket shares the one car matrix.
       for (const inst of this.glbInsts[v]) inst.setMatrixAt(slot, _m);
+      // S25 (D14): wheels ride the loader's split insts — same composition
+      // as the procedural loop below (attitude × steer about local Y × spin
+      // about the turned axle X) at each wheel group's template-space
+      // centre; front groups yaw with the controller's steering angle,
+      // merged axle pairs (steer=false) ride spin-only.
+      const gw = this.glbWheels[v];
+      if (gw) {
+        _qSpin.setFromAxisAngle(_xAxis, c.wheelSpin);
+        for (let wI = 0; wI < gw.insts.length; wI++) {
+          const meta = gw.meta[wI];
+          const steer = meta.front && meta.steer
+            ? (c.veh.controller.wheelSteering(0) ?? 0)
+            : 0;
+          _qSteer.setFromAxisAngle(_upAxis, steer);
+          _qSteer.multiply(_qSpin).premultiply(_qBase);
+          _off.copy(meta.center).applyQuaternion(_qBase);
+          _p.set(x + _off.x, y + _off.y, z + _off.z);
+          _m.compose(_p, _qSteer, _one);
+          gw.insts[wI].setMatrixAt(slot, _m);
+        }
+        // _m/_p were the wheel scratch — restore the car matrix for the
+        // lens block below (it writes _m for the head inst).
+        _p.set(x, y, z);
+        _m.compose(_p, _qBase, _one);
+      }
     } else {
       this.bodyInsts[v].setMatrixAt(slot, _m);
       this.glassInsts[v].setMatrixAt(slot, _m);
@@ -1130,6 +1190,7 @@ export class TrafficFleet {
 
   private flush(): void {
     for (const inst of this.glbInsts) for (const m of inst) m.instanceMatrix.needsUpdate = true;
+    for (const gw of this.glbWheels) if (gw) for (const m of gw.insts) m.instanceMatrix.needsUpdate = true;
     for (const inst of this.bodyInsts) inst.instanceMatrix.needsUpdate = true;
     for (const inst of this.glassInsts) inst.instanceMatrix.needsUpdate = true;
     if (this.wheelInst) this.wheelInst.instanceMatrix.needsUpdate = true;
@@ -1158,6 +1219,7 @@ export class TrafficFleet {
       ...this.bodyInsts, ...this.glassInsts,
       this.wheelInst, this.rimInst, this.trimInst, this.shadowInst,
       ...this.glbInsts.flat(),
+      ...this.glbWheels.flatMap((gw) => (gw ? gw.insts : [])),
       ...this.headInsts, ...this.tailDimInsts, ...this.tailBrightInsts,
       ...this.lightInsts,
       this.headPoolInst,
@@ -1189,11 +1251,15 @@ export class TrafficFleet {
     return { total, visible, headPoolOn: this.headPoolOn };
   }
 
-  /** Variant index of a body/lens instanced mesh (−1 = not ours). */
+  /** Variant index of a body/lens/wheel instanced mesh (−1 = not ours). */
   private variantIndexOf(inst: THREE.InstancedMesh): number {
     if (this.glb) {
       for (let v = 0; v < this.glbInsts.length; v++) {
         if (this.glbInsts[v].includes(inst)) return v;
+      }
+      // S25: spin-wheel insts map to their variant too (pick a wheel → the car).
+      for (let v = 0; v < this.glbWheels.length; v++) {
+        if (this.glbWheels[v]?.insts.includes(inst)) return v;
       }
       return -1;
     }
@@ -1210,6 +1276,9 @@ export class TrafficFleet {
     const meshes: THREE.InstancedMesh[] = [];
     if (this.glb) {
       for (const insts of this.glbInsts) meshes.push(...insts);
+      // S25: spin wheels are pickable too — a hit walks back through
+      // variantOf/slotOf like any body bucket (variantIndexOf covers them).
+      for (const gw of this.glbWheels) if (gw) meshes.push(...gw.insts);
     } else {
       meshes.push(...this.bodyInsts);
     }
@@ -1256,6 +1325,34 @@ export class TrafficFleet {
   /** Test probe (build-plan S8): per-civvy §3.14 type group. */
   debugGroups(): ('city' | 'countryside')[] {
     return this.civilians.map((_, i) => trafficGroupOf(this.variantName(i)));
+  }
+
+  /** S25 (D14) contract probe: per-civvy wheel state (debug hook — allocates,
+   *  never per-frame). `spin` rad (nose-local −Z sign: decreases with forward
+   *  speed), `speed` m/s, `radius` m (the spin-rate denominator), `s` the arc
+   *  position, `dir`/`lateral` the travel frame — the moving contract is
+   *  Δspin·radius ≈ −dir·Δs (the at-rest case falls out at Δs ≈ 0). */
+  wheelSpinProbe(): { spin: number; speed: number; radius: number; s: number; dir: 1 | -1; lateral: number }[] {
+    return this.civilians.map((c, i) => ({
+      spin: c.wheelSpin, speed: c.speed,
+      radius: this.glb ? (this.glbWheelR[this.variantOf[i]] ?? 0.32) : 0.32,
+      s: c.s, dir: c.dir, lateral: c.lateral,
+    }));
+  }
+
+  /** S25 (D14) probe: GLB spin-wheel instancing census (debug hook).
+   *  `variants` = models carrying wheel geometry, `entries` = total
+   *  (variant, wheel × material) instanced meshes, `instances` = the summed
+   *  per-variant counts (fleet-sized). */
+  wheelInstProbe(): { variants: number; entries: number; instances: number } {
+    let variants = 0, entries = 0, instances = 0;
+    for (const gw of this.glbWheels) {
+      if (!gw) continue;
+      variants++;
+      entries += gw.insts.length;
+      for (const inst of gw.insts) instances += inst.count;
+    }
+    return { variants, entries, instances };
   }
 
   /** Test probe: fleet size (editor.trafficProbe). */
@@ -1326,17 +1423,21 @@ export class TrafficFleet {
   }
 
   /** Instanced draws the fleet contributes: GLB mode = one draw per material
-   *  bucket per variant + the per-variant emissive lens insts that exist
-   *  (a pack without optics contributes none — the boxy bars are gone);
-   *  procedural mode = 3 body + 3 glass (per variant) + wheels + rims +
-   *  trim. Plus the five light-grid meshes on City Lights (empty elsewhere). */
+   *  bucket per variant + the per-variant spin-wheel insts (S25/D14 — a
+   *  model without wheel geometry contributes none) + the per-variant
+   *  emissive lens insts that exist (a pack without optics contributes none
+   *  — the boxy bars are gone); procedural mode = 3 body + 3 glass (per
+   *  variant) + wheels + rims + trim. Plus the five light-grid meshes on
+   *  City Lights (empty elsewhere). */
   getDrawCount(): number {
     let lampDraws = 0;
     for (const inst of this.headInsts) if (inst) lampDraws++;
     for (const inst of this.tailDimInsts) if (inst) lampDraws++;
     for (const inst of this.tailBrightInsts) if (inst) lampDraws++;
     const carDraws = this.glb
-      ? this.glbInsts.reduce((n, a) => n + a.length, 0) + lampDraws + 1 // lenses + contact
+      ? this.glbInsts.reduce((n, a) => n + a.length, 0)
+        + this.glbWheels.reduce((n, gw) => n + (gw ? gw.insts.length : 0), 0)
+        + lampDraws + 1 // lenses + contact
       : 10;
     return carDraws + this.lightInsts.length;
   }
@@ -1346,6 +1447,13 @@ export class TrafficFleet {
       for (const inst of insts) { this.scene.remove(inst); inst.dispose(); }
     }
     this.glbInsts.length = 0;
+    // S25: spin-wheel insts are fleet-owned scene objects like the body ones.
+    for (const gw of this.glbWheels) {
+      if (!gw) continue;
+      for (const inst of gw.insts) { this.scene.remove(inst); inst.dispose(); }
+    }
+    this.glbWheels.length = 0;
+    this.glbWheelR.length = 0;
     const all = [...this.bodyInsts, ...this.glassInsts];
     for (const inst of [this.wheelInst, this.rimInst, this.trimInst,
       this.shadowInst, this.headPoolInst]) {
