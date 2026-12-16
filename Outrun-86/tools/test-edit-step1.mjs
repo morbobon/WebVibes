@@ -105,15 +105,17 @@ try {
   }
 
   // 6. Mid-drive entry: a live race tears down into edit; exit lands on title.
-  // Risk 11: swiftshader contention can stall race construction — generous
-  // timeout, diagnose on failure, retry once after a page-reset guard.
+  // Risk 11: swiftshader contention can stall race construction past the
+  // timeout — the first attempt is therefore a NON-asserting probe (a stall
+  // logs a warn, not a FAIL), and the assertion rides the single retry after
+  // the page-reset guard. A real regression fails both attempts.
   await guardReset(page);
-  await page.evaluate(() => window.__outrun.start('quickRace'));
-  let raced = await waitFor(
-    page,
+  const raceStarted = (timeout) => page.waitForFunction(
     () => window.__outrun.mode === 'drive' && window.__outrun.race !== null,
-    'quickRace starts', 45000,
-  );
+    { timeout, polling: 250 },
+  ).then(() => true, () => false);
+  await page.evaluate(() => window.__outrun.start('quickRace'));
+  let raced = await raceStarted(45000);
   if (!raced) {
     const diag = await page.evaluate(() => ({
       mode: window.__outrun?.mode,
@@ -121,15 +123,12 @@ try {
       outrun: !!window.__outrun,
       mark: window.__editTestMark ?? 0,
     }));
-    console.error('  diag:', JSON.stringify(diag));
+    console.log('  warn quickRace first attempt stalled — diag:', JSON.stringify(diag));
     await guardReset(page);
     await page.evaluate(() => window.__outrun.start('quickRace'));
-    raced = await waitFor(
-      page,
-      () => window.__outrun.mode === 'drive' && window.__outrun.race !== null,
-      'quickRace starts (retry)', 45000,
-    );
+    raced = await raceStarted(45000);
   }
+  assert(raced, 'quickRace starts (within one contention retry)');
   if (raced) {
     await sleep(1000); // build plan: let the race settle ~1 s before entry
     await page.evaluate(() => window.__outrun.enterEdit());

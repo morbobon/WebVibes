@@ -38,6 +38,10 @@ interface MetropolTemplates {
   backdrop: BuildingTemplate[]; // 29-180 m silhouettes (far row)
   crossings: BuildingTemplate[]; // modular-road intersections (cm → ×0.008)
   deck: BuildingTemplate | null; // Road1High viaduct segment (cm → ×0.01)
+  // Metro rebuild M2 (docs/metro-rebuild-build-plan.md §1.9): the kit-road
+  // pieces that DRAW the map's surface — Road1 straight + Road1_45deg corner,
+  // native scale (cm → ×0.01), guardrails kept, origin kept (see keepOrigin).
+  kit: { straight: BuildingTemplate | null; corner45: BuildingTemplate | null };
 }
 
 let T: MetropolTemplates | null = null;
@@ -131,6 +135,11 @@ interface TemplateOpts {
   groundOverride?: number;
   /** Drop meshes by name (kit artefacts that must not ride the template). */
   meshFilter?: (mesh: THREE.Mesh) => boolean;
+  /** Kit-road pieces (Metro rebuild M2): keep the authored node-local
+   *  coordinates — skip the bbox-centring translate so the template space
+   *  IS the space tools/gen-metro-layout.mjs solves the ring in (the
+   *  placement math + the joint verifier depend on that equality). */
+  keepOrigin?: boolean;
 }
 
 /** Building template from any subtree: bake child meshes relative to the
@@ -158,7 +167,9 @@ function makeTemplate(node: THREE.Object3D, opts: TemplateOpts = {}): BuildingTe
   const box = new THREE.Box3().setFromObject(group);
   const cx = (box.min.x + box.max.x) / 2;
   const cz = (box.min.z + box.max.z) / 2;
-  for (const child of meshes) child.geometry.translate(-cx, -ground, -cz);
+  if (!opts.keepOrigin) {
+    for (const child of meshes) child.geometry.translate(-cx, -ground, -cz);
+  }
   return {
     group,
     halfW: (box.max.x - box.min.x) / 2,
@@ -256,6 +267,30 @@ async function loadCrossings(out: MetropolTemplates): Promise<void> {
   } catch { /* missing/broken file: category skipped */ }
 }
 
+// Metro rebuild M2: the kit-road pieces (Road1 straight + Road1_45deg corner).
+// groundOverride 0 + keepOrigin: the template space IS the authored node-local
+// space (all node transforms in the GLB are identity — probe-piece-tree
+// 2026-12-15), which is the space the layout generator solves in. Guardrails
+// stay (they are the road's look; the isSliver filter keeps them: minDim
+// ≥ 20 cm, measured). cm → ×0.01 like every other road kit piece.
+async function loadKitPieces(out: MetropolTemplates): Promise<void> {
+  try {
+    const root = await loadGLB('models/props/city/modular-roads/modular-roads.glb');
+    const rootNode = findNode(root, 'RootNode');
+    if (!rootNode) return;
+    const straight = findNode(rootNode, 'Road1');
+    const corner = findNode(rootNode, 'Road1_45deg');
+    if (straight) {
+      const tpl = makeTemplate(straight, { groundOverride: 0, keepOrigin: true });
+      if (tpl) { scaleTemplate(tpl, 0.01); out.kit.straight = tpl; }
+    }
+    if (corner) {
+      const tpl = makeTemplate(corner, { groundOverride: 0, keepOrigin: true });
+      if (tpl) { scaleTemplate(tpl, 0.01); out.kit.corner45 = tpl; }
+    }
+  } catch { /* missing/broken file: category skipped */ }
+}
+
 async function loadDeck(out: MetropolTemplates): Promise<void> {
   try {
     const root = await loadGLB('models/props/city/modular-roads/modular-roads.glb');
@@ -274,10 +309,11 @@ export function loadMetropolProps(): Promise<void> {
   loading ??= (async () => {
     const out: MetropolTemplates = {
       lowpoly: [], towers: [], backdrop: [], crossings: [], deck: null,
+      kit: { straight: null, corner45: null },
     };
     await Promise.allSettled([
       loadLowpoly(out), loadTowers(out), loadBackdrop(out),
-      loadCrossings(out), loadDeck(out),
+      loadCrossings(out), loadDeck(out), loadKitPieces(out),
     ]);
     T = out;
   })();

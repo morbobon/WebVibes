@@ -647,14 +647,53 @@ export function buildTerrainChunk(
     colors.push(r * k, g * k * 0.99, b * k * 0.95);
   };
 
+  // Miter-joined cross-sections (metro-rebuild M2 wedge hunt, 2026-12-16):
+  // the strip rows follow the spine frames, and at a SHARP kink — metropol's
+  // 45° miter-chord corners turn the tangent ~45° over ~4 m of arc — the
+  // frames of adjacent rows (8 m apart) swing far apart, and the fan of quads
+  // between them leaves a wedge-shaped HOLE on the outside of the bend: the
+  // y=−1 skirt disc showed through as a black band (evidence/metro/m2-corner
+  // .jpeg, corner 0 outer miter). The classic ribbon-offset fix is the miter
+  // join: each row's cross-section points along the bisector of the incoming
+  // and outgoing segment normals, scaled 1/cos(half-angle), so the outer edge
+  // runs through the offset-contour vertices and stays continuous. Straight
+  // rows: bisector = the frame side, cos = 1 → geometry unchanged.
+  const MITER_MAX = 3; // hairpin-ish curves get a truncated fan, not a spike
+  const nSamp = spine.samples.length;
+  const miterSide = (idx: number): { mx: number; mz: number } => {
+    const sm = spine.samples[idx];
+    // Neighbouring POSITIONS (not frames): the seam sample duplicates sample 0
+    // with an identical frame, so a frame-based bisector at the kink would
+    // miss half the turn. Closed spine wraps modulo uniqueCount.
+    const ip = idx === 0 ? (def.closed ? spine.uniqueCount - 1 : 0) : idx - 1;
+    const iq = idx === nSamp - 1 ? (def.closed ? 1 : nSamp - 1) : idx + 1;
+    let ax = sm.x - spine.samples[ip].x;
+    let az = sm.z - spine.samples[ip].z;
+    let bx2 = spine.samples[iq].x - sm.x;
+    let bz2 = spine.samples[iq].z - sm.z;
+    const al = Math.hypot(ax, az), bl = Math.hypot(bx2, bz2);
+    if (al < 1e-6 || bl < 1e-6) return { mx: sm.sx, mz: sm.sz };
+    ax /= al; az /= al; bx2 /= bl; bz2 /= bl;
+    // Segment normals, same handedness as the frames: (tz, −tx).
+    const px = az, pz = -ax, qx = bz2, qz = -bx2;
+    let mx = px + qx, mz = pz + qz;
+    const ml = Math.hypot(mx, mz);
+    if (ml < 1e-6) return { mx: sm.sx, mz: sm.sz }; // 180° reversal: frame
+    mx /= ml; mz /= ml;
+    const ca = mx * qx + mz * qz; // cos(half-angle) between the normals
+    const k = ca > 1 / MITER_MAX ? 1 / ca : MITER_MAX;
+    return { mx: mx * k, mz: mz * k };
+  };
+
   const famsArr: number[] = [];
   for (let a = 0; a <= ALONG; a++) {
     const idx = Math.round(THREE.MathUtils.lerp(i0, i1, a / ALONG));
     const sm = spine.samples[idx];
+    const mt = miterSide(idx);
     for (let c = 0; c <= ACROSS; c++) {
       const lat = -HALF + (c / ACROSS) * HALF * 2;
-      const x = sm.x + sm.sx * lat;
-      const z = sm.z + sm.sz * lat;
+      const x = sm.x + mt.mx * lat;
+      const z = sm.z + mt.mz * lat;
       const h = heightAt(x, z, def, lat, sm.bank, sm.elev);
       positions.push(x, h, z);
       // World-stable 8 m tiles (LANDSCAPE batch fix): the old along-UV spanned
@@ -696,6 +735,20 @@ export function buildTerrainChunk(
   geo.setAttribute('aFamW', new THREE.Float32BufferAttribute(famsArr, 4));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  // The strip is a heightfield: every face must wind UP. Metro-rebuild M2
+  // evidence (2026-12-16, tools/test-metro-step2 corner shot) caught
+  // rectangular patches per chunk winding inverted — on the flat metropol
+  // map the unlit down-facing normals read as black wedges on the ground.
+  // Negating a down-facing vertex normal is exact for a flat inverted quad
+  // (it IS the winding-correct up-normal), and cannot hurt a heightfield:
+  // nothing here ever legitimately faces down.
+  {
+    const nor = geo.getAttribute('normal') as THREE.BufferAttribute;
+    for (let i = 0; i < nor.count; i++) {
+      if (nor.getY(i) < 0) nor.setXYZ(i, -nor.getX(i), -nor.getY(i), -nor.getZ(i));
+    }
+    nor.needsUpdate = true;
+  }
   // Phase 8: shared tiled normal map (lazy, module-level) — ground relief
   // under the key light; the texture survives chunk teardown (materials are
   // per-chunk, textures are not disposed with them).

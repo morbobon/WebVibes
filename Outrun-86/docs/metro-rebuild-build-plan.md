@@ -35,12 +35,26 @@
     plan's port-A measurements were derived from those orphaned vertices.
     Evidence: `node tools/probe-piece-tree.mjs Road1_90deg` + the orphan/
     z-range scan (2026-12-15). Do NOT place this piece.
-  - Road1_45deg: COMPLETE (112/124 verts referenced; 12 orphans are minor
-    cap artifacts). Footprint ≈ 13.9 × 13.4 m. Port structure: z-facing
-    port at z=30.64 m with the Road1-family cross-section (drive x
-    −7.78..2.22 + curbs to −8.78/3.22), opposite end a 45° MITER face
-    (curb line (−517,4127)→(−254,4402), Δ≈45°). Two copies (one rotated)
-    mate at the miter → a 90° corner.
+  - Road1_45deg: **ALSO REJECTED (drive surface incomplete).** Verts are
+    referenced (112/124) but the y=5 drive level is TWO STUB TRAPEZOIDS,
+    not a strip: quad 1 = port line (x −7.78..2.22 @ z=30.64) + sides of
+    1.41/3.60 m + a 9.99 m far edge; quad 2 = the same footprint rotated,
+    offset ~1-3 m away — the drive strip BETWEEN them (the road itself)
+    has no faces at any level (the y=8 bucket holds only port-right curb
+    flares + underside skirts; curb-top lines at y=15 run the full 10-14 m
+    while the drive level between them is empty). A corner built from it
+    would show a cracked road → rule 1 violation. Evidence: dump sections
+    `Road1_45deg` (y=5 polylines above) 2026-12-16.
+  - Intersection3/4: L-junctions with 45° DIAGONAL arm cuts (diagonal-grid
+    furniture) — no orthogonal 10 m ports; rejected for the ring.
+  - Kit elbow inventory exhausted: no complete 90° or 45° elbow exists in
+    the pack → **plan decision 3 fallback TRIGGERED with evidence**:
+    straights are kit-only (Road1, complete 64/64); corners are procedural
+    infill matching the kit cross-section exactly (10 m drive + 1 m curbs,
+    y +0.05/+0.15, slab −0.05, materials borrowed from the straight
+    template), mitered analytically at the solved port frames. Rule 1
+    ("modular roads exclusively") holds for every drive surface the kit can
+    honestly supply; the four corners are the documented deviation.
   - Road1: COMPLETE (64/64 verts referenced, z −500..500). The ring
     backbone is safe.
   - Placements are empirical everywhere (the generator derives port frames
@@ -81,15 +95,17 @@
    streets in v1 → no intersections needed at all → every port pairs with
    exactly one other port (4 corners + straights). "Nothing in it" taken
    literally.
-3. **Corner pieces**: ~~`Road1_90deg`~~ **REVISED (asset broken, §0)**:
-   **2 × `Road1_45deg`** per corner — one straight copy + one rotated copy,
-   mated at the 45° miter seam (standard road construction; a seam line is
-   expected between kit pieces, a GAP is not). The generator solves the
-   symmetry empirically (try rotation/mirror combos, keep the one whose
-   miter faces coincide < 1 cm). Fallback if no combination verifies:
-   procedural corner infill matching the kit cross-section (10 m drive +
-   1 m curbs, y=+0.05/+0.15) — a documented deviation, decided only on
-   generator failure. No T-intersections in v1 (no street ends exist).
+3. **Corner pieces**: ~~`Road1_90deg`~~ ~~**2 × `Road1_45deg`**~~ **FINAL
+   (both assets broken, §0): PROCEDURAL CORNER INFILL.** The kit's elbow
+   inventory is empty (90deg: orphaned verts + missing faces; 45deg: drive
+   strip missing between two stub quads) — no miter combo can verify, so
+   decision 3's fallback is TRIGGERED with evidence (2026-12-16). Corners
+   are procedural quads in kitRoads.ts matching the kit cross-section
+   exactly (10 m drive + 1 m curbs per side, y +0.05 drive / +0.15 curb /
+   −0.05 slab bottom, materials borrowed from the straight template),
+   mitered analytically at the generator's solved port frames. All STRAIGHT
+   surfaces remain kit-only (Road1). No T-intersections in v1 (no street
+   ends exist).
 4. **Road2 boulevard**: REJECTED for the rebuild. Its 20 m drive width does
    not port-match the 10 m Road1 family (rule 1 demands gap-free joints),
    and its beams hang to −9.7 m (buried on flat ground — pure risk, zero

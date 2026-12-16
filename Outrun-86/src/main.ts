@@ -13,6 +13,7 @@ import { buildNordicPropsChunk } from './world/nordicProps';
 import { buildDesertPropsChunk } from './world/desertProps';
 import { buildDragPropsChunk, loadStripProps } from './world/stripProps';
 import { loadMetropolProps } from './world/metropolProps';
+import { attachKitRoads, kitProbes } from './world/kitRoads';
 import { CrossTrafficFleet } from './ai/crossTraffic';
 import { buildRoadSignsChunk, loadRoadSigns } from './world/roadSigns';
 import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
@@ -1388,6 +1389,9 @@ async function boot(): Promise<void> {
     vehicle.setTrack(spine);                // re-seat + standstill on new spawn
     // No decks → no crossing lanes anywhere (Metro rebuild removed them).
     crossTraffic.setLanes([]);
+    // Kit-road network (Metro rebuild M2): kitRoads defs draw their surface
+    // with the kit instances; every other track detaches the group.
+    attachKitRoads(scene, def);
     applyWeather(def.id);
     ring.setCarIndex(vehicle.sampleIndex);
     for (let k = 0; k < 12; k++) ring.update();
@@ -2143,6 +2147,9 @@ async function boot(): Promise<void> {
     start(modeId: ModeId): void { title.exit(); startMode(modeId); },
     /** Dev hook: swap the title track (lab scenarios use it for flat arenas). */
     loadTrack,
+    /** Metro rebuild M2: the kit-road network probes (piece census + the
+     *  joint verification from actual instance matrices). */
+    kitRoads: kitProbes(),
     /** Phase 14 evidence hook: reflection state (effective strength, gate, spine y range). */
     reflectInfo(): { strength: number; gate: number; range: number; ssr: number } {
       return { strength: +reflectStrength.toFixed(2), gate: reflectGate, range: +reflectRange.toFixed(2), ssr: ssrStrength };

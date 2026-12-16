@@ -6,9 +6,10 @@
 // §3.8 HONESTY RULE: the dropdown lists exactly what the loaders produce —
 // a bank that never arrived simply contributes no entries (propAssets.ts
 // L23-24 house rule: missing files stay procedural and never 404). Roads =
-// crossings + Road1High deck ONLY (metropolProps.ts L43-44: the two families
-// loadMetropolProps() actually extracts); straight/corner kit pieces arrive
-// with the Metro-rebuild extractor (phase 2), not here.
+// crossings + Road1High deck (metropolProps loadCrossings/loadDeck) + the
+// Metro-rebuild kit pieces (M2: roads:straight_0 = the kit Road1 template,
+// roads:corner_0 = the procedural corner infill — kitRoads.ts; the kit
+// elbow inventory is broken, plan §0 decision 3).
 //
 // Adapters read module caches LAZILY per entries() call (§8: "whatever
 // resolved by call time") — descriptor construction is cheap (n < 60) and
@@ -17,6 +18,8 @@ import * as THREE from 'three';
 import { getProp, hasProp, type PropKind } from '../world/propAssets';
 import { getMetropolTemplates } from '../world/metropolProps';
 import { getStripTemplates } from '../world/stripProps';
+import { buildCornerStandalone } from '../world/kitRoads';
+import { CORNER_P, CORNER_W } from '../world/metroLayout';
 
 export interface CatalogTemplate {
   id: string;          // `<category-ish>:<piece>`, e.g. 'veg:pine', 'city:tower_3'
@@ -103,6 +106,16 @@ export class ItemCatalog {
       met.crossings.forEach((t, i) =>
         out.push(templateEntry(`roads:crossing_${i}`, `Road crossing ${i + 1}`, 'Roads', t)));
       if (met.deck) out.push(templateEntry('roads:deck', 'Road deck (Road1High)', 'Roads', met.deck));
+      // Metro rebuild M2: the kit-road pieces (placeable in the editor).
+      if (met.kit?.straight) {
+        out.push(templateEntry('roads:straight_0', 'Road straight (kit)', 'Roads', met.kit.straight));
+        out.push({
+          id: 'roads:corner_0', label: 'Road corner (kit infill)', category: 'Roads',
+          // corner reach from its ref: p + drive half-width + curb margin.
+          footprint: CORNER_P + CORNER_W,
+          build: () => buildCornerStandalone(0) ?? new THREE.Group(),
+        });
+      }
     }
 
     // ── Strip: the drag-strip pack. Buildings + signal heads. The signal's
