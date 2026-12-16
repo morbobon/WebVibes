@@ -17,6 +17,10 @@ import { attachKitRoads, kitProbes } from './world/kitRoads';
 import { CrossTrafficFleet } from './ai/crossTraffic';
 import { buildRoadSignsChunk, loadRoadSigns } from './world/roadSigns';
 import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
+import {
+  applyDressingDeltas, dressingCensus, dressingKeys, dressingPosition, dressingPositionHash,
+  emptyDressingEdits, registerChunkKeys, unregisterChunk, type DressingEdits,
+} from './world/dressing'; // S15 (D5): dressing override layer
 import { updateOcean } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
 import { addRidgeImpostor, ridgeSetMood, setSkirtMood, addSkirtHaze } from './render/effects/impostors';
@@ -302,6 +306,14 @@ async function boot(): Promise<void> {
   // Phase 24: the title screen is a view of CITY at sunset (operator) — boot
   // builds the city world first; W/S still cycles every stage track.
   let spine = new TrackSpine(TRACKS.city);
+  // S15 (D5): the dressing deltas the live scatter renders — set by
+  // applyWorldDoc (title/race) and enterEdit (session), rewritten into the
+  // instance matrices by applyDressingDeltas on every chunk build + edit.
+  let activeDressingEdits: DressingEdits = emptyDressingEdits();
+  /** S15 (D5): which deltas the live scatter renders — the session doc in
+   *  edit, the applied world doc (title/race) everywhere else. */
+  const currentDressingEdits = (): DressingEdits =>
+    (mode === 'edit' && editDoc) ? (editDoc.dressingEdits ?? emptyDressingEdits()) : activeDressingEdits;
   const physics = new PhysicsWorld();
   // S13 (D4): placed items ride the shared physics world — the layer was
   // constructed above (line ~178) but the world only exists here; nothing
@@ -340,7 +352,12 @@ async function boot(): Promise<void> {
     // Drag joined the vegetation bank 2026-12-14 (operator: "add some
     // vegetation and fog or whatever" — the widened 110 m band carries a
     // sparse meadow fringe + far silhouettes along the runoff).
-    group.add(buildVegetationChunk(def, sp, chunkIndex));
+    const veg = buildVegetationChunk(def, sp, chunkIndex);
+    group.add(veg);
+    // S15 (D5): stable keys over the fresh scatter, then the active deltas —
+    // idempotent global rewrite, so a streamed-in chunk renders edited.
+    registerChunkKeys('veg', chunkIndex, veg);
+    applyDressingDeltas(currentDressingEdits());
     // (Round 6: the layer-1 enable here used to gate car beams — three.js has
     // no per-object light layers, it only drops lights whose layers miss the
     // camera's, so the gate silently killed the cones. Beams ride layer 0;
@@ -356,6 +373,7 @@ async function boot(): Promise<void> {
     (specs) => physics.addColliderSpecs(specs),
     (colliders) => physics.removeColliders(colliders),
     camera,
+    (c) => unregisterChunk(c), // S15 (D5): streamed-out scatter drops its keys
   );
   // Screen-change fade (operator 2026-12-14 round 3): starts COVERED so the
   // boot reveal fades the whole app in; every screen change dips through it.
@@ -1221,6 +1239,9 @@ async function boot(): Promise<void> {
     const items = doc?.items ?? [];
     itemLayer.setItems(items);
     itemLayer.root.visible = items.length > 0;
+    // S15 (D5): the world's dressing deltas ride with the doc.
+    activeDressingEdits = doc?.dressingEdits ?? emptyDressingEdits();
+    applyDressingDeltas(activeDressingEdits);
   };
 
   // ── S11 (§3.12/§3.19): the FILE menu actions ──────────────────────────────
@@ -1498,6 +1519,7 @@ async function boot(): Promise<void> {
       (specs) => physics.addColliderSpecs(specs),
       (colliders) => physics.removeColliders(colliders),
       camera,
+      (c) => unregisterChunk(c), // S15 (D5): streamed-out scatter drops its keys
     );
     ring.setViewScale(viewScale); // S22 (D10): a fresh ring starts at 1
     vehicle.setTrack(spine);                // re-seat + standstill on new spawn
@@ -2171,6 +2193,33 @@ async function boot(): Promise<void> {
       }): void => { itemLayer.transform(id, patch); },
       removeItem: (id: string): void => { itemLayer.remove(id); },
       getItems: (): ItemRecord[] => itemLayer.getItems(),
+      /** S15 (D5): the dressing override layer — read-only census/keys/
+       *  positions/hash + delta writes on the session doc. Writes rewrite the
+       *  live instance matrices at once; streamed-in chunks re-apply on build. */
+      dressingCensus: (): { total: number } => ({ total: dressingCensus() }),
+      dressingKeys: (): string[] => dressingKeys(),
+      dressingPosition: (key: string): [number, number, number] | null => dressingPosition(key),
+      dressingPositionHash: (): string => dressingPositionHash(),
+      removeDressing: (key: string): void => {
+        if (!editDoc) return;
+        const ed = editDoc.dressingEdits;
+        if (!ed.removed.includes(key)) ed.removed.push(key);
+        applyDressingDeltas(ed);
+      },
+      restoreDressing: (key: string): void => {
+        if (!editDoc) return;
+        const ed = editDoc.dressingEdits;
+        ed.removed = ed.removed.filter((k) => k !== key);
+        ed.moved = ed.moved.filter((m) => m.key !== key);
+        applyDressingDeltas(ed);
+      },
+      moveDressing: (key: string, pos: [number, number, number]): void => {
+        if (!editDoc) return;
+        const ed = editDoc.dressingEdits;
+        const mv = ed.moved.find((m) => m.key === key);
+        if (mv) mv.position = pos; else ed.moved.push({ key, position: pos });
+        applyDressingDeltas(ed);
+      },
       select: (id: string | null): void => { itemLayer.select(id); },
       getSelected: (): string | null => itemLayer.selected,
       cloneSelected: (): ItemRecord | null => {

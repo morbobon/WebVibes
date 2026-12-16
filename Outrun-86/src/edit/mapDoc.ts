@@ -17,6 +17,7 @@
 import { TRACKS } from '../world/trackDef';
 import type { SurfaceId, TrackDef } from '../world/trackDef';
 import type { MoodId } from '../render/sky';
+import { emptyDressingEdits, type DressingMoved, type DressingEdits } from '../world/dressing';
 
 export const MAP_FORMAT = 'outrun86.map';
 export const MAP_VERSION = 1;
@@ -80,6 +81,9 @@ export interface MapDoc {
   meta: { name: string; slug: string; title: string; subtitle: string };
   track: TrackDefJson;
   items: ItemRecord[];
+  /** S15 (D5): deltas over the procedural scatter (removed keys + moved
+   *  transforms). Empty = scatter identical to the seed. */
+  dressingEdits: DressingEdits;
   mapSettings: {
     /** Empty modes/weather arrays = no restriction (all allowed); the title
      *  gating (S10) and applyWeather surgery interpret them. */
@@ -251,6 +255,16 @@ export function serialize(doc: MapDoc): string {
       // byte-stable order of unset records is untouched.
       ...(typeof it.collider === 'boolean' ? { collider: it.collider } : {}),
     })),
+    dressingEdits: {
+      removed: [...doc.dressingEdits.removed],
+      moved: doc.dressingEdits.moved.map((m) => ({
+        key: m.key,
+        ...(m.position
+          ? { position: [r2(m.position[0]), r2(m.position[1]), r2(m.position[2])] as [number, number, number] }
+          : {}),
+        ...(m.rotY !== undefined ? { rotY: m.rotY } : {}),
+      })),
+    },
     mapSettings: {
       traffic: {
         enabled: doc.mapSettings.traffic.enabled,
@@ -429,10 +443,34 @@ export function parse(json: string, takenSlugs: Set<string>): ParseResult {
     },
     track: trackRes.track,
     items: parseItems(raw.items),
+    dressingEdits: parseDressingEdits(raw.dressingEdits),
     mapSettings: parseMapSettings(raw.mapSettings),
     graphics: parseGraphics(raw.graphics),
   };
   return { ok: true, doc };
+}
+
+/** S15 (D5): dressing deltas — defensive per entry (save.ts discipline):
+ *  garbage entries drop, a missing field means no deltas, so docs saved
+ *  before S15 round-trip clean. */
+function parseDressingEdits(raw: unknown): DressingEdits {
+  const out: DressingEdits = { removed: [], moved: [] };
+  if (!isObj(raw)) return out;
+  if (Array.isArray(raw.removed)) {
+    for (const k of raw.removed) if (isStr(k)) out.removed.push(k);
+  }
+  if (Array.isArray(raw.moved)) {
+    for (const m of raw.moved) {
+      if (!isObj(m) || !isStr(m.key)) continue;
+      const entry: DressingMoved = { key: m.key };
+      if (Array.isArray(m.position) && m.position.length === 3 && m.position.every(isNum)) {
+        entry.position = [m.position[0], m.position[1], m.position[2]];
+      }
+      if (isNum(m.rotY)) entry.rotY = m.rotY;
+      out.moved.push(entry);
+    }
+  }
+  return out;
 }
 
 /** Case-insensitive meta.name match against stored slots — OTHER slugs only
@@ -475,6 +513,7 @@ export function docForTrack(def: TrackDef, slots: Record<string, MapDoc>): MapDo
     meta: { name: def.id, slug: slugify(def.id, taken), title: def.name, subtitle: '' },
     track: trackToDocDef(def),
     items: [],
+    dressingEdits: emptyDressingEdits(),
     mapSettings: defaultMapSettings(),
     graphics: {},
   };
@@ -515,6 +554,7 @@ export function starterMapDoc(name: string): MapDoc {
       surfaces: [],
     },
     items: [],
+    dressingEdits: emptyDressingEdits(),
     mapSettings: defaultMapSettings(),
     graphics: {},
   };

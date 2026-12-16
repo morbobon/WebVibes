@@ -1085,6 +1085,9 @@ export class ChunkRing<A = unknown> {
     private readonly onAdd: (colliders: ColliderSpec[]) => A,
     private readonly onRemove: (asset: A) => void,
     private readonly camera: THREE.Camera,
+    /** S15 (D5): chunk teardown hook — the dressing registry drops the
+     *  chunk's keys so a streamed-out scatter leaves no stale entries. */
+    private readonly onDispose?: (chunkIndex: number) => void,
   ) {}
 
   get activeCount(): number { return this.groups.size; }
@@ -1190,6 +1193,7 @@ export class ChunkRing<A = unknown> {
     this.assets.delete(c);
     this.groups.delete(c);
     this.scene.remove(group);
+    this.onDispose?.(c); // S15 (D5): dressing registry drops the chunk's keys
     group.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.geometry && !m.geometry.userData.shared) m.geometry.dispose();
