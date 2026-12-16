@@ -126,6 +126,19 @@ ahead of this plan — see §5.
   meshes (+3 draws per unit; pursuit units are few) or the spin is skipped
   for the cruiser if the draw-call audit objects — decided in S25 with the
   audit numbers in hand.
+- **D15 — chassis collider fit per car model (2026-12-16).** Operator:
+  "Do an iteration on the fit of the bounding box of cars wrt collision —
+  some of them are penetrating a lot before the collision is registered
+  (truck being one)." Root cause: EVERY fleet (hero, rivals, civvy
+  traffic, police pursuit) spawns the same `RapierVehicle` chassis —
+  two hardcoded cuboids (1.9 m wide × 4.2 m long + cabin) — while the
+  VISUALS differ per fleet/model (parametric sedan/wagon/pickup
+  silhouettes, the traffic GLB pack bodies, the merged cruiser, the
+  detailed hero GLB). Bigger visuals (trucks) therefore overlap walls,
+  trees and other cars before their collider touches anything. Fix
+  direction: per-model collider extents derived from the visual mesh
+  bounds (same auto-derive philosophy as D4), applied through a shape
+  parameter on RapierVehicle; the shared default stays the hero fit.
 - **D13 — multi-layer terrain texturing (2026-12-16).** TERRAIN section grows
   a layer list: Select / Add / Remove / edit per layer. Per-layer controls:
   texture picker (the ground texture catalogue), **global opacity**,
@@ -300,9 +313,27 @@ contract (test assertions) → evidence → commit.
   census before/after committed in the step message. Evidence:
   s25-wheel-spin.jpeg (close-up, mid-spin) + audit numbers in the commit.
 
+- **S26 — chassis collider fit iteration (D15).**
+  Scope: RapierVehicle gains a chassis-shape parameter (default = the
+  current hero fit, byte-identical numbers); each fleet derives its
+  per-model extents from the visual mesh bounds at spawn (hero/rival
+  GLB, civvy sedan/wagon/pickup + traffic-pack bodies, cruiser) and
+  passes them in; two-box scheme kept (lower body + cabin, TDD §5.1
+  pole-clearance rationale stands).
+  Contract: per model family the collider hull covers the visual XZ
+  footprint within a 0.15 m band (no visual surface more than 0.15 m
+  outside the collider, none more than 0.15 m inside except deliberate
+  wheel-well clearance); a pickup/truck variant driven into a wall
+  stops with its visual nose ≤ 0.15 m from the wall face (the
+  penetration the operator reported); hero handling assertions from the
+  S-era suites still pass (same default shape when unspecified).
+  Evidence: s26-fit-before.jpeg / s26-fit-after.jpeg (truck variant at
+  a wall, same pose) + the coverage numbers in the commit message.
+
 S22/S23 are independent of S13–S21 and may land in any order (both are pure
 editor UX / mood-table work); S24's field side waits for S17; S25 is a pure
-visual pass independent of the editor steps.
+visual pass independent of the editor steps; S26 is a physics/visual pass
+independent of the editor steps too.
 
 Parked (D8): hybrid spline↔modular; procedural crossings. Not before S21 lands.
 
