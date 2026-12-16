@@ -77,6 +77,13 @@
     border-radius: 3px; font: inherit; font-size: 10px; cursor: pointer;
     margin-right: 6px;
   }
+  /* Edit-mode controls line (bottom-left, mirror of the race HUD hint slot).
+     pointer-events none: the line never eats a canvas click. */
+  .edit-controls-hint {
+    position: fixed; left: 26px; bottom: 22px;
+    color: #9aa4b5; font-size: 11px; letter-spacing: 0.08em;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); pointer-events: none;
+  }
   .edit-section { border-top: 1px solid #1c2230; }
   .edit-section-head {
     cursor: pointer; padding: 5px 2px; font-size: 11px; letter-spacing: 0.16em;
@@ -149,6 +156,15 @@
     color: #59ffc2; border-color: #59ffc2;
     box-shadow: 0 0 8px rgba(89, 255, 194, 0.45);
   }
+  /* EDIT widget (operator 2026-12-16): rides the RADIO row, left of it —
+     the mouse twin of F2. In edit mode the chrome hides and the panel
+     column takes the top-right corner, so main adds .in-edit to #hud and
+     the button steps left of the panels (still clickable: mouse exit).
+     Not chrome-gated: it is never .off, so it never swallows a click
+     while invisible (the radio's R1-3 hazard does not apply). */
+  #hud .radio.editbtn { right: 96px; }
+  #hud .radio.editbtn:hover { color: #59ffc2; border-color: #59ffc2; }
+  #hud.in-edit #editbtn { right: 292px; top: 12px; }
   /* Pixel cluster (§3.8 #2): bottom-centre, clear of countdown/banner/tree/split.
      Responsive box (canvas intrinsic 256:224 ratio): never an absolute 512px —
      on small viewports that swallowed half the screen and the results panel. */

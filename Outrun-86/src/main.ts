@@ -62,6 +62,7 @@ import { SONG_IDS } from './audio/songs';
 import { AudioMix } from './audio/mix';
 import { PauseMenu } from './ui/pauseMenu';
 import { EditPanels } from './ui/editPanels';
+import { PointerViz } from './dev/pointerViz';
 import { Credits } from './ui/credits';
 import { TouchControls } from './ui/touchControls';
 import { PixelGauges } from './ui/pixelGauges';
@@ -150,6 +151,10 @@ async function boot(): Promise<void> {
   const editorCam = new EditorCam(camera, kit.renderer.domElement);
   // Edit mode (S3): the two floating right-side panels (Editor + Map).
   const editPanels = new EditPanels();
+  // Diagnostic overlay for the mouse-input report (operator 2026-12-16):
+  // ring at the cursor + live event readout; F9 toggles, edit auto-enables.
+  const pointerViz = new PointerViz();
+  pointerViz.dragLookProvider = () => editorCam.dragLook;
   // Edit mode (S5): the placeable-item catalog. Built here — after the boot
   // asset race above resolved (banks ride it, §8) — but its adapters read the
   // module caches lazily per entries() call, so late-arriving banks simply
@@ -536,7 +541,8 @@ async function boot(): Promise<void> {
     hud.setRadio(on);
     if (chiptune) { if (on) chiptune.start(); else chiptune.stop(); }
   };
-  const hud = new Hud(document.getElementById('hud')!, () => setC64(!saveData.c64));
+  const hud = new Hud(document.getElementById('hud')!, () => setC64(!saveData.c64),
+    () => { if (mode === 'edit') exitEdit(); else enterEdit(); });
   hud.setGameplay(false); // title first (§3.7)
   const gauges = new PixelGauges(document.getElementById('hud')!);
   kit.setSynth(saveData.c64);   // persisted easter-egg state (§3.8)
@@ -1279,6 +1285,8 @@ async function boot(): Promise<void> {
       syncMapNow();               // S9: mirror the doc into the Map panel
       itemLayer.enter();          // S6: canvas listeners + root visibility ride the state
       itemLayer.setItems(editDoc.items); // S4 resume: the doc's items rebuild the layer
+      pointerViz.setEnabled(true); // diagnostic: the mouse registers visibly (§F9)
+      document.getElementById('hud')!.classList.add('in-edit'); // EDIT button steps left of the panels
       editRingHint = vehicle.sampleIndex;
       mode = 'edit';
     });
@@ -1300,6 +1308,8 @@ async function boot(): Promise<void> {
       editorCam.exit(); // drop the edit listeners + any pointer lock
       itemLayer.exit(); // S6: drop the layer listeners, ghost + session items
       editPanels.hide();
+      pointerViz.setEnabled(false); // the diagnostic rides the edit state (F9 overrides)
+      document.getElementById('hud')!.classList.remove('in-edit');
       titleToMenu();
     }); // re-enters title + attract fleet
   };
@@ -2004,6 +2014,8 @@ async function boot(): Promise<void> {
     /** Edit mode (S1): enter/exit + fleet handle. `editor` is the growing
      *  automation surface (plan §7) — one entry per build step. */
     enterEdit, exitEdit,
+    /** Pointer diagnostic (operator 2026-12-16): ring + readout, F9 toggles. */
+    pointerViz,
     /** M3 (metro soak): dispose EVERY traffic fleet (title attract / drive /
      *  edit) so the handling lab soaks on an EMPTY arena — frozen rival grids
      *  and parked civvies are collision contamination, not ring geometry.

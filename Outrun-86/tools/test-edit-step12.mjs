@@ -60,6 +60,28 @@ try {
   const credDown = await page.evaluate(() => !document.querySelector('.credits-overlay.show'));
   assert(cbox.pe === 'auto' && credUp && credDown,
     `CREDITS real click opens the overlay and C closes it (pe=${cbox.pe})`);
+
+  // EDIT button next to RADIO: mouse in AND mouse out of edit mode. In edit
+  // mode #hud gains .in-edit and the button steps left of the panel column —
+  // re-query its box before the second click.
+  const editBox = () => page.evaluate(() => {
+    const el = document.querySelector('#editbtn');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  });
+  let eb = await editBox();
+  assert(eb !== null, 'EDIT button exists next to RADIO');
+  if (eb) {
+    await page.mouse.click(eb.x, eb.y);
+    await waitFor(page, () => window.__outrun.mode === 'edit', 'EDIT click enters edit mode');
+    await sleep(900);
+    eb = await editBox();
+    assert(eb !== null, 'EDIT button stays visible inside edit mode');
+    await page.mouse.click(eb.x, eb.y);
+    await waitFor(page, () => window.__outrun.mode === 'title', 'EDIT click exits edit mode');
+    await sleep(700);
+  }
   await guardReset(page);
 
   // ── into edit on metropol, cycling TRACK with the real arrow ──
@@ -81,6 +103,28 @@ try {
   await sleep(800);
   assert(await page.evaluate(() => window.__outrun.editor.controlMode) === 'free',
     'edit opens in free-fly mode');
+
+  // drag-look: holding LMB/RMB and moving steers the view (operator
+  // 2026-12-16: the mouse must register without the hidden X key), while a
+  // press that never crosses the 4 px threshold stays a plain click.
+  const lookDelta = async (button) => {
+    const p0 = await page.evaluate(() => window.__outrun.editor.getCamPose());
+    await page.mouse.move(600, 400);
+    await page.mouse.down({ button });
+    await page.mouse.move(700, 430, { steps: 6 });
+    await page.mouse.up({ button });
+    const p1 = await page.evaluate(() => window.__outrun.editor.getCamPose());
+    return Math.abs(p1.yaw - p0.yaw) + Math.abs(p1.pitch - p0.pitch);
+  };
+  const dL = await lookDelta('left');
+  assert(dL > 1, `LMB drag looks around (${dL.toFixed(1)}° of yaw+pitch)`);
+  const dR = await lookDelta('right');
+  assert(dR > 1, `RMB drag looks around (${dR.toFixed(1)}° of yaw+pitch)`);
+  const cp0 = await page.evaluate(() => window.__outrun.editor.getCamPose());
+  await page.mouse.click(300, 300); // no movement: must stay a click
+  const cp1 = await page.evaluate(() => window.__outrun.editor.getCamPose());
+  assert(Math.abs(cp1.yaw - cp0.yaw) + Math.abs(cp1.pitch - cp0.pitch) < 0.01,
+    'a movement-free click does not turn the view');
 
   // ── item layer, end to end with the real mouse ──
   const head = await page.evaluate(() => {

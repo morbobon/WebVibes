@@ -216,6 +216,11 @@ export class EditPanels {
             title="Switch the edited map (built-ins + registered customs)"></select>
         </div>`) +
       panel('map', 'MAP') +
+      // Persistent controls line (operator 2026-12-16: mouse input felt dead
+      // in edit mode — mouse-look hid behind the X key with no on-screen cue).
+      // Fixed-position child: escapes the right column, rides the root's
+      // display:none/show gate so it only exists in edit mode.
+      `<div class="edit-controls-hint">WASD fly · X mouse look · drag LMB/RMB look · click pick/place · RMB cancel</div>` +
       `<div class="edit-hint" data-hint></div>`;
     document.body.appendChild(this.root);
     this.hintEl = this.root.querySelector('[data-hint]') as HTMLDivElement;
@@ -400,9 +405,14 @@ export class EditPanels {
       </div>
       <div class="edit-item-row">
         <button data-item-add>Add</button>
-        <button data-item-clone disabled>Clone</button>
-        <button data-item-move disabled>Move</button>
+        <button data-item-clone disabled title="Select an item in the world first">Clone</button>
+        <button data-item-move disabled title="Select an item in the world first">Move</button>
       </div>
+      <!-- Operator 2026-12-16: clicking the visible scenery and getting
+           nothing read as a broken editor — say what is selectable. -->
+      <div class="edit-item-note">Click a placed item in the world to select it —
+        Clone/Move light up on selection. Track dressing (scenery) is not an
+        item yet: it lives in the track, not in the map doc.</div>
       <div class="edit-item-row">
         <label><input type="checkbox" data-item-snap checked> Snap to terrain</label>
       </div>

@@ -58,6 +58,12 @@ export class EditorCam {
     this.onModeChange?.(v);
   }
 
+  /** Drag-look state for the PointerViz diagnostic readout: idle | LMB | RMB. */
+  get dragLook(): string {
+    if (!this.dragging) return 'idle';
+    return this.dragBtn === 2 ? 'RMB' : 'LMB';
+  }
+
   /** S8: follow source + mode side effects + freeDrive click → map point. */
   followSource: EditorFollowSource | null = null;
   onModeChange: ((mode: EditorControlMode) => void) | null = null;
@@ -97,6 +103,14 @@ export class EditorCam {
     document.addEventListener('mousemove', this.onMouseMove);
     // S8: followPick picking + freeDrive click-to-drive ride the canvas.
     this.canvas.addEventListener('pointerdown', this.onCanvasPointerDown);
+    // Drag-look (operator 2026-12-16: "mouse input doesn't register in edit
+    // mode"): mouse-look behind a hidden X key felt dead, so holding LMB/RMB
+    // and moving steers the view. Window-level move/up so the drag survives
+    // leaving the canvas; the canvas contextmenu dies in edit mode (the right
+    // button is a control here — cancel lives in itemLayer, §3.11).
+    window.addEventListener('pointermove', this.onDragMove);
+    window.addEventListener('pointerup', this.onDragUp);
+    this.canvas.addEventListener('contextmenu', this.onCanvasContextMenu);
   }
 
   exit(): void {
@@ -107,6 +121,10 @@ export class EditorCam {
     window.removeEventListener('keyup', this.onKeyUp);
     document.removeEventListener('mousemove', this.onMouseMove);
     this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDown);
+    window.removeEventListener('pointermove', this.onDragMove);
+    window.removeEventListener('pointerup', this.onDragUp);
+    this.canvas.removeEventListener('contextmenu', this.onCanvasContextMenu);
+    this.dragBtn = -1;
     if (document.pointerLockElement) document.exitPointerLock();
   }
 
@@ -217,8 +235,56 @@ export class EditorCam {
   private readonly _ray = new THREE.Raycaster();
   private readonly _ndc = new THREE.Vector2();
 
+  // ── drag-look state (operator 2026-12-16) ─────────────────────────────────
+  private dragBtn = -1;
+  private dragX = 0;
+  private dragY = 0;
+  private dragging = false;
+  /** Movement below this stays a click (pick/place/commit); above it, look. */
+  private static readonly DRAG_PX = 4;
+
+  /** Hold LMB/RMB and move to steer the view — the mouse registers without
+   *  the hidden X key. Click semantics are untouched: the canvas handlers act
+   *  on pointerDOWN, so a press that never crosses the threshold is still a
+   *  plain click, and a drag starts only after the threshold. Touch drags are
+   *  left to the touch controls; pointer lock (X) owns the mouse meanwhile. */
+  private readonly onDragMove = (e: PointerEvent): void => {
+    if (!this.attachedFlag || this.dragBtn === -1) return;
+    if (document.pointerLockElement) return; // locked: onMouseMove owns look
+    const dx = e.clientX - this.dragX;
+    const dy = e.clientY - this.dragY;
+    this.dragX = e.clientX;
+    this.dragY = e.clientY;
+    if (!this.dragging) {
+      if (Math.abs(dx) + Math.abs(dy) < EditorCam.DRAG_PX) return;
+      this.dragging = true;
+    }
+    // Same convention as the locked mousemove: right → turn right, up → look up.
+    this.yaw -= dx * this.sensitivity;
+    this.pitch = CLAMP(this.pitch + dy * this.sensitivity, -89, 89);
+    this.applyToCamera();
+  };
+
+  private readonly onDragUp = (e: PointerEvent): void => {
+    if (e.button === this.dragBtn) { this.dragBtn = -1; this.dragging = false; }
+  };
+
+  /** Edit mode owns the right button (cancel = itemLayer §3.11, drag-look =
+   *  here): the browser context menu never belongs on the edit canvas. */
+  private readonly onCanvasContextMenu = (e: MouseEvent): void => {
+    if (this.attachedFlag) e.preventDefault();
+  };
+
   private readonly onCanvasPointerDown = (e: PointerEvent): void => {
-    if (!this.attachedFlag || e.button !== 0) return;
+    if (!this.attachedFlag) return;
+    if (e.pointerType !== 'touch' && !document.pointerLockElement
+      && (e.button === 0 || e.button === 2)) {
+      this.dragBtn = e.button;
+      this.dragX = e.clientX;
+      this.dragY = e.clientY;
+      this.dragging = false;
+    }
+    if (e.button !== 0) return;
     if (document.pointerLockElement) return;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;

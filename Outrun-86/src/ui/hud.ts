@@ -23,6 +23,7 @@ export class Hud {
   private readonly dragInfoEl: HTMLElement;
   private readonly splitEl: HTMLElement;
   private readonly radioEl: HTMLElement;
+  private readonly editBtnEl: HTMLElement;
   private lastHeat: number | null = null;
   private lastBanner = '';
   private lastPos = '';
@@ -32,8 +33,10 @@ export class Hud {
   private pixelMode = false; // C64 cluster on: vector speed stays hidden (§3.8)
   private gameplayVisible = false; // driving cluster shown (set by setGameplay)
 
-  /** onRadio: in-car radio widget click → C64 / Synth-mode toggle (§3.8). */
-  constructor(root: HTMLElement, onRadio?: () => void) {
+  /** onRadio: in-car radio widget click → C64 / Synth-mode toggle (§3.8).
+   *  onEdit: the EDIT widget next to RADIO (operator 2026-12-16) — mouse
+   *  access to the edit state, in and out (F2's click twin). */
+  constructor(root: HTMLElement, onRadio?: () => void, onEdit?: () => void) {
     root.innerHTML = `
       <div class="speed" id="speed"><b id="kmh">0</b><small>KM/H</small></div>
       <div class="hint" id="hint">W/S throttle · brake&nbsp;&nbsp;A/D steer&nbsp;&nbsp;SPACE handbrake&nbsp;&nbsp;R reset&nbsp;&nbsp;L livery</div>
@@ -47,7 +50,8 @@ export class Hud {
       <div class="results" id="results"></div>
       <div class="finish" id="finish"></div>
       <div class="fps" id="fps"></div>
-      <div class="radio" id="radio" title="C64 / Synth mode (9)">RADIO</div>`;
+      <div class="radio" id="radio" title="C64 / Synth mode (9)">RADIO</div>
+      <div class="radio editbtn" id="editbtn" title="Edit mode (F2)">EDIT</div>`;
     this.kmh = root.querySelector('#kmh')!;
     this.fpsEl = root.querySelector('#fps')!;
     this.finishEl = root.querySelector('#finish')!;
@@ -70,6 +74,11 @@ export class Hud {
     this.radioEl.addEventListener('pointerdown', (e) => {
       e.stopPropagation(); // never double as a start-click
       onRadio?.();
+    });
+    this.editBtnEl = root.querySelector('#editbtn')!;
+    this.editBtnEl.addEventListener('pointerdown', (e) => {
+      e.stopPropagation(); // same guard as the radio: not a start/result tap
+      onEdit?.();
     });
   }
 
