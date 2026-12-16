@@ -16,6 +16,14 @@ a terrain editor mode?"), `docs/edit-mode-build-plan.md` (S1–S12, shipped),
 `docs/metro-rebuild-build-plan.md` (M1–M3, shipped; kitRoads + layout
 generator + jointReport are the modular-road foundation this plan reuses).
 
+Second operator brief 2026-12-16 (same day, after the first brief's decision
+round): multi-layer terrain texturing with per-texture editing, scene-part
+visibility toggles, a draw-distance slider, a neutral default light, and
+scroll-to-rotate for selected items — folded in below as D9–D13 / S22–S24.
+The same message reported the moving ground-level noise layer ("weird layer
+of cloudy noise at ground level … inside the terrain"): diagnosed and fixed
+ahead of this plan — see §5.
+
 ## 0. Ground rules (repo conventions, unchanged)
 
 - Small iterations: one step per commit; build + tests green before commit.
@@ -80,6 +88,46 @@ generator + jointReport are the modular-road foundation this plan reuses).
   in the first step (operator: "as staged + road elevation now").
 - **D8 — parked (later):** spline↔modular hybrid placement; procedural road
   crossings (snap-to-edge auto-creates a cross).
+- **D9 — scene visibility registry (editor-only, 2026-12-16 brief).** Every
+  scene part gets a registry tag at build time and a checkbox in a new EDITOR
+  panel section (VIEW): terrain, road (ribbon + kit), scenery **per type**
+  (vegetation, rocks, props, signs, street furniture, buildings), backdrop
+  (sky dome / addon sky, cloud shell, haze bands, ridge impostor, skirt pair),
+  traffic, weather FX. "Not limited to these": the registry is a name →
+  toggle list, extensible without UI rework. Several groups already carry
+  names usable as registry keys (`chunk-props`, `road-ribbon`, `road-signs`,
+  `kit-roads`, `vegetation`, `edit-items`); terrain meshes and the sky/haze/
+  skirt/ridge pieces get tags where missing. Toggles are editor-only: race and
+  title always render the full scene.
+- **D10 — view-range (draw distance) slider, editor settings (2026-12-16).**
+  The operator wants the whole map in one frame; today the chunk ring streams
+  around the camera so only a slice exists. The slider scales the streaming
+  radius together with fog far and the camera far plane (clamped to the
+  1400 far plane), restored on exit. Interaction: the swiftshader resolution/
+  AO shed ladder (renderer.ts) already reacts to sustained overload — the
+  slider widens the world first, the ladder still protects the frame rate.
+- **D11 — neutral light, editor default (2026-12-16).** A `neutral` entry in
+  the mood table: flat white sun + neutral hemi, fog = light grey, no colour
+  cast — the editor's "white room". Added to the TIME OF DAY list and made
+  the default time of day in edit mode. Race and title moods are untouched.
+- **D12 — scroll-to-rotate selected items (2026-12-16).** With an item (placed
+  or dressing) selected, mouse wheel over the canvas rotates it around world
+  Y (UP): 5° per notch, Shift = 1° fine. Documented in the edit controls hint.
+- **D13 — multi-layer terrain texturing (2026-12-16).** TERRAIN section grows
+  a layer list: Select / Add / Remove / edit per layer. Per-layer controls:
+  texture picker (the ground texture catalogue), **global opacity**,
+  **elevation-band opacity** — low / high range in metres above the sea-level
+  datum between which the layer shows, **variation** (a smooth noise
+  modifier on the band edges, perlin-style), **blend distance** (how softly
+  opacity falls to 0 outside the range) — and an **optional alpha mask**
+  (fbm noise, or a hydrology mask: e.g. a layer that only shows below the
+  datum = shore/wet ground). Operator's "or water/ocean?": a water/ocean
+  MASK is in scope via the hydrology mask; rendering an ocean surface itself
+  stays out of scope (the bay track's water slice is track-specific dressing).
+  Sea-level datum: field terrain defines one; strip maps take the road plane
+  (y = 0 at the spine) until S17 lands. Shader: the existing per-vertex
+  family-weight blend (`aFamW`) grows per-layer in-shader weights from height
+  + mask so no extra draws or materials appear.
 
 ## 2. Architecture notes
 
@@ -143,9 +191,14 @@ contract (test assertions) → evidence → commit.
   Scope: click selects dressing like an item (dressing picks ride the item
   layer's pick with a second ray pass); selected dressing shows a compact
   bar (Move / Delete / Restore); moves/deletes write deltas (S15).
+  Also selection transform UX (D12): wheel over the canvas with a selection
+  rotates the item around world Y (5°/notch, Shift = 1°), placed and dressing
+  alike.
   Contract: real-mouse click on a tree selects it (readout shows the key);
   Move drags with the existing ghost; Delete writes `removed`; Restore
-  clears it; right-click cancel unchanged. Evidence: s16-dressing-selected.jpeg.
+  clears it; right-click cancel unchanged; wheel over a selected item changes
+  its Y rotation by the step (and by Shift steps with Shift held). Evidence:
+  s16-dressing-selected.jpeg.
 - **S17 — terrain v2: field model + knobs + presets (D1/D2).**
   Scope: `FieldTerrain` sampler; doc `terrain.mode` + knob set; preset packs;
   MAP panel TERRAIN section grows the knobs + preset buttons + mode toggle;
@@ -191,6 +244,40 @@ contract (test assertions) → evidence → commit.
   1 cm (editor reads the same jointReport); snap-to-terrain Y equals field/
   strip height at the node. Evidence: s21-nodes.jpeg + s21-kit-place.jpeg.
 
+- **S22 — scene visibility + view range (D9, D10).**
+  Scope: registry tags on every scene part (build-time userData + a name
+  fallback for the already-named groups); VIEW section in the EDITOR panel;
+  view-range slider in EDITOR SETTINGS scaling streaming radius + fog far +
+  camera far, restored on exit.
+  Contract: toggling a layer hides exactly its meshes (census of visible
+  meshes per tag drops to 0, others unchanged); toggling terrain does not
+  hide the road and vice versa; view-range max shows far chunks the base
+  radius culls (census of streamed chunks grows); exit edit restores fog/far/
+  streaming; race unaffected by any toggle. Evidence: s22-view-layers.jpeg.
+- **S23 — neutral light + editor default (D11).**
+  Scope: `neutral` mood entry (sun/hemi/fog/clouds fields), TIME OF DAY list
+  entry, edit-mode default mood = neutral; edit entry keeps the user's
+  previous choice inside the session.
+  Contract: entering edit with no prior choice lands on neutral; the mood
+  dropdown lists neutral; switching moods still re-grades skirt/haze/ridge;
+  race start on a track ignores the editor mood (existing rule). Evidence:
+  s23-neutral.jpeg.
+- **S24 — terrain texture layers (D13).**
+  Scope: layer list UI (Select/Add/Remove/edit rows); per-layer controls per
+  D13; in-shader per-layer weights (height band + variation noise + blend
+  distance + mask); doc `textureLayers` schema + round-trip; strip maps
+  usable now, field maps' band heights ride the S17 field sampler (S24's
+  field side lands with or after S17; the strip side does not wait).
+  Contract: adding a layer with opacity 1 and a full-height band replaces the
+  base tint where the layer texture says so (probe: sampled diffuse colour);
+  band low/high clamp opacity outside the range (probe at heights); variation
+  modulates band edges (probe variance); blend distance softens the ramp;
+  mask (noise or hydrology) gates alpha; removing a layer restores the base;
+  doc round-trip preserves every control. Evidence: s24-texture-layers.jpeg.
+
+S22/S23 are independent of S13–S21 and may land in any order (both are pure
+editor UX / mood-table work); S24's field side waits for S17.
+
 Parked (D8): hybrid spline↔modular; procedural crossings. Not before S21 lands.
 
 ## 4. Definition of done
@@ -207,5 +294,69 @@ Parked (D8): hybrid spline↔modular; procedural crossings. Not before S21 lands
       terrain/end snaps; kit-segment placement with verified joints (S20, S21).
 - [ ] Editor = race = title: every edit above visible in races and title
       (S14 backbone; re-asserted per step).
+- [ ] Scene parts toggleable individually in the editor (terrain, road,
+      scenery per type, backdrop, traffic); view-range slider shows the whole
+      map in one frame (S22).
+- [ ] Neutral light in the time-of-day list and the edit-mode default (S23).
+- [ ] Terrain texture layers: add/select/remove/edit with opacity, elevation
+      band, variation, blend distance and optional mask (S24).
+- [ ] Wheel rotates the selected item around world Y (S16).
 - [ ] Suites green at every commit; evidence committed; this doc's boxes
       ticked with per-item references at the end.
+
+## 5. Shipped fix — the moving ground-level noise layer (2026-12-16)
+
+Operator report: "weird layer of cloudy (perlin?) noise at ground level that
+is moving … VERY out of place — especially inside the terrain … regardless
+fix it." Diagnosis was probe-driven (evidence/editmode/probe-* isolation
+shots, since deleted): five stacked mechanisms, each real, all fixed in one
+commit:
+
+1. **HazeBands sheet (the main culprit).** The three camera-following ground
+   haze rings (inner radii 45–190 m) sheeted their drifting fbm over the near
+   view: from an elevated camera they projected noise straight onto the
+   terrain; from a ground camera they crossed the road. Fixed: inner radii
+   150–320 m (horizon strip only), noise repeats 5–9 → 2–3 (the old tiling
+   put the finest fbm octave at ~0.5–2 m world scale = per-pixel salt), and a
+   camera-elevation gate fading the set out above 22–55 m.
+2. **Skirt void hole.** With the sheet gone, the phase-7 skirt disc's grade
+   (mood dome ground tone × 0.30 lerp × 0.72 — near-black in overcast) read
+   as a black quadrant beyond the corridor; the sheet had masked it. Fixed:
+   grading leans on the fog colour (disc 0.65 / wall 0.85, no darkening
+   scalar) and the skirt haze ramp starts at 90 m instead of 320 m.
+3. **Screen-space hash mottle on terrain.** A per-pixel `gl_FragCoord` hash
+   (±10 % past 60 m) re-randomised every frame and every camera move =
+   shimmering moving salt. Removed; the world-space shoulder mottle already
+   carries far-field variation.
+4. **Sub-pixel family detail moiré.** The family albedo multiplier (0.45
+   floor) and roughness grain aliased into dense dark blotches at range.
+   Both fade to neutral across 80–180 m.
+5. **Cloud shell horizon band.** The stretched planar-projection band sat
+   inside the fade ramp, hovering over distant terrain. Fade raised
+   (0.05–0.22 dir.y) and the uv denominator floor 0.12 → 0.25.
+
+Also in the same pass: the terrain macroPatch fine octave moved 12 m → 16 m
+cells (it sat at the Nyquist limit of the 8 m vertex grid).
+
+Evidence: evidence/editmode/fix-groundnoise-aerial-before.jpeg (sheet + void,
+city aerial) vs fix-groundnoise-aerial.jpeg (clean, same pose/mood). Gates:
+edit-mode + metro suites green, `npx tsc --noEmit` clean.
+
+## 6. Review pass (2026-12-16, self-review before start)
+
+- Order check: S13 (colliders) and S14 (doc-as-world-source) are the load-
+  bearing pair — every later step's edits must survive save → race, so S14
+  lands before S15+. S15 before S16 (UI writes deltas S15 defines). S17
+  before S18 (sculpt needs the field) and before S24's field side. S19 needs
+  a height source for pillar seating → after S17 for field maps, strip maps
+  unaffected. S20 before S21 (nodes edit generator output). Consistent.
+- Dependency gap found and closed: S24's elevation band needs a sea-level
+  datum — noted in D13 (field defines one; strip maps use y = 0 until S17).
+- Risk noted: D10's streaming-radius scaling multiplies chunk build cost;
+  the swiftshader ladder (renderer.ts) remains the backstop, and the slider
+  clamps at the 1400 m far plane.
+- Risk noted: D9's registry must tag sky-owned pieces (clouds, haze bands,
+  ridge, skirt) — they are not chunk children; the tag list in D9 names them.
+- Scope check vs docs/edit-mode.txt: roads were never in the original doc
+  (only as "items must not sit on the road"); D7 is new scope from the
+  operator's brief, recorded here so future readers are not misled.
