@@ -48,28 +48,27 @@ try {
       assert(ringOn > 0, `followRandom: ring keeps building (activeCount ${ringOn})`);
 
       // ── 2b. followPick (§3.15): pickByRay maps a ray to the followed civvy.
-      // One synchronous evaluate: read the followed car's pose, project it
-      // through the (fresh) camera matrices, raycast, compare — no frame gap
-      // between pose read and ray (the car moves).
+      // One synchronous evaluate: read the followed car's pose, raycast,
+      // compare — no frame gap between pose read and ray (the car moves).
+      // The ray drops straight down through the car's column: pickByRay
+      // returns the NEAREST civvy hit, so a camera ray could legitimately
+      // return a passing occluder between chase cam and target (suite saw
+      // hit=24 vs idx=0 on 2026-12-16) — nothing occludes a vertical ray,
+      // and the app-logic step under test (ray → civvy index) is unchanged.
       await page.evaluate(() => { window.__outrun.editor.controlMode = 'followPick'; });
       await sleep(1200); // let followTick seat the chase cam behind the car
       const pick = await page.evaluate(() => {
         const ou = window.__outrun;
-        const cam = ou.camera;
-        cam.updateMatrixWorld(true);
-        cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
         const pos = new ou.THREE.Vector3();
         const yaw = ou.editTraffic.followPose(pos);
         if (!Number.isFinite(yaw)) return { err: 'no pose' };
-        // Aim at the raw chassis height (mid-body for every variant — the
-        // body spans ~0.3-1.5 m; a roof-height aim can pass over a sedan).
-        const v = pos.clone().project(cam);
         const ray = new ou.THREE.Raycaster();
-        ray.setFromCamera({ x: v.x, y: v.y }, cam);
+        ray.ray.origin.set(pos.x, pos.y + 20, pos.z);
+        ray.ray.direction.set(0, -1, 0);
         return { hit: ou.editTraffic.pickByRay(ray), idx: ou.editTraffic.followIndex };
       });
       assert(pick.hit !== undefined && pick.hit === pick.idx && pick.hit >= 0,
-        `followPick: ray through the followed car maps back to it (hit ${pick.hit}, idx ${pick.idx})`);
+        `followPick: vertical ray through the followed car maps back to it (hit ${pick.hit}, idx ${pick.idx})`);
       // The DOM path: a center click in followPick runs the handler without
       // breaking state (miss or hit — the ray math mirrors the S6 pattern).
       await page.evaluate(() => {

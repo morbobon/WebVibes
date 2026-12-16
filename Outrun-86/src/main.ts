@@ -2079,6 +2079,9 @@ async function boot(): Promise<void> {
       commitMove: (): void => { itemLayer.commitMove(); },
       cancelMove: (): void => { itemLayer.cancelMove(); },
       getGhostState: (): 'idle' | 'moving' => itemLayer.ghostState,
+      /** Manual-placement arm state (§3.9): the catalog id a canvas click
+       *  would place, null when idle/moving. Test hook (real-mouse probe). */
+      placing: (): string | null => itemLayer.placing,
       /** S8 (§3.13): fleet show/hide + the owned-mesh census probe. */
       setTrafficVisible: (v: boolean): void => { editTraffic?.setVisible(v); },
       trafficMeshProbe: (): { total: number; visible: number; headPoolOn: boolean } =>

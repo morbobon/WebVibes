@@ -346,17 +346,25 @@
     filter: drop-shadow(0 0 26px rgba(252, 74, 26, 0.4));
   }
   .title-sub { color: #e8ecf3; letter-spacing: 0.5em; font-size: 15px; text-indent: 0.5em; }
-  .title-mode {
-    display: flex; align-items: center; gap: 18px; margin-top: 8px;
-    font-size: 26px; letter-spacing: 0.18em;
-  }
-  .title-mode .arrow { color: #9aa4b5; font-size: 18px; cursor: pointer; pointer-events: auto; user-select: none; }
-  .title-mode .arrow:hover { color: #f7b733; }
-  .title-mode .mode-name {
-    min-width: 320px; text-align: center; font-weight: 700;
+  /* MODE/TRACK/CAR selector rows (markup: .title-sel > .sel-row > label +
+     arrows + value). The arrows carry pointerdown bindings (titleScreen's
+     bind()) — they MUST keep pointer-events: auto or real clicks fall
+     through the overlay to the canvas (operator report 2026-12-16: "mouse
+     input doesn't work" — the old .title-mode rules below never matched
+     this markup, so the arrows were unclickable AND unstyled). */
+  .title-sel { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+  .sel-row { display: flex; align-items: center; gap: 10px; }
+  .sel-label { width: 62px; color: #9aa4b5; font-size: 12px; letter-spacing: 0.22em; }
+  .sel-val {
+    min-width: 210px; font-size: 15px; font-weight: 700; letter-spacing: 0.12em;
     background: linear-gradient(92deg, #f7b733, #fc4a1a);
     -webkit-background-clip: text; background-clip: text; color: transparent;
   }
+  .title-sel .arrow {
+    color: #9aa4b5; font-size: 16px; cursor: pointer;
+    pointer-events: auto; user-select: none;
+  }
+  .title-sel .arrow:hover { color: #f7b733; }
   .title-hint { color: #9aa4b5; font-size: 12px; letter-spacing: 0.22em; margin-top: -4px; }
   /* Top-left column sits over lit world geometry (buildings at dusk), so the
      gray menu chrome carries a shadow for contrast against bright facets. */
