@@ -154,6 +154,23 @@ ahead of this plan — see §5.
   (y = 0 at the spine) until S17 lands. Shader: the existing per-vertex
   family-weight blend (`aFamW`) grows per-layer in-shader weights from height
   + mask so no extra draws or materials appear.
+- **D16 — editor panel restructure (operator, 2026-12-17).** The editor panel
+  column moves to the LEFT side. The MAP panel splits into five panels (the
+  EDITOR panel — FILE/VIEW/SETTINGS — stays):
+  1. **MAP** — Title (meta name/title/subtitle), Configuration (renamed from
+     "Map settings": traffic/modes/weather + spawn), Graphics.
+  2. **TERRAIN** — Type (strip heightmap vs procedural field + sculpt brush),
+     elevation, seed, and Textures (the S24 layer list).
+  3. **TRACK** — spline/modular placement, road elevation, loop toggle,
+     generator knobs (S20/S21 content lands here).
+  4. **SCENERY** — Backdrop, environment map, Items (Add/Clone/Remove).
+  5. **PROPERTIES** — per-selection settings: the sliders/checkboxes for the
+     currently selected item (rotation/scale/snap/collider) and the dressing
+     readout.
+  Sections move wholesale; `data-section`/`data-*` keys stay stable where a
+  test pins them, and the tests that pin panel/section NAMES update with the
+  step. The controls hint mirrors to bottom-right so the left column never
+  covers it; the dressing bar keeps bottom-center.
 
 ## 2. Architecture notes
 
@@ -329,6 +346,21 @@ contract (test assertions) → evidence → commit.
   S-era suites still pass (same default shape when unspecified).
   Evidence: s26-fit-before.jpeg / s26-fit-after.jpeg (truck variant at
   a wall, same pose) + the coverage numbers in the commit message.
+- **S27 — editor panel restructure (D16).**
+  Scope: root column to the left; five panels per D16 (MAP / TERRAIN /
+  TRACK / SCENERY / PROPERTIES) beside the untouched EDITOR panel; sections
+  move wholesale (TITLE+CONFIGURATION+GRAPHICS → MAP; TERRAIN+TEXTURES →
+  TERRAIN; track knobs/spawn/seed → TRACK; ITEM add controls + backdrop +
+  environment map → SCENERY; selection transform sliders/checkboxes →
+  PROPERTIES); controls hint mirrors bottom-right; every handler re-wires to
+  its section's new home.
+  Contract: panel census = 6 (5 new + EDITOR) with the D16 section lists;
+  real-mouse clicks reach the moved controls (add an item from SCENERY,
+  transform it from PROPERTIES, toggle a map setting from MAP/Configuration,
+  turn a terrain knob from TERRAIN — S12 discipline); the root column sits
+  left of center and the hint line right of center; doc round-trips unchanged
+  (sections are views over the same doc).
+  Evidence: s27-panels-left.jpeg (left column with the five panels open).
 
 S22/S23 are independent of S13–S21 and may land in any order (both are pure
 editor UX / mood-table work); S24's field side waits for S17; S25 is a pure
@@ -358,6 +390,8 @@ Parked (D8): hybrid spline↔modular; procedural crossings. Not before S21 lands
 - [ ] Terrain texture layers: add/select/remove/edit with opacity, elevation
       band, variation, blend distance and optional mask (S24).
 - [ ] Wheel rotates the selected item around world Y (S16).
+- [ ] Editor column on the left; MAP split into MAP / TERRAIN / TRACK /
+      SCENERY / PROPERTIES per D16 (S27).
 - [ ] Every car fleet's wheels spin with distance travelled (S25).
 - [ ] Suites green at every commit; evidence committed; this doc's boxes
       ticked with per-item references at the end.
