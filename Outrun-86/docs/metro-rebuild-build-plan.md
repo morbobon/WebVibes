@@ -226,23 +226,66 @@ only). Evidence dir: `evidence/metro/`.
   they are NOT edit-mode steps, so a sibling runner `tools/metro-test.mjs`
   is the clean home (same lib, same discipline).
 
+**M3 results (2026-12-16, `tools/test-metro-step3.mjs`, 16 assertions):**
+
+- Clean-arena rule: `lab.go` steps the sim synchronously, so every live
+  race entity freezes mid-pose — the rival grid parks on the ribbon at the
+  spawn and the civvy fleet parks mid-lane. The first soak (race started
+  before the lab) ploughed into them at 30+ m/s: flip + watchdog reset +
+  99 kicks. The soak therefore runs BEFORE the race on a cleared field:
+  `__outrun.clearField()` disposes the title attract fleet (physics bodies
+  included — `TrafficFleet.dispose` → `RapierVehicle.dispose` removes the
+  chassis); `runMode` respawns the race fleet afterwards.
+- Soak regime: full-throttle `hold` reaches ~200 km/h on metropol's long
+  straights and must scrub to a crawl at every ~5 m miter. That regime
+  trips the vehicle's KNOWN high-speed wheel instability (the lab header's
+  own tuning quote: "jumps and rolls at speed") — 29 kicks ride with it.
+  The ground is provably not the cause: collider probe 2026-12-16 — 1960
+  down-rays along the whole spine (lat −5..+5) + fine grids at idx 190-215
+  — 0 misses, 0 defects, y = 0.00 everywhere; 24 static terrain colliders
+  cover the ring. Kicks are reported, not gated; the plan's criteria are
+  resets/falls/laps/timer/AI-ribbon.
+- Lap counting: the lab blocks the game loop, so the director's feed never
+  sees the soak — laps are counted from the car's spine-sample-index
+  sequence (forward wraps at the closed-spine seam; wide slides can jump
+  the nearest-sample projection, so only monotone forward progress counts).
+  The recorded trajectory is then REPLAYED through the race director
+  (update + feed at the lab's cadence) to prove the lap timer completes:
+  phase finished, 2 laps, best lap timed, 4-row results table.
+- Numbers (three consecutive runs, byte-identical telemetry): 2 wraps,
+  0 resets, 0 flips, vMax 218 km/h, latPeak 4.29 m; AI census civvy 4.08 /
+  rival 5.24 m of the 10 m drive width; replay 682 samples, results 4 rows.
+  Evidence: `m3-soak.jpeg` (race cam: countdown, P1/4, grid on the ring) +
+  `m3-aerial.jpeg` (whole ring from the editor fly-cam, haze zeroed).
+
 ## 3. Definition of done
 
-- [ ] METROPOL old world gone: no building rows, no overpasses, no crossing
+- [x] METROPOL old world gone: no building rows, no overpasses, no crossing
       lanes, no wet ribbon; grep `metropol` shows only: kept id, loaders,
-      zone entry, tagline, kit gates.
-- [ ] Rule 1 (modular roads exclusively, no gaps): every road surface in the
+      zone entry, tagline, kit gates. (M1, `a76a78e`; step1 test asserts.)
+- [x] Rule 1 (modular roads exclusively, no gaps): every road surface in the
       world is a kit instance; jointReport shows 100% paired ports, every
-      joint < 1 cm; zero unpaired ports facing the void.
-- [ ] Rule 2 (completely flat): terrainAmp/elevAmp/bankK/maxBank = 0;
+      joint < 1 cm; zero unpaired ports facing the void. (M2, `23aea56`:
+      152 joints, worst Δ 4.02e-14 m, 0 bad, 0 unpaired — step2 test.)
+- [x] Rule 2 (completely flat): terrainAmp/elevAmp/bankK/maxBank = 0;
       spine y ≡ 0; test asserts flatness at ring samples + interior probe.
-- [ ] "Nothing in it": no vegetation, no signs, no dressing, no buildings —
+      (M1 def + step1; M3 adds the spine tolerance 0.085 m vs the kit
+      centreline and the collider probe: 1960 down-rays along the whole
+      spine + fine grids at the corner regions — 0 misses, 0 defects,
+      y = 0.00 everywhere, 2026-12-16.)
+- [x] "Nothing in it": no vegetation, no signs, no dressing, no buildings —
       scene-graph assertions in M1's test.
-- [ ] Existing machinery intact: full edit-mode suite green (S10 built-in
+- [x] Existing machinery intact: full edit-mode suite green (S10 built-in
       id list, S5 catalog families), smoke-boot green, zero console errors
-      on boot + metropol load.
-- [ ] Race-able: a quickRace lap completes on the ring (M3 soak).
-- [ ] Evidence shots committed; docs (this plan + draft) committed.
+      on boot + metropol load. (Re-run after M3: 11 steps + smoke green.)
+- [x] Race-able: a quickRace lap completes on the ring (M3 soak). (M3: 2
+      forward wraps, 0 resets, 0 flips; lap timer closes a 2-lap results
+      table via the director replay; AI census on the ribbon 4.08/5.24 m.)
+- [x] Evidence shots committed; docs (this plan + draft) committed.
+      (m1-flat, m2-grid, m2-corner, m3-soak, m3-aerial; this commit.)
+      Root index.html card check: the Outrun-86 card shows The Mountains
+      (screenshot.jpeg) — the old METROPOL never appeared on it, so no
+      refresh was needed (AGENTS.md rule satisfied).
 
 ## 4. Risks
 

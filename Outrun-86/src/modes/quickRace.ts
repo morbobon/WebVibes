@@ -114,6 +114,13 @@ export class QuickRace {
   /** Phase-4 evidence passthrough (AI fleets only; RemoteFleet → null). */
   get rivalEvidence() { return this.fleet.evidence?.() ?? null; }
 
+  /** M3 (metro soak): worst rival |lateral| (measured racing line); -1 for
+   *  remote fleets (no local rivals to census). */
+  get rivalLateralMax(): number {
+    const f = this.fleet as { maxLateralAbs?: () => number };
+    return f.maxLateralAbs?.() ?? -1;
+  }
+
   /**
    * Advance the race. `playerArc` is the player's arc-length position (m);
    * `playerSpeed` feeds the AI rubber band (ignored by remote fleets);

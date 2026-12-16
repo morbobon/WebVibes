@@ -1261,6 +1261,16 @@ export class TrafficFleet {
   /** Test probe: fleet size (editor.trafficProbe). */
   get civilianCount(): number { return this.civilians.length; }
 
+  /** M3 soak probe (metro rebuild): worst |lateral| over live civvies — the
+   *  solver-fresh signed offset from the spine (c.lateral, the update loop's
+   *  projection). The AI must stay ON the ribbon: within roadWidth/2 plus the
+   *  lane meander margin (the stray-rescue gate is roadWidth/2 + 3). */
+  maxLateralAbs(): number {
+    let m = 0;
+    for (const c of this.civilians) m = Math.max(m, Math.abs(c.lateral));
+    return m;
+  }
+
   // ── phase 24: attract-mode follow target (title camera) ───────────────────
   // pickFollowCar chooses a random civvy; followPose writes its world position
   // into the caller's vector and returns its travel yaw (the same heading math

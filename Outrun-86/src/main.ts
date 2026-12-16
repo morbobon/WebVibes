@@ -2004,6 +2004,19 @@ async function boot(): Promise<void> {
     /** Edit mode (S1): enter/exit + fleet handle. `editor` is the growing
      *  automation surface (plan §7) — one entry per build step. */
     enterEdit, exitEdit,
+    /** M3 (metro soak): dispose EVERY traffic fleet (title attract / drive /
+     *  edit) so the handling lab soaks on an EMPTY arena — frozen rival grids
+     *  and parked civvies are collision contamination, not ring geometry.
+     *  Fleets respawn on the next mode change (runMode / spawnTitleTraffic /
+     *  spawnEditTraffic), so this is soak-setup only. Returns how many
+     *  fleets were disposed. */
+    clearField: (): number => {
+      let n = 0;
+      if (titleTraffic) { titleTraffic.dispose(); titleTraffic = null; n++; }
+      if (traffic) { traffic.dispose(); traffic = null; n++; }
+      if (editTraffic) { editTraffic.dispose(); editTraffic = null; n++; }
+      return n;
+    },
     get editTraffic() { return editTraffic; },
     editor: {
       enter: (): void => { enterEdit(); },
@@ -2077,6 +2090,10 @@ async function boot(): Promise<void> {
         editTraffic
           ? { civilianCount: editTraffic.civilianCount, groups: editTraffic.debugGroups() }
           : { civilianCount: 0, groups: [] },
+      /** M3 (metro soak): worst AI lateral offset over the LIVE fleet (drive
+       *  fleet during a race, edit fleet in the editor); −1 when no fleet. */
+      trafficLateralMax: (): number =>
+        (editTraffic ?? traffic)?.maxLateralAbs() ?? -1,
       /** S8 (§3.15): freeDrive seat at (x, z) — the click path's twin. Twin
        *  semantics included: always seats + shows the car + snaps the chase
        *  cam, so a test caller outside freeDrive inherits that behaviour

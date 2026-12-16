@@ -984,6 +984,15 @@ export class RivalFleet {
     }));
   }
 
+  /** M3 soak probe (metro rebuild): worst |lateral| over the field — the
+   *  measured racing line (r.lateral, re-derived from the chassis pose each
+   *  update). Rivals must stay on the ribbon: within the drive half-width. */
+  maxLateralAbs(): number {
+    let m = 0;
+    for (const r of this.rivals) m = Math.max(m, Math.abs(r.lateral));
+    return m;
+  }
+
   /**
    * PHYSICS-AI: compose rival #idx's instance matrices from its chassis pose.
    * The ground-referenced template hangs rideDrop below the chassis origin
