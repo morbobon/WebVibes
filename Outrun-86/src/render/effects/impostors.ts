@@ -120,7 +120,11 @@ export function addSkirtHaze(plain: THREE.Mesh, wall: THREE.Mesh): void {
           `
   {
     float dH = length(vViewPosition);
-    float hH = smoothstep(320.0, 980.0, dH);
+    // 2026-12-16: ramp starts at 90 m (was 320): the skirt is fog:false by
+    // phase-7 design, so without an early haze lift the graded disc reads
+    // several stops darker than the fog-lifted terrain corridor at the same
+    // aerial range (operator crop: dark quadrant beyond the corridor).
+    float hH = smoothstep(90.0, 520.0, dH);
     gl_FragColor.rgb = mix(gl_FragColor.rgb, uHazeColor, hH);
   }
   #include <tonemapping_fragment>`,
@@ -135,8 +139,10 @@ export function addSkirtHaze(plain: THREE.Mesh, wall: THREE.Mesh): void {
  * with fog off, so beyond the terrain strip the horizon band stayed mud-dark
  * against the pale fog sky ("significantly better backdrops … coloured like
  * the fog"). Now each rides the mood palette: the mood's dome ground tone
- * pulled toward the fog colour (disc 0.30, wall 0.55 — the wall is farther
- * and reads hazier), darkened enough that the road still reads on top.
+ * pulled toward the fog colour. 2026-12-16 re-grade: disc 0.65 / wall 0.85
+ * toward the fog colour, no darkening scalar — the old 0.30/0.55 + ×0.72/×0.85
+ * grading went void-black in moods whose dome ground tone is near-black once
+ * the haze bands stopped masking the skirt (operator aerial crop).
  * Fog stays OFF on both (phase-7 lesson: a fully fogged disc read as a
  * beach/void gap) — the grading + the ridge tint carry the aerial side.
  */
@@ -148,8 +154,14 @@ export function setSkirtMood(
   // flat background, as the ground-tone fallback.
   const ground = new THREE.Color(m.dome?.ground ?? m.hemi.ground ?? m.background);
   const fog = new THREE.Color(m.fog.color);
-  const disc = ground.clone().lerp(fog, 0.30).multiplyScalar(0.72);
-  const w = ground.clone().lerp(fog, 0.55).multiplyScalar(0.85);
+  // 2026-12-16 operator aerial crop: overcast's dome ground tone is near-black,
+  // so disc 0.30-lerp × 0.72 graded the skirt to a void hole — masked only by
+  // the haze-band noise sheet until that sheet was fixed (the hole then read
+  // as a black quadrant beyond the corridor). Lean the grading on the mood's
+  // FOG colour instead: it is the colour the horizon actually reads, so the
+  // skirt stays aerial perspective instead of a hole in every mood.
+  const disc = ground.clone().lerp(fog, 0.65);
+  const w = ground.clone().lerp(fog, 0.85);
   (plain.material as THREE.MeshStandardMaterial).color.copy(disc);
   (wall.material as THREE.MeshStandardMaterial).color.copy(w);
   // The haze uniform rides the same fog colour (addSkirtHaze's far-band mix).

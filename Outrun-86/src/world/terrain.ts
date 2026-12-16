@@ -262,12 +262,15 @@ function macroPatch(x: number, z: number): number {
   patch120 ??= valueNoise2D(8612, 64);
   patch12 ??= valueNoise2D(5331, 64);
   // 64 lattice cells per unit: sampling at x/768 → ~12 m cells, x/2560 → ~40 m,
-  // x/7680 → ~120 m.
+  // x/7680 → ~120 m. The fine octave rides an 8 m vertex grid, so 12 m cells
+  // sat at the Nyquist limit and aliased into cloudy ground blotches (operator
+  // 2026-12-16); 16 m cells keep the breaking-up role without the moire.
   const a = tileFbm(patch40, x / 2560, z / 2560, 2) - 0.5; // ≈ ±0.5
   const b = tileFbm(patch120, x / 7680, z / 7680, 2) - 0.5;
-  const c = tileFbm(patch12, x / 768, z / 768, 2) - 0.5;
+  const c = tileFbm(patch12, x / 1024, z / 1024, 2) - 0.5;
   // Round 5 ("they're too bland" — all terrains): ±20% → ±26% macro blotch.
-  return (a * 0.5 + b * 0.22 + c * 0.28) * 0.52;
+  // 2026-12-16: fine-octave weight trimmed 0.28 → 0.22 as its cell size grew.
+  return (a * 0.5 + b * 0.24 + c * 0.22) * 0.52;
 }
 
 let groundRough: THREE.DataTexture | null = null;
@@ -830,15 +833,14 @@ uniform float uFamNrmScale;`)
   famDet += texture2D(tFamDet1, vMapUv) * vFamW.g;
   famDet += texture2D(tFamDet2, vMapUv) * vFamW.b;
   famDet += texture2D(tFamDet3, vMapUv) * vFamW.a;
-  diffuseColor.rgb *= clamp(famDet.rgb, 0.45, 1.0);
-  // BACKLOG #16(a): distance-aware mottle — macroPatch (±20%, 12-120 m) and
-  // the family detail go sub-pixel at road distance, so the shoulder apron
-  // reads as one flat wedge of paint. A per-pixel hash mottle ramps in past
-  // 60 m (0 at the camera, ±5% at 150 m) breaks the flat paint without
-  // touching the near-field texture work. Zero allocations, one hash.
+  // Distance-aware detail: the family multiplier carries character up close
+  // but goes sub-pixel past ~80 m, where a 0.45-floor multiplier aliases into
+  // dense dark blotches (operator 2026-12-16: "cloudy noise layer at ground
+  // level ... inside the terrain"). Fade the albedo multiplier to neutral with
+  // distance; the world-space shoulder mottle below keeps far fields alive.
   float md = distance(vWPos, cameraPosition);
-  float mottle = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-  diffuseColor.rgb *= 1.0 + mottle * clamp((md - 60.0) / 90.0, 0.0, 1.0) * 0.10;
+  float detFade = 1.0 - smoothstep(80.0, 180.0, md);
+  diffuseColor.rgb *= mix(vec3(1.0), clamp(famDet.rgb, 0.45, 1.0), detFade);
   // Operator round 6 ("more blending along the edges and sides of the roads in
   // all tracks — this line is unnaturally sharp — plus Perlin-like noise for
   // darkening for variation"): the grime/seam shoulder bands live here now.
@@ -866,7 +868,10 @@ uniform float uFamNrmScale;`)
                   + texture2D(tFamDet1, vMapUv).a * vFamW.g
                   + texture2D(tFamDet2, vMapUv).a * vFamW.b
                   + texture2D(tFamDet3, vMapUv).a * vFamW.a;
-  roughnessFactor = clamp(roughnessFactor * famRough, 0.06, 1.0);
+  // Same distance fade as the albedo multiplier: sub-pixel roughness grain
+  // aliases into specular speckle at range.
+  float rFade = 1.0 - smoothstep(80.0, 180.0, distance(vWPos, cameraPosition));
+  roughnessFactor = clamp(roughnessFactor * mix(1.0, famRough, rFade), 0.06, 1.0);
 }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 #ifdef USE_NORMALMAP_TANGENTSPACE

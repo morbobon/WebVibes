@@ -396,11 +396,17 @@ void main() {
   vec3 dir = normalize(vDir);
   // Planar projection onto the cloud deck; the drift slides the sample point
   // (seam-free — there is no uv wrap to tear).
-  vec2 uv = dir.xz / (max(dir.y, 0.0) + 0.12) * 0.85;
+  // Denominator floor 0.25 (was 0.12): the planar projection stretches noise
+  // ~8x near the horizon; with the old floor the stretched band sat INSIDE the
+  // fade ramp, so a drifting smear band hovered exactly where distant terrain
+  // meets the sky (operator 2026-12-16: "cloudy noise layer at ground level,
+  // moving, inside the terrain"). Higher floor + later fade keep the stretch
+  // above the horizon line, in sky only.
+  vec2 uv = dir.xz / (max(dir.y, 0.0) + 0.25) * 0.85;
   uv += uTime * vec2(0.0075, 0.0030);
   float n = cfbm(uv);
   float alpha = smoothstep(uCover, uCover + 0.26, n);
-  alpha *= smoothstep(0.02, 0.14, dir.y);          // horizon: no smear band
+  alpha *= smoothstep(0.05, 0.22, dir.y);          // horizon: no smear band
   alpha *= 1.0 - smoothstep(0.60, 0.90, dir.y);    // zenith: no convergence blob
   alpha *= uOpacity;
   if (alpha < 0.004) discard;
@@ -680,10 +686,21 @@ interface HazeBandSpec {
   repeat: [number, number];
 }
 
+// 2026-12-16 operator report ("weird layer of cloudy noise at ground level
+// that is moving … inside the terrain"): two defects in the old spec.
+//  • inner radii 45-190 m put the band planes ACROSS the near view: from a
+//    ground camera the bands sheeted over the road ahead, from an elevated
+//    (edit/aerial) camera they projected their noise straight onto the
+//    terrain. The bands are a horizon cue — they start 150+ m out now, where
+//    from a car eye they sit in the horizon strip instead of on the road.
+//  • repeats 5-9 tiled the 128² fbm so the finest octave landed at ~0.5-2 m
+//    world scale = per-pixel salt at horizon range. Repeats 2-3 keep the
+//    billows at 10-30 m. The elevation gate in update() hides the whole set
+//    once the camera flies above the ground viewpoint class.
 const HAZE_BANDS: readonly HazeBandSpec[] = [
-  { inner: 45, outer: 240, y: 2.0, drift: [0.0060, 0.0035], repeat: [5, 5] },
-  { inner: 110, outer: 430, y: 6.0, drift: [-0.0050, 0.0060], repeat: [7, 7] },
-  { inner: 190, outer: 640, y: 11.0, drift: [0.0040, -0.0055], repeat: [9, 9] },
+  { inner: 150, outer: 420, y: 2.0, drift: [0.0060, 0.0035], repeat: [2, 2] },
+  { inner: 220, outer: 700, y: 6.0, drift: [-0.0050, 0.0060], repeat: [2.5, 2.5] },
+  { inner: 320, outer: 950, y: 11.0, drift: [0.0040, -0.0055], repeat: [3, 3] },
 ];
 
 const HAZE_VERT = /* glsl */ `
@@ -760,6 +777,9 @@ export class HazeBands {
   private elapsed = 0;
   private moodStrength = 0.4;
   private master = 1;
+  /** Camera-elevation gate 0..1 (see update): 1 at ground viewpoint heights,
+   *  0 once the camera flies — the bands are a horizon cue for ground views. */
+  private elev = 1;
 
   constructor() {
     const noise = getHazeNoise();
@@ -817,16 +837,26 @@ export class HazeBands {
   }
 
   private applyStrength(): void {
-    const s = this.moodStrength * this.master;
+    const s = this.moodStrength * this.master * this.elev;
     for (let i = 0; i < this.mats.length; i++) {
       this.mats[i].uniforms.uStrength.value = s;
       this.meshes[i].visible = s > 0.004; // skip all draws when off
     }
   }
 
-  /** Per-frame: drift the noise + camera-follow. Call from RenderKit.updateFx. */
+  /** Per-frame: drift the noise + camera-follow + elevation gate.
+   *  Call from RenderKit.updateFx. */
   update(dt: number, cameraPos: THREE.Vector3): void {
     if (this.master <= 0.004 || this.moodStrength <= 0.004) return; // hidden: no work
+    // Elevation gate: the bands veil the horizon STRIP from ground viewpoint
+    // heights; above ~55 m the camera looks down on their planes and they
+    // project as a drifting noise sheet over the terrain (operator 2026-12-16).
+    // Fade 1 → 0 across 22-55 m so a climbing fly-cam loses them smoothly.
+    const e = 1 - THREE.MathUtils.smoothstep(cameraPos.y, 22, 55);
+    if (e !== this.elev) {
+      this.elev = e;
+      this.applyStrength();
+    }
     this.elapsed += dt;
     const cx = cameraPos.x;
     const cz = cameraPos.z;
