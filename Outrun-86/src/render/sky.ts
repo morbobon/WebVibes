@@ -515,6 +515,10 @@ export class SkyRig {
     this.addon.renderOrder = -2;
     this.addon.frustumCulled = false;
     scene.add(this.dome, this.addon);
+    // S22 (D9): the sky layer's roots — dome + addon sky (+ the cloud shelf
+    // tagged at its own creation below).
+    this.dome.userData.viewTag = 'sky';
+    this.addon.userData.viewTag = 'sky';
 
     // Round 5 cloud shell: a full sky sphere (the old horizon cylinder is what
     // smeared the noise into one slab). Radius inside the ridge ring (1100) and
@@ -540,6 +544,7 @@ export class SkyRig {
     );
     this.clouds.renderOrder = -1;
     this.clouds.frustumCulled = false;
+    this.clouds.userData.viewTag = 'sky'; // S22 (D9): rides the sky layer
     scene.add(this.clouds);
 
     this.pmrem = new THREE.PMREMGenerator(renderer);
@@ -839,6 +844,7 @@ export class HazeBands {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.frustumCulled = false; // camera-following: bounds are meaningless
       mesh.renderOrder = 2;       // after opaque, before skids(3)/smoke(6)/weather(10)
+      mesh.userData.viewTag = 'haze'; // S22 (D9): visibility-registry root
       mesh.visible = false;
       this.geos.push(geo);
       this.mats.push(mat);

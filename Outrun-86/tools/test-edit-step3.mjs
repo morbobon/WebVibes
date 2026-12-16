@@ -42,7 +42,9 @@ try {
       [...document.querySelectorAll('.edit-panel')].every((el) => el.getBoundingClientRect().left > window.innerWidth / 2));
     assert(rightSide, 'panels sit on the right half of the viewport');
     // 3. All sections start collapsed (no .open, bodies not rendered).
-    assert(st.sections.length === 7, `7 sections scaffolded (got ${st.sections.length})`);
+    // 8 = the S22 VIEW section (file + view + settings on the editor panel,
+    // five on the map panel).
+    assert(st.sections.length === 8, `8 sections scaffolded (got ${st.sections.length})`);
     assert(st.sections.every((s) => !s.open && !s.bodyVisible), 'all sections collapsed by default');
 
     // 4. Header clicks toggle a section open/closed (editor:file, map:graphics).

@@ -888,6 +888,7 @@ uniform float uFamNrmScale;`)
   };
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
+  mesh.userData.viewTag = 'terrain'; // S22 (D9): visibility-registry root
   group.add(mesh);
 
   // Outer boundary wall: the strip ends at ±terrainHalfWidth and beyond it is

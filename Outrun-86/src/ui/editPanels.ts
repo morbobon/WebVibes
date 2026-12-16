@@ -12,6 +12,7 @@
 // document-facing controls — everything here persists through the doc);
 // S11 fills the rest (file menu).
 import { loadSlots, type ItemRecord } from '../edit/mapDoc';
+import { VIEW_LAYERS } from '../edit/viewLayers'; // S22 (D9): the registry drives the VIEW section
 import { MODES } from '../modes/registry';
 
 export type EditPanelId = 'editor' | 'map';
@@ -46,6 +47,7 @@ export interface SettingsPanelHandlers {
   onTrafficVisible(v: boolean): void;
   onWeather(mode: string, intensity: number): void;
   onMood(mood: string): void;
+  onViewRange(scale: number): void;
   onSpeed(f: number): void;
   onSensitivity(f: number): void;
 }
@@ -56,6 +58,7 @@ export interface SettingsView {
   controlMode: string;
   trafficVisible: boolean;
   mood: string;
+  viewRange: number; // S22 (D10): the slider mirrors the session scale
 }
 
 interface SettingsEls {
@@ -66,6 +69,7 @@ interface SettingsEls {
   intensity: HTMLInputElement;
   speed: HTMLInputElement;
   sens: HTMLInputElement;
+  viewRange: HTMLInputElement;
 }
 
 /** What main.ts must supply for the FILE section (S11; plan §3.12/§3.19).
@@ -137,6 +141,7 @@ interface ItemEls {
 const SECTIONS: Record<EditPanelId, Array<[string, string]>> = {
   editor: [
     ['file', 'FILE'],
+    ['view', 'VIEW'],
     ['settings', 'SETTINGS'],
   ],
   map: [
@@ -170,6 +175,7 @@ export class EditPanels {
     intensity: HTMLInputElement;
     speed: HTMLInputElement;
     sens: HTMLInputElement;
+    viewRange: HTMLInputElement;
   } | null = null;
   // S9 (Map panel): element registry. gfx/ms/tp maps hold the per-control
   // inputs (range or checkbox — the kind decides the event, see
@@ -598,6 +604,11 @@ export class EditPanels {
         <input type="range" data-set-speed min="5" max="150" step="1" value="40">
       </div>
       <div class="edit-item-row">
+        <span>View range</span>
+        <input type="range" data-set-viewrange min="1" max="4" step="0.5" value="1"
+               title="Scales chunk streaming + fog far + camera far (restored on exit)">
+      </div>
+      <div class="edit-item-row">
         <span>Sensitivity</span>
         <input type="range" data-set-sens min="0.02" max="0.4" step="0.01" value="0.12">
       </div>`;
@@ -612,6 +623,7 @@ export class EditPanels {
       intensity: q('[data-set-intensity]'),
       speed: q('[data-set-speed]'),
       sens: q('[data-set-sens]'),
+      viewRange: q('[data-set-viewrange]'),
     };
     this.settingsEls = els;
 
@@ -624,6 +636,30 @@ export class EditPanels {
     els.intensity.addEventListener('input', fireWeather);
     els.speed.addEventListener('input', () => h.onSpeed(Number(els.speed.value)));
     els.sens.addEventListener('input', () => h.onSensitivity(Number(els.sens.value)));
+    els.viewRange.addEventListener('input',
+      () => h.onViewRange(Number(els.viewRange.value)));
+  }
+
+  /** S22 (D9): the VIEW section — one checkbox per registry layer, in
+   *  registry order. Toggles are editor-only session state (main restores
+   *  every layer on the way out). */
+  wireViewSection(h: { onLayer(id: string, on: boolean): void }): void {
+    const body = this.bodyEl('editor', 'view');
+    if (!body) return;
+    body.innerHTML = VIEW_LAYERS.map((def) => `
+      <div class="edit-item-row">
+        <label><input type="checkbox" data-view-layer="${def.id}" checked> ${def.label}</label>
+      </div>`).join('');
+    for (const cb of body.querySelectorAll<HTMLInputElement>('[data-view-layer]')) {
+      cb.addEventListener('change', () => h.onLayer(cb.dataset.viewLayer as string, cb.checked));
+    }
+  }
+
+  /** enterEdit sync: every layer back on (the session resets to base). */
+  syncViewLayers(): void {
+    for (const cb of this.root.querySelectorAll<HTMLInputElement>('[data-view-layer]')) {
+      cb.checked = true;
+    }
   }
 
   /** enterEdit sync: mirror the session state into the controls. */
@@ -633,6 +669,7 @@ export class EditPanels {
     els.modeSel.value = view.controlMode;
     els.trafficCb.checked = view.trafficVisible;
     els.moodSel.value = view.mood;
+    els.viewRange.value = String(view.viewRange);
   }
 
   // ── Map panel sections (build plan S9; plan §3.4/§3.12/§3.13/§3.14/§3.19) ──

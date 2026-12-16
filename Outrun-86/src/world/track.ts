@@ -1071,6 +1071,12 @@ export class ChunkRing<A = unknown> {
   private readonly assets = new Map<number, A>();
   private queue: number[] = [];
   private carChunk = 0;
+  /** S22 (D10): view-range scale over the streaming window (1 = base
+   *  back-2/ahead-3). The SETTINGS slider scales it together with fog far +
+   *  camera far; rebuildWorld re-applies it (a fresh ring starts at 1). */
+  private viewScale = 1;
+
+  setViewScale(s: number): void { this.viewScale = Math.max(1, s); }
 
   constructor(
     private readonly spine: TrackSpine,
@@ -1106,7 +1112,10 @@ export class ChunkRing<A = unknown> {
     // behind and cull at 240 m) needs real colliders ≥256 m behind or the
     // chassis falls through unbuilt road. The extra chunk stays invisible: it
     // sits behind the camera plane (frustum-culled), only its colliders live.
-    const back = 2, ahead = 3;
+    // S22 (D10): the view-range slider scales the window — base is back 2 /
+    // ahead 3 chunks (256 m each); the scale multiplies both sides.
+    const back = Math.round(2 * this.viewScale);
+    const ahead = Math.round(3 * this.viewScale);
     const count = this.spine.chunkCount;
     const closed = this.spine.def.closed;
     const win = new Set<number>();

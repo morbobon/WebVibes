@@ -26,6 +26,9 @@ import { EditorCam, type EditorControlMode } from './edit/editorCam';
 import { ItemCatalog, colliderDefault } from './edit/itemCatalog';
 import { ItemLayer } from './edit/itemLayer';
 import {
+  VIEW_LAYERS, layerRoots, setAllLayersVisible, setLayerVisible, layerCensus,
+} from './edit/viewLayers';
+import {
   docForTrack, docDefToTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
   slugify, starterMapDoc, storeDoc, trackToDocDef,
   type ItemNormal, type ItemRecord, type MapDoc, type VehicleType,
@@ -246,8 +249,19 @@ async function boot(): Promise<void> {
       editorMoodChoice = id as MoodId; // S23 (D11): remember the pick in-session
       applyMood(id as MoodId);
     },
+    onViewRange: (s) => { // S22 (D10): session-only, restored on exit
+      viewScale = THREE.MathUtils.clamp(s, 1, 4);
+      applyViewRange();
+    },
     onSpeed: (f) => editorCam.setSpeed(f),
     onSensitivity: (f) => editorCam.setSensitivity(f),
+  });
+  // S22 (D9): the VIEW section — the visibility registry as checkboxes.
+  editPanels.wireViewSection({
+    onLayer: (id, on) => {
+      setLayerVisible(scene, id, on);
+      if (id === 'sky' && on) regradeSkyLayer(); // the mood owns dome vs addon
+    },
   });
   // Edit mode (S9): the Map panel sections — the doc-facing controls (plan
   // §3.4/§3.12/§3.13/§3.14/§3.19). Every handler routes through the same
@@ -347,6 +361,7 @@ async function boot(): Promise<void> {
   // boot reveal fades the whole app in; every screen change dips through it.
   const fade = new Fade();
   const ridge = addRidgeImpostor(scene);
+  ridge.userData.viewTag = 'ridge'; // S22 (D9): visibility-registry root
   /** Round 5: which moods open the car-light gate (hero + rival field). */
   // Sunset counts too (operator 2026-12-14: "my headlights are gone on some
   // tracks" — the bay drive mood is sunset and the light pools went dark
@@ -364,6 +379,39 @@ async function boot(): Promise<void> {
   // is session-only like the whole §3.16 preview block: it never touches
   // the map doc, and race/title moods are untouched by it.
   let editorMoodChoice: MoodId | null = null;
+  // S22 (D10): view range — the SETTINGS slider scales the chunk-streaming
+  // window (ChunkRing.setViewScale) together with fog far and the camera far
+  // plane (base 1400 = the construction value, slider 1..4×). Fog far never
+  // exceeds the camera far plane — past it the fog is invisible anyway.
+  // Restored to base on the way out of edit (restoreView).
+  const VIEW_BASE_FAR = 1400;
+  let viewScale = 1;
+  const applyViewRange = (): void => {
+    camera.far = VIEW_BASE_FAR * viewScale;
+    camera.updateProjectionMatrix();
+    const fog = scene.fog;
+    if (fog && 'far' in fog) {
+      const base = MOODS[lastMood].fog?.far ?? 900;
+      fog.far = Math.min(base * viewScale, camera.far);
+    }
+    ring.setViewScale(viewScale);
+  };
+  /** S22: leaving edit restores the full scene — every layer re-shown
+   *  (`skipEditItems` on the way out: itemLayer owns that root and its exit
+   *  hides it, §3.17) and the view range back to base. */
+  const restoreView = (skipEditItems: boolean): void => {
+    viewScale = 1;
+    setAllLayersVisible(scene, skipEditItems ? 'edit-items' : undefined);
+    regradeSkyLayer();
+  };
+  /** S22 (D9): the sky layer's roots include BOTH the dome and the addon
+   *  sky — the mood owns which one renders, so every re-show of the layer
+   *  re-asserts the mood's sky (setMood resets the fog; the view-range
+   *  scale re-applies after). */
+  const regradeSkyLayer = (): void => {
+    sky.setMood(lastMood);
+    applyViewRange();
+  };
   const applyMood = (id: MoodId): void => {
     lastMood = id;
     sky.setMood(id);
@@ -394,6 +442,9 @@ async function boot(): Promise<void> {
     applyCarNightResponse(id === 'night' ? 1 : id === 'twilight' ? 0.55 : 0);
     // Mood/track change → the probe's next sweep picks up the new sky/world.
     reflectProbe?.invalidate();
+    // S22 (D10): sky.setMood rebuilt the fog at the mood base — re-apply the
+    // view-range scale so a mood switch never silently resets it.
+    applyViewRange();
   };
   // Phase 7: ground skirt + valley-wall ring. The terrain strips stop at
   // terrainHalfWidth and beyond them the sky showed through ("the low terrain
@@ -408,6 +459,7 @@ async function boot(): Promise<void> {
   );
   plain.rotation.x = -Math.PI / 2;
   plain.position.y = -1;
+  plain.userData.viewTag = 'skirt'; // S22 (D9): visibility-registry root
   scene.add(plain);
   const wallGeo = new THREE.RingGeometry(1000, 1150, 72, 4);
   wallGeo.rotateX(-Math.PI / 2);
@@ -427,6 +479,7 @@ async function boot(): Promise<void> {
     new THREE.MeshStandardMaterial({ color: 0x46412f, roughness: 1, fog: false }),
   );
   scene.add(wall);
+  wall.userData.viewTag = 'skirt'; // S22 (D9): rides the skirt layer
   // Operator 2026-12-14 (drag finish crop: "end of the strip is the end of the
   // world"): the phase-7 pair stays fog:false (a full fog wash read as a
   // beach/void band back then), but they now ride a distance-gated haze that
@@ -787,6 +840,7 @@ async function boot(): Promise<void> {
     activeModeId = modeId;
     mode = 'drive';
     applyMood(spine.def.mood);
+    restoreView(true);               // S22: a race never inherits editor toggles
     applyWeather(spine.def.id); // phase 24: the race restores its track weather
     setDocTitle();
     hud.setGameplay(true);
@@ -917,6 +971,7 @@ async function boot(): Promise<void> {
     hud.setChrome(true);
     hud.banner(null);
     applyMood(titleMood());          // phase 24: sunset menu look on every track
+    restoreView(true);               // S22: the title renders the full scene
     applyWeather(spine.def.id);      // → clear sky (title branch)
     spawnTitleTraffic();             // the attract flow rides again
     vehicle.reset(spine.def.spawnIndex);
@@ -1303,9 +1358,12 @@ async function boot(): Promise<void> {
         controlMode: 'free',
         trafficVisible: editDoc.mapSettings.traffic.enabled, // S9: the doc flag owns it
         mood: lastMood,
+        viewRange: viewScale, // S22 (D10): the slider mirrors the session scale
       });
       syncMapNow();               // S9: mirror the doc into the Map panel
       itemLayer.enter();          // S6: canvas listeners + root visibility ride the state
+      restoreView(false);         // S22 (D9/D10): layers + view range land at base
+      editPanels.syncViewLayers();
       itemLayer.setItems(editDoc.items); // S4 resume: the doc's items rebuild the layer
       pointerViz.setEnabled(true); // diagnostic: the mouse registers visibly (§F9)
       document.getElementById('hud')!.classList.add('in-edit'); // EDIT button steps left of the panels
@@ -1418,6 +1476,7 @@ async function boot(): Promise<void> {
       (colliders) => physics.removeColliders(colliders),
       camera,
     );
+    ring.setViewScale(viewScale); // S22 (D10): a fresh ring starts at 1
     vehicle.setTrack(spine);                // re-seat + standstill on new spawn
     // No decks → no crossing lanes anywhere (Metro rebuild removed them).
     crossTraffic.setLanes([]);
@@ -2146,6 +2205,38 @@ async function boot(): Promise<void> {
       /** S23 (D11): the applied mood id — lastMood mirrors every applyMood
        *  (title/race moods included; the editor's default rides enterEdit). */
       mood: (): MoodId => lastMood,
+      /** S22 (D9): the visibility registry — ids/labels + root state. The
+       *  sky layer's roots are the dome AND the addon mesh; the mood owns
+       *  which one renders, so a layer reads visible when ANY root is
+       *  (and vacuously when the track never spawned the layer — e.g.
+       *  kit-roads on CITY). */
+      getLayers: () => VIEW_LAYERS.map((def) => {
+        const roots = layerRoots(scene, def.id);
+        return {
+          id: def.id, label: def.label,
+          visible: roots.length === 0 || roots.some((r) => r.visible),
+        };
+      }),
+      /** S22 (D9): toggle one layer; false = unknown id. */
+      setLayer: (id: string, on: boolean): boolean => {
+        if (!VIEW_LAYERS.some((d) => d.id === id)) return false;
+        setLayerVisible(scene, id, on);
+        if (id === 'sky' && on) regradeSkyLayer(); // the mood owns dome vs addon
+        return true;
+      },
+      /** S22 (D9): per-layer effective mesh census (test ledger). */
+      layerCensus: () => layerCensus(scene),
+      /** S22 (D10): view-range scale + the three scaled readouts. */
+      setViewRange: (s: number): void => {
+        viewScale = THREE.MathUtils.clamp(s, 1, 4);
+        applyViewRange();
+      },
+      viewRange: () => ({
+        scale: viewScale,
+        camFar: camera.far,
+        fogFar: scene.fog && 'far' in scene.fog ? scene.fog.far : -1,
+        ringChunks: ring.activeCount,
+      }),
       /** S8 (§3.16): session-only previews — mood + weather never touch
        *  editDoc (saveDoc round-trips stay byte-stable). */
       setMood: (id: string): void => {
