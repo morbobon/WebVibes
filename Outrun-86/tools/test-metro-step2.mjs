@@ -125,29 +125,40 @@ try {
     //      (Corner 0 lives in chunk 0 — chunks build one per frame in distance
     //      order from the car's chunk; wait for it specifically.)
     await waitFor(page, () => window.__outrun.ring.hasChunk(0), 'chunk 0 streams', 60000);
-    // One retry: the miter geometry is static, but a transient actor (a civvy
-    // car mid-recycle near the corner) can cross the probe ray between attempts
-    // — a real regression fails both.
-    let miter = [];
-    for (let attempt = 0; attempt < 2; attempt++) {
-      miter = await page.evaluate(() => {
-        const { THREE, scene } = window.__outrun;
-        const rc = new THREE.Raycaster();
-        const down = new THREE.Vector3(0, -1, 0);
-        const out = [];
-        for (const [x, z] of [[200, -240], [209, -255]]) {
-          rc.set(new THREE.Vector3(x, 1.5, z), down);
-          const h = rc.intersectObjects(scene.children, true)[0];
-          out.push({
-            ok: !!h?.object.geometry?.getAttribute('aFamW'),
-            at: h ? `${h.object.name || h.object.type}@${h.point.y.toFixed(2)}` : 'none',
-          });
-        }
-        return out;
-      });
-      if (miter.every((m) => m.ok)) break;
-      await sleep(600);
-    }
+    // Hardened 2026-12-16 (second background-run flake, same signature): the
+    // seam strips straddle the chunk-0/1 boundary and chunks build ONE per
+    // frame — under load the seam chunk can still be queueing when the ray
+    // fires, and the y=−1 skirt disc reads through the unbuilt gap. So poll
+    // the PROBE itself until both rays land on terrain (30 s cap) instead of
+    // guessing retry counts. A real regression never lands (the assert fails
+    // with the same diagnostics); a transient actor crossing the ray (civvy
+    // mid-recycle) or a slow stream simply absorbs into the wait.
+    const probeMiter = () => page.evaluate(() => {
+      const { THREE, scene } = window.__outrun;
+      const rc = new THREE.Raycaster();
+      const down = new THREE.Vector3(0, -1, 0);
+      const out = [];
+      for (const [x, z] of [[200, -240], [209, -255]]) {
+        rc.set(new THREE.Vector3(x, 1.5, z), down);
+        const h = rc.intersectObjects(scene.children, true)[0];
+        out.push({
+          ok: !!h?.object.geometry?.getAttribute('aFamW'),
+          at: h ? `${h.object.name || h.object.type}@${h.point.y.toFixed(2)}` : 'none',
+        });
+      }
+      return out;
+    });
+    await waitFor(page, () => {
+      const { THREE, scene } = window.__outrun;
+      const rc = new THREE.Raycaster();
+      rc.set(new THREE.Vector3(200, 1.5, -240), new THREE.Vector3(0, -1, 0));
+      const h1 = rc.intersectObjects(scene.children, true)[0];
+      rc.set(new THREE.Vector3(209, 1.5, -255), new THREE.Vector3(0, -1, 0));
+      const h2 = rc.intersectObjects(scene.children, true)[0];
+      return !!h1?.object.geometry?.getAttribute('aFamW')
+        && !!h2?.object.geometry?.getAttribute('aFamW');
+    }, 'miter seam strips stream in', 30000);
+    const miter = await probeMiter();
     assert(miter.every((m) => m.ok),
       `corner-0 miter ground: ${miter.map((m) => `${m.ok ? 'terrain' : m.at}`).join(',')} (want terrain,terrain)`);
 
