@@ -6,8 +6,14 @@ import { TRACKS, registerCustomMap, type TrackDef } from './world/trackDef';
 import { buildTerrainChunk, fbm, heightAt } from './world/terrain';
 import {
   KNOB_RANGE, TERRAIN_PRESETS, fieldTerrainHeight, getTerrainModel,
-  normalizeKnobs, setTerrainModel, type FieldKnobs, type TerrainMode,
-} from './world/fieldTerrain'; // S17 (D1/D2): terrain v2 field model + knobs
+  normalizeKnobs, setSculptOverlay, setTerrainModel,
+  type FieldKnobs, type TerrainMode,
+} from './world/fieldTerrain'; // S17 (D1/D2): terrain v2 field model + knobs; S18 overlay mirror
+import {
+  sculptDecode, sculptEncode, sculptMapForBBox, sculptPaint as sculptPaintGrid,
+  type SculptMap, type SculptMode,
+} from './world/sculptMap'; // S18 (D2): heightmap sculpt brush data core
+import { SculptInput } from './edit/sculptInput'; // S18 (D2): brush pointer plumbing
 import { buildPropsChunk } from './world/props';
 import { loadWorldProps } from './world/propAssets';
 import { buildCityPropsChunk, setStreetStreakRain } from './world/cityProps';
@@ -348,6 +354,15 @@ async function boot(): Promise<void> {
     onTerrainMode: (m) => { applyTerrainMode(m === 'field' ? 'field' : 'strip'); },
     onTerrainKnob: (key, v) => { applyTerrainKnobs({ [key]: v } as Partial<FieldKnobs>); },
     onTerrainPreset: (name) => { applyTerrainPreset(name); },
+    // S18 (D2): the sculpt brush — arm toggle + radius/strength/mode rows.
+    onTerrainSculptArmed: (on) => { setSculptArmed(on); },
+    onTerrainSculptBrush: (patch) => {
+      if (patch.radius !== undefined) sculptRadius = Math.max(4, Math.min(60, patch.radius));
+      if (patch.strength !== undefined) sculptStrength = Math.max(0.1, Math.min(4, patch.strength));
+      if (patch.mode === 'add' || patch.mode === 'remove' || patch.mode === 'smooth') {
+        sculptMode = patch.mode;
+      }
+    },
   });
   // S11: the FILE section — every action routes through main's appliers
   // (single source; the closures bind names declared below, event-time only).
@@ -1265,6 +1280,113 @@ async function boot(): Promise<void> {
     syncMapNow();
   };
 
+  // ── S18 (D2): heightmap sculpt brush state ─────────────────────────────────
+  // The live grid (extent = spine bbox + 256 m over 128×128 — cell ≈ 10 m on
+  // the city); the doc's terrain.sculpt PNG dataURL is the persistence layer —
+  // every moved cell re-encodes it, entry/rebuild decode it back (seq-guarded:
+  // a paint supersedes an in-flight decode). Field mode only — the strip
+  // sampler never reads the overlay (fieldTerrainHeight owns the delta).
+  let sculptGrid: SculptMap | null = null;
+  let sculptRadius = 20;  // metres
+  let sculptStrength = 1; // metres at the stroke centre
+  let sculptMode: SculptMode = 'add';
+  let sculptLoadSeq = 0;
+
+  /** The brush is only live in field mode (the strip path ignores the map). */
+  const sculptActive = (): boolean =>
+    (mode === 'edit' && editDoc)
+      ? editDoc.terrain.mode === 'field'
+      : getTerrainModel().mode === 'field';
+
+  /** Current extent from the live spine's bbox (+ 256 m margin, plan D2). */
+  const sculptExtent = (): SculptMap => {
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    for (const s of spine.samples) {
+      if (s.x < minX) minX = s.x;
+      if (s.z < minZ) minZ = s.z;
+      if (s.x > maxX) maxX = s.x;
+      if (s.z > maxZ) maxZ = s.z;
+    }
+    return sculptMapForBBox(minX, minZ, maxX, maxZ, 256);
+  };
+
+  /** Paint one stroke sample (headless hook + mouse strokes share it): field
+   *  mode only — strip is a hard no-op. Every moved cell re-encodes the doc's
+   *  PNG dataURL and mirrors the grid into the terrain sampler. */
+  const sculptApply = (
+    x: number, z: number, radius: number, strength: number, m: SculptMode,
+  ): void => {
+    if (mode !== 'edit' || !editDoc || !sculptActive()) return;
+    if (!sculptGrid) sculptGrid = sculptExtent(); // first use: empty grid
+    if (!sculptPaintGrid(sculptGrid, x, z, radius, strength, m)) return;
+    sculptLoadSeq++; // any in-flight decode is now stale
+    editDoc.terrain.sculpt = sculptEncode(sculptGrid);
+    setSculptOverlay(sculptGrid);
+  };
+
+  /** Decode the doc's sculpt PNG into the live grid (async — Image load).
+   *  Seq-guarded: a newer load or paint supersedes an in-flight decode. A
+   *  broken URL keeps the doc string, no grid (defensive). */
+  const sculptLoadFromDoc = (): void => {
+    const url = (mode === 'edit' && editDoc) ? editDoc.terrain.sculpt : undefined;
+    const seq = ++sculptLoadSeq;
+    if (!url) { sculptGrid = null; setSculptOverlay(null); return; }
+    void sculptDecode(url, sculptExtent()).then((map) => {
+      if (seq !== sculptLoadSeq || !map) return;
+      sculptGrid = map;
+      setSculptOverlay(map);
+    });
+  };
+
+  const setSculptArmed = (on: boolean): void => {
+    sculptInput.setArmed(on && sculptActive()); // the brush lives in field only
+    syncMapNow(); // the TERRAIN checkbox mirrors the arm state
+  };
+
+  /** World (x, z) under the pointer: scene raycast (terrain/road answer; the
+   *  item layer never eats the stroke), y=0-plane fallback, null skyward —
+   *  the itemLayer.surfacePoint convention, minus the spine re-seat (the
+   *  brush keys the grid by world x/z, not by the road frame). */
+  const sculptRay = new THREE.Raycaster();
+  const sculptNdc = new THREE.Vector2();
+  const sculptProject = (e: PointerEvent): [number, number] | null => {
+    const rect = kit.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    sculptNdc.set(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    sculptRay.setFromCamera(sculptNdc, camera);
+    const hits = sculptRay.intersectObjects(scene.children, true);
+    for (const h of hits) {
+      if (!h.object.visible) continue;
+      let skip = false;
+      for (let o: THREE.Object3D | null = h.object; o; o = o.parent) {
+        if (o === itemLayer.root) { skip = true; break; }
+      }
+      if (!skip) return [h.point.x, h.point.z];
+    }
+    const o = sculptRay.ray.origin;
+    const d = sculptRay.ray.direction;
+    if (d.y >= -0.02) return null; // no ground crossing
+    const t = (0 - o.y) / d.y;
+    return [o.x + d.x * t, o.z + d.z * t];
+  };
+
+  const sculptStrokeEnd = (): void => {
+    if (mode !== 'edit' || !editDoc) return;
+    rebuildWorld(spine.def, editDoc); // visual refresh: the ring samples the map
+  };
+
+  const sculptInput = new SculptInput({
+    canvas: kit.renderer.domElement,
+    project: sculptProject,
+    paint: (x, z) => { sculptApply(x, z, sculptRadius, sculptStrength, sculptMode); },
+    brushRadius: () => sculptRadius,
+    strokeEnd: sculptStrokeEnd,
+    onDisarm: () => { syncMapNow(); }, // right-click disarm: the checkbox follows
+  });
+
   /** Meta strings (title/subtitle/name). Slug re-derivation + the duplicate
    *  check land with the S10/S11 registration path — here the doc simply
    *  carries the user's strings. */
@@ -1306,6 +1428,9 @@ async function boot(): Promise<void> {
         // S17 (D1/D2): the model + field knobs ride the view (doc state).
         mode: editDoc.terrain.mode,
         fieldKnobs: { ...editDoc.terrain.knobs },
+        // S18 (D2): the brush state rides the view (session state, not doc).
+        sculptArmed: sculptInput.armed,
+        sculptRadius, sculptStrength, sculptMode,
       },
       readout: `${(spine.length / 1000).toFixed(2)} km · ${def.points.length} pts · ${spine.samples.length} samples`,
     });
@@ -1344,6 +1469,9 @@ async function boot(): Promise<void> {
     // S17 (D1): the world's terrain model rides with the doc (idempotent —
     // rebuildWorld already mirrored it before the ring build).
     setTerrainModel(doc?.terrain?.mode ?? 'strip', doc?.terrain?.knobs);
+    // S18 (D2): the sculpt overlay rides with the doc (same idempotent rule;
+    // the grid is session state — null outside an edit session with a map).
+    setSculptOverlay(sculptGrid);
   };
 
   // ── S11 (§3.12/§3.19): the FILE menu actions ──────────────────────────────
@@ -1495,6 +1623,7 @@ async function boot(): Promise<void> {
       // entry reuses the live spine (no rebuild), so streamed chunks pick the
       // doc's model up; a full re-build happens on the first knob/mode write.
       setTerrainModel(editDoc.terrain.mode, editDoc.terrain.knobs);
+      sculptLoadFromDoc(); // S18 (D2): the doc's sculpt PNG decodes into the grid
       spawnEditTraffic();                    // S9: reads the resumed doc's traffic block
       editorCam.enter();
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
@@ -1527,6 +1656,12 @@ async function boot(): Promise<void> {
     editTraffic?.dispose();
     editTraffic = null;
     editDoc = null; // S4: the session doc dies with the state (slots persist)
+    // S18 (D2): the brush dies with the session — disarm, drop the grid +
+    // overlay, and invalidate any in-flight decode (the slot keeps the PNG).
+    sculptInput.setArmed(false);
+    sculptGrid = null;
+    setSculptOverlay(null);
+    sculptLoadSeq++;
     window.clearTimeout(trafficRebuildTimer); // S9: no pending fleet rebuild
     trafficRebuildTimer = 0;    // may fire on the title screen otherwise
     fade.dip(() => {
@@ -1620,9 +1755,19 @@ async function boot(): Promise<void> {
     // S17 (D1): the doc picks the terrain model — mirrored into the build
     // state BEFORE the ring builds, so every chunk samples the right field.
     setTerrainModel(doc?.terrain?.mode ?? 'strip', doc?.terrain?.knobs);
+    // S18 (D2): the sculpt overlay mirrors the same way (null = no map).
+    setSculptOverlay(sculptGrid);
     ring.disposeAll();
     traffic?.dispose(); traffic = null;
     spine = new TrackSpine(def);
+    // S18 (D2): the grid's extent follows the spine — when the track moved,
+    // re-derive it from the doc's PNG (seq-guarded; same-def rebuilds never
+    // hit this, and the quantisation round-trip is a fixed point).
+    if (mode === 'edit' && doc?.terrain.sculpt && sculptGrid) {
+      const ext = sculptExtent();
+      if (ext.originX !== sculptGrid.originX || ext.originZ !== sculptGrid.originZ
+        || ext.cell !== sculptGrid.cell) sculptLoadFromDoc();
+    }
     ring = new ChunkRing(
       spine, scene, builder,
       (specs) => physics.addColliderSpecs(specs),
@@ -2354,6 +2499,17 @@ async function boot(): Promise<void> {
             : heightAt(x, z, spine.def, lat, sm.bank, sm.elev);
         });
       },
+      /** S18 (D2): the heightmap sculpt brush — field mode only. The headless
+       *  paint hook writes the grid + re-encodes the doc's PNG dataURL; the
+       *  arm state gates the mouse stroke (TERRAIN checkbox + right-click). */
+      sculptEnabled: (): boolean => sculptActive(),
+      sculptArmed: (): boolean => sculptInput.armed,
+      setSculptArmed: (on: boolean): void => { setSculptArmed(on); },
+      sculptPaint: (
+        x: number, z: number, radius: number, strength: number, m: SculptMode,
+      ): void => { sculptApply(x, z, radius, strength, m); },
+      sculptDataUrl: (): string | undefined =>
+        (mode === 'edit' && editDoc) ? editDoc.terrain.sculpt : undefined,
       select: (id: string | null): void => { itemLayer.select(id); },
       getSelected: (): string | null => itemLayer.selected,
       cloneSelected: (): ItemRecord | null => {

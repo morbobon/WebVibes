@@ -90,7 +90,7 @@ export interface MapDoc {
   /** S17 (D1/D2): the terrain model — 'strip' (ribbon extrusion along the
    *  spline, the legacy path) or 'field' (world-space height sampler) + the
    *  field knob set. S18's sculpt PNG dataURL rides this block. */
-  terrain: { mode: TerrainMode; knobs: FieldKnobs };
+  terrain: { mode: TerrainMode; knobs: FieldKnobs; sculpt?: string };
   mapSettings: {
     /** Empty modes/weather arrays = no restriction (all allowed); the title
      *  gating (S10) and applyWeather surgery interpret them. */
@@ -279,9 +279,13 @@ export function serialize(doc: MapDoc): string {
       })),
     },
     // S17 (D1/D2): normalized knobs, fixed key order — byte-stable.
+    // S18 (D2): the sculpt PNG dataURL passes through VERBATIM (byte-identical
+    // round-trip — the encode is deterministic, so save→load returns the same
+    // string). Absent = no sculpt (pre-S18 docs round-trip clean).
     terrain: {
       mode: doc.terrain.mode === 'field' ? 'field' : 'strip',
       knobs: normalizeKnobs(doc.terrain.knobs),
+      ...(doc.terrain.sculpt ? { sculpt: doc.terrain.sculpt } : {}),
     },
     mapSettings: {
       traffic: {
@@ -475,7 +479,12 @@ export function parse(json: string, takenSlugs: Set<string>): ParseResult {
 function parseTerrain(raw: unknown): MapDoc['terrain'] {
   const mode: TerrainMode = isObj(raw) && raw.mode === 'field' ? 'field' : 'strip';
   const knobs = isObj(raw) && isObj(raw.knobs) ? raw.knobs : {};
-  return { mode, knobs: normalizeKnobs(knobs as Partial<FieldKnobs>) };
+  // S18 (D2): the sculpt dataURL is kept as-is (a non-string drops to absent).
+  const sculpt = isObj(raw) && isStr(raw.sculpt) ? raw.sculpt : undefined;
+  return {
+    mode, knobs: normalizeKnobs(knobs as Partial<FieldKnobs>),
+    ...(sculpt ? { sculpt } : {}),
+  };
 }
 
 /** S15 (D5): dressing deltas — defensive per entry (save.ts discipline):

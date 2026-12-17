@@ -110,6 +110,9 @@ export interface MapPanelHandlers {
   onTerrainMode(mode: string): void;
   onTerrainKnob(key: string, v: number): void;
   onTerrainPreset(name: string): void;
+  /** S18 (D2): the sculpt brush — arm toggle + radius/strength/mode rows. */
+  onTerrainSculptArmed(on: boolean): void;
+  onTerrainSculptBrush(patch: { radius?: number; strength?: number; mode?: string }): void;
 }
 
 /** State the Map panel mirrors from main (enterEdit sync + post-rebuild).
@@ -130,6 +133,11 @@ export interface MapView {
     /** S17 (D1/D2): the doc's terrain model + field knob set. */
     mode: string;
     fieldKnobs: { amp: number; wavelength: number; hills: number; corridor: number; offset: number };
+    /** S18 (D2): the sculpt brush state (arm + radius/strength/mode). */
+    sculptArmed: boolean;
+    sculptRadius: number;
+    sculptStrength: number;
+    sculptMode: string;
   };
   readout: string;
 }
@@ -216,6 +224,9 @@ export class EditPanels {
     // S17 (D1/D2): terrain model toggle + field knob rows.
     tpModeSel: HTMLSelectElement;
     tpField: Map<string, HTMLInputElement>;
+    // S18 (D2): the sculpt brush arm checkbox + radius/strength/mode rows.
+    sculptCb: HTMLInputElement;
+    sculptEls: Map<string, HTMLInputElement | HTMLSelectElement>;
   } | null = null;
   // S10 (Editor panel): the map dropdown — built-ins + registered customs.
   private mapSelEl: HTMLSelectElement | null = null;
@@ -899,6 +910,9 @@ export class EditPanels {
     const tp = new Map<string, HTMLInputElement>();
     // S17 (D1/D2): model toggle + preset packs + field knob rows.
     const tpField = new Map<string, HTMLInputElement>();
+    // S18 (D2): the sculpt brush arm checkbox + radius/strength/mode rows.
+    const sculptEls = new Map<string, HTMLInputElement | HTMLSelectElement>();
+    let sculptCb: HTMLInputElement;
     let spawnSlider: HTMLInputElement;
     let tpModeSel: HTMLSelectElement;
     if (tpBody) {
@@ -921,6 +935,18 @@ export class EditPanels {
         <div class="edit-item-row" data-tp-fieldrow><span>Hills</span><input type="range" data-tp-field="hills" min="0" max="12" step="1"></div>
         <div class="edit-item-row" data-tp-fieldrow><span>Corridor R</span><input type="range" data-tp-field="corridor" min="8" max="60" step="1"></div>
         <div class="edit-item-row" data-tp-fieldrow><span>Blend ext</span><input type="range" data-tp-field="offset" min="0" max="60" step="1"></div>
+        <div class="edit-item-row"><span>Sculpt brush</span>
+          <input type="checkbox" data-terrain-sculpt title="Arm the heightmap sculpt brush (field mode): left-drag paints, right-click disarms. The map rides the doc as a PNG.">
+        </div>
+        <div class="edit-item-row"><span>Brush radius</span><input type="range" data-tp-sculpt="radius" min="4" max="60" step="1"></div>
+        <div class="edit-item-row"><span>Strength</span><input type="range" data-tp-sculpt="strength" min="0.1" max="4" step="0.1"></div>
+        <div class="edit-item-row"><span>Sculpt mode</span>
+          <select data-tp-sculpt="mode">
+            <option value="add">Add</option>
+            <option value="remove">Remove</option>
+            <option value="smooth">Smooth</option>
+          </select>
+        </div>
         <div class="edit-item-row"><span>Terrain amp</span><input type="range" data-tp="terrainAmp" min="0" max="2" step="0.05"></div>
         <div class="edit-item-row"><span>Elev amp</span><input type="range" data-tp="elevAmp" min="0" max="12" step="0.1"></div>
         <div class="edit-item-row"><span>Bank K</span><input type="range" data-tp="bankK" min="0" max="40" step="1"></div>
@@ -928,7 +954,7 @@ export class EditPanels {
         <div class="edit-item-row"><span>Terrain width</span><input type="range" data-tp="terrainHalfWidth" min="40" max="160" step="5"></div>
         <div class="edit-item-row"><span>Seed</span><input type="range" data-tp="seed" min="0" max="99999" step="1"></div>
         <div class="edit-item-row"><span>Spawn idx</span><input type="range" data-tp="spawnIndex" min="0" max="100" step="1"></div>
-        <div class="edit-item-note">Knobs apply on release — each patch rebuilds the world (§3.4 "terrain editor lite"). Max bank shows degrees; the def stores radians. The model toggle + field knobs/presets drive the S17 field sampler (field mode only); the strip knobs patch the track def.</div>`;
+        <div class="edit-item-note">Knobs apply on release — each patch rebuilds the world (§3.4 "terrain editor lite"). Max bank shows degrees; the def stores radians. The model toggle + field knobs/presets drive the S17 field sampler (field mode only); the strip knobs patch the track def. The sculpt brush paints a grayscale heightmap delta over the field (S18, field mode only — arm, then left-drag; right-click disarms).</div>`;
       for (const el of tpBody.querySelectorAll('[data-tp]')) {
         tp.set((el as HTMLElement).getAttribute('data-tp')!, el as HTMLInputElement);
       }
@@ -950,15 +976,28 @@ export class EditPanels {
       for (const [key, el] of tpField) {
         el.addEventListener('change', () => h.onTerrainKnob(key, Number(el.value)));
       }
+      // S18 wiring: arm checkbox + radius/strength/mode rows.
+      sculptCb = tpBody.querySelector('[data-terrain-sculpt]') as HTMLInputElement;
+      sculptCb.addEventListener('change', () => h.onTerrainSculptArmed(sculptCb.checked));
+      for (const el of tpBody.querySelectorAll('[data-tp-sculpt]')) {
+        const key = (el as HTMLElement).getAttribute('data-tp-sculpt')!;
+        sculptEls.set(key, el as HTMLInputElement | HTMLSelectElement);
+        el.addEventListener('change', () => {
+          if (key === 'mode') h.onTerrainSculptBrush({ mode: (el as HTMLSelectElement).value });
+          else h.onTerrainSculptBrush({ [key]: Number((el as HTMLInputElement).value) });
+        });
+      }
     } else {
       spawnSlider = document.createElement('input');
       tpModeSel = document.createElement('select');
+      sculptCb = document.createElement('input');
     }
 
     this.mapEls = {
       readout, name: nameEl, title: titleEl, subtitle: subtitleEl, gfx,
       typeAll, typeCity, typeRural, trafficEnabled, density, variation,
       modeCbs, weatherCbs, tp, spawnSlider, tpModeSel, tpField,
+      sculptCb, sculptEls,
     };
   }
 
@@ -1001,6 +1040,18 @@ export class EditPanels {
     els.tpModeSel.value = t.mode === 'field' ? 'field' : 'strip';
     for (const [key, el] of els.tpField) {
       el.value = String(t.fieldKnobs[key as keyof typeof t.fieldKnobs] ?? 0);
+      el.disabled = t.mode !== 'field';
+    }
+    // S18 (D2): the sculpt rows mirror the brush state; they disable with the
+    // model (the brush only reads in field). Programmatic writes fire no
+    // events — the same no-feedback-loop contract as the rest of the section.
+    els.sculptCb.checked = t.sculptArmed;
+    els.sculptCb.disabled = t.mode !== 'field';
+    const sculptVals: Record<string, string> = {
+      radius: String(t.sculptRadius), strength: String(t.sculptStrength), mode: t.sculptMode,
+    };
+    for (const [key, el] of els.sculptEls) {
+      el.value = sculptVals[key] ?? '';
       el.disabled = t.mode !== 'field';
     }
   }

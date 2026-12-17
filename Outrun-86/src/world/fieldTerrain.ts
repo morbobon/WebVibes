@@ -19,6 +19,7 @@
 import * as THREE from 'three';
 import { fbm } from './terrain'; // fn-level use only — the import cycle is safe
 import type { TrackDef } from './trackDef';
+import { sculptSample, type SculptMap } from './sculptMap'; // S18 (D2) overlay
 
 // ── knobs ────────────────────────────────────────────────────────────────────
 export interface FieldKnobs {
@@ -80,6 +81,14 @@ export function normalizeKnobs(k: Partial<FieldKnobs>, base: FieldKnobs = DEFAUL
   return out;
 }
 
+// ── S18 (D2) sculpt overlay state ───────────────────────────────────────────
+let activeSculpt: SculptMap | null = null;
+
+/** Set the live sculpt overlay (null = no sculpt). main.ts decodes the doc's
+ *  terrain.sculpt dataURL into a grid and mirrors it in at every world build —
+ *  the same mirror pattern as the terrain model below. */
+export function setSculptOverlay(map: SculptMap | null): void { activeSculpt = map; }
+
 // ── the field sampler ────────────────────────────────────────────────────────
 /** Pure world-space field relief (metres, PRE-corridor, PRE-amp is inside):
  *  broad fBm at the knob wavelength + an optional hill band whose wavelength
@@ -121,7 +130,12 @@ export function fieldTerrainHeight(
   const flat = THREE.MathUtils.smoothstep(
     Math.abs(lateral), R + 4, R + 46 + THREE.MathUtils.clamp(knobs.offset, 0, 60),
   );
-  return THREE.MathUtils.lerp(plane, h, flat * flat);
+  const blended = THREE.MathUtils.lerp(plane, h, flat * flat);
+  // S18 (D2): the sculpt overlay rides ON TOP of the blended field (world-space
+  // delta, nearest-cell sample). Adding it pre-blend would be attenuated by
+  // flat² in the apron; the strip path (heightAt) never calls this, so strip
+  // mode ignores the map entirely (the S18 no-op leg).
+  return activeSculpt ? blended + sculptSample(activeSculpt, x, z) : blended;
 }
 
 /** Slope magnitude (0..~1) via central differences — the field twin of
