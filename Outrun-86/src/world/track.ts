@@ -106,7 +106,15 @@ export class TrackSpine {
     // mid-crest. The ribbon, the barrier bands and the corridor-flattened
     // terrain plane (terrain.heightAt's `elev` term) all ride this one field.
     const elevAmp = def.elevAmp ?? 0;
-    if (elevAmp > 0) {
+    // S20 (D7): 'climb' replaces the harmonics with one hump — rise then
+    // ease (sin^1.5 of the loop parameter): zero slope at both ends, so a
+    // closed spine seams C1 and an open one never starts mid-crest.
+    if (def.elevProfile === 'climb' && elevAmp > 0) {
+      for (const sm of this.samples) {
+        const s = Math.sin(Math.PI * sm.t);
+        sm.elev = elevAmp * s * Math.sqrt(s);
+      }
+    } else if (elevAmp > 0) {
       const ph = ((def.seed % 251) / 251) * Math.PI * 2;
       for (const sm of this.samples) {
         let e = 0.5 * Math.sin(2 * Math.PI * 3 * sm.t + ph)

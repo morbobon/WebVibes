@@ -13,6 +13,7 @@
 // S11 fills the rest (file menu).
 import { loadSlots, type ItemRecord } from '../edit/mapDoc';
 import { VIEW_LAYERS } from '../edit/viewLayers'; // S22 (D9): the registry drives the VIEW section
+import type { GeneratorKnobs } from '../world/roadGenerator'; // S20 (D7): ROAD section knobs
 import { MODES } from '../modes/registry';
 
 export type EditPanelId = 'editor' | 'map';
@@ -113,6 +114,11 @@ export interface MapPanelHandlers {
   /** S18 (D2): the sculpt brush — arm toggle + radius/strength/mode rows. */
   onTerrainSculptArmed(on: boolean): void;
   onTerrainSculptBrush(patch: { radius?: number; strength?: number; mode?: string }): void;
+  /** S20 (D7): the ROAD section — knob commit (release), preset packs,
+   *  explicit generate. */
+  onGeneratorKnobs(patch: Partial<GeneratorKnobs>): void;
+  onGeneratorPreset(name: string): void;
+  onGenerateRoad(): void;
 }
 
 /** State the Map panel mirrors from main (enterEdit sync + post-rebuild).
@@ -139,6 +145,8 @@ export interface MapView {
     sculptStrength: number;
     sculptMode: string;
   };
+  /** S20 (D7): the ROAD section mirrors the session's generator knobs. */
+  road: GeneratorKnobs;
   readout: string;
 }
 
@@ -168,6 +176,7 @@ const SECTIONS: Record<EditPanelId, Array<[string, string]>> = {
     ['item', 'ITEM'],
     ['graphics', 'GRAPHICS'],
     ['map-settings', 'MAP SETTINGS'],
+    ['road', 'ROAD'],
     ['terrain', 'TERRAIN'],
   ],
 };
@@ -227,6 +236,9 @@ export class EditPanels {
     // S18 (D2): the sculpt brush arm checkbox + radius/strength/mode rows.
     sculptCb: HTMLInputElement;
     sculptEls: Map<string, HTMLInputElement | HTMLSelectElement>;
+    // S20 (D7): the ROAD section's knob rows + the loop checkbox.
+    rd: Map<string, HTMLInputElement | HTMLSelectElement>;
+    rdLoop: HTMLInputElement;
   } | null = null;
   // S10 (Editor panel): the map dropdown — built-ins + registered customs.
   private mapSelEl: HTMLSelectElement | null = null;
@@ -993,11 +1005,71 @@ export class EditPanels {
       sculptCb = document.createElement('input');
     }
 
+    // ── ROAD (S20 D7): the generator's knobs + presets + generate ──
+    const rdBody = this.bodyEl('map', 'road');
+    const rd = new Map<string, HTMLInputElement | HTMLSelectElement>();
+    let rdLoop: HTMLInputElement;
+    if (rdBody) {
+      rdBody.innerHTML = `
+        <div class="edit-item-row"><span>Loop</span>
+          <input type="checkbox" data-rd="loop" title="Closed lap circuit: the spine closes with a duplicated seam sample (sample n = sample 0).">
+        </div>
+        <div class="edit-item-row"><span>Length</span><input type="range" data-rd="length" min="200" max="4000" step="10"></div>
+        <div class="edit-item-row"><span>Lanes</span><input type="range" data-rd="lanes" min="2" max="6" step="1"></div>
+        <div class="edit-item-row"><span>Lane width</span><input type="range" data-rd="width" min="3" max="6" step="0.1"></div>
+        <div class="edit-item-row"><span>Smoothness</span><input type="range" data-rd="smoothness" min="0" max="1" step="0.05"></div>
+        <div class="edit-item-row"><span>Chicane N</span><input type="range" data-rd="chicaneCount" min="0" max="8" step="1"></div>
+        <div class="edit-item-row"><span>Chicane amp</span><input type="range" data-rd="chicaneAmp" min="0" max="3" step="0.05"></div>
+        <div class="edit-item-row"><span>S-curve N</span><input type="range" data-rd="sCurveCount" min="0" max="8" step="1"></div>
+        <div class="edit-item-row"><span>S-curve amp</span><input type="range" data-rd="sCurveAmp" min="0" max="3" step="0.05"></div>
+        <div class="edit-item-row"><span>Elev profile</span>
+          <select data-rd="elevProfile">
+            <option value="flat">Flat</option>
+            <option value="rolling">Rolling</option>
+            <option value="climb">Climb</option>
+          </select>
+        </div>
+        <div class="edit-item-row"><span>Elev amp</span><input type="range" data-rd="elevAmp" min="0" max="12" step="0.1"></div>
+        <div class="edit-item-row"><span>Seed</span><input type="range" data-rd="seed" min="0" max="99999" step="1"></div>
+        <div class="edit-item-row edit-tp-presets"><span>Preset</span>
+          <button data-rd-preset="oval" title="Flat closed four-lane oval">Oval</button>
+          <button data-rd-preset="alpine" title="Climbing two-lane pass with chicanes">Alpine</button>
+        </div>
+        <div class="edit-item-row"><span>Generate</span>
+          <button data-rd-generate title="Rebuild the spine from the current knobs">Regenerate</button>
+        </div>
+        <div class="edit-item-note">Knobs commit on release — the generated spine replaces the world at once (§3.4). Loop closes the circuit (duplicated seam sample); lanes × width drive the ribbon; the chicane / S knobs own the curvature variance; the elevation profile rides the spine (flat / rolling harmonics / climb hump). The seed drives the shape's harmonics — same seed, same spine, bit-for-bit.</div>`;
+      for (const el of rdBody.querySelectorAll('[data-rd]')) {
+        const key = (el as HTMLElement).getAttribute('data-rd')!;
+        rd.set(key, el as HTMLInputElement | HTMLSelectElement);
+        el.addEventListener('change', () => {
+          if (key === 'loop') h.onGeneratorKnobs({ loop: (el as HTMLInputElement).checked });
+          else if (key === 'elevProfile') {
+            h.onGeneratorKnobs({
+              elevProfile: (el as HTMLSelectElement).value as GeneratorKnobs['elevProfile'],
+            });
+          } else {
+            h.onGeneratorKnobs({ [key]: Number((el as HTMLInputElement).value) } as Partial<GeneratorKnobs>);
+          }
+        });
+      }
+      for (const btn of rdBody.querySelectorAll('[data-rd-preset]')) {
+        btn.addEventListener('click', () => {
+          h.onGeneratorPreset((btn as HTMLElement).getAttribute('data-rd-preset')!);
+        });
+      }
+      (rdBody.querySelector('[data-rd-generate]') as HTMLButtonElement)
+        .addEventListener('click', () => { h.onGenerateRoad(); });
+      rdLoop = rd.get('loop') as HTMLInputElement;
+    } else {
+      rdLoop = document.createElement('input');
+    }
+
     this.mapEls = {
       readout, name: nameEl, title: titleEl, subtitle: subtitleEl, gfx,
       typeAll, typeCity, typeRural, trafficEnabled, density, variation,
       modeCbs, weatherCbs, tp, spawnSlider, tpModeSel, tpField,
-      sculptCb, sculptEls,
+      sculptCb, sculptEls, rd, rdLoop,
     };
   }
 
@@ -1053,6 +1125,19 @@ export class EditPanels {
     for (const [key, el] of els.sculptEls) {
       el.value = sculptVals[key] ?? '';
       el.disabled = t.mode !== 'field';
+    }
+    // S20 (D7): the ROAD knobs mirror the session state (programmatic writes
+    // fire no events — the same no-feedback-loop contract as the rest).
+    const rv = view.road as unknown as Record<string, string | boolean | number>;
+    for (const [key, el] of els.rd) {
+      const v = rv[key];
+      if (v === undefined) continue;
+      if (typeof v === 'boolean') {
+        if (el instanceof HTMLInputElement) el.checked = v;
+        else el.value = v ? 'true' : 'false';
+      } else {
+        el.value = String(v);
+      }
     }
   }
 }

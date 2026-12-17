@@ -87,6 +87,13 @@ export interface TrackDef {
    *  the ribbon, the colliders and the corridor terrain plane together. */
   elevAmp?: number;
   /**
+   * S20 (D7): the generator's elevation profile. Omitted (every built-in) =
+   * the integer-cycle harmonics above. 'flat' zeroes the field; 'rolling' =
+   * the harmonics (elevAmp); 'climb' = one hump (rise then ease, sin^1.5 of
+   * the loop parameter — zero slope at both ends, so closed spines seam C1).
+   */
+  elevProfile?: 'flat' | 'rolling' | 'climb';
+  /**
    * Kit-road map (Metro rebuild, docs/metro-rebuild-build-plan.md §1.7): the
    * ribbon, props, signs and vegetation builders all stand down — the drive
    * surface IS the modular-road kit network placed by the layout generator

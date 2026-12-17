@@ -15,6 +15,11 @@ import {
   type ViaductCensus,
 } from './world/viaduct'; // S19 (D3): road-to-ground deck/pillars + census
 import {
+  DEFAULT_GEN_KNOBS, GEN_PRESETS, clampKnobs, curvatureVariance,
+  elevationStats as elevationStatsOf, genTrackDef, spineHash,
+  type GeneratorKnobs,
+} from './world/roadGenerator'; // S20 (D7): parametric road generator
+import {
   sculptDecode, sculptEncode, sculptMapForBBox, sculptPaint as sculptPaintGrid,
   type SculptMap, type SculptMode,
 } from './world/sculptMap'; // S18 (D2): heightmap sculpt brush data core
@@ -368,6 +373,11 @@ async function boot(): Promise<void> {
         sculptMode = patch.mode;
       }
     },
+    // S20 (D7): the ROAD section — knob commit (release discipline), the
+    // preset packs and the explicit generate button.
+    onGeneratorKnobs: (patch) => { applyGeneratorKnobs(patch); },
+    onGeneratorPreset: (name) => { applyGeneratorPreset(name); },
+    onGenerateRoad: () => { applyGeneratorKnobs({}); },
   });
   // S11: the FILE section — every action routes through main's appliers
   // (single source; the closures bind names declared below, event-time only).
@@ -1293,6 +1303,26 @@ async function boot(): Promise<void> {
     setViaductGap(editDoc.terrain.groundGap);
     rebuildWorld(spine.def, editDoc);
   };
+  /** S20 (D7): road generator commit — knob merge → doc write → generated
+   *  def over the LIVE def (only generator-owned fields replace) → world
+   *  rebuild → the doc's track block mirrors the generated def (the S10
+   *  registration path then carries it) → panel sync. The hook IS the
+   *  release commit (§3.4 discipline). */
+  const applyGeneratorKnobs = (patch: Partial<GeneratorKnobs>): void => {
+    if (!editDoc || mode !== 'edit') return;
+    genKnobs = clampKnobs({ ...genKnobs, ...patch });
+    editDoc.road = { ...genKnobs };
+    const def = genTrackDef(spine.def, genKnobs);
+    rebuildWorld(def, editDoc);
+    editDoc.track = trackToDocDef(def);
+    syncMapNow();
+  };
+  const applyGeneratorPreset = (name: string): void => {
+    const p = GEN_PRESETS[name];
+    if (!p || !editDoc || mode !== 'edit') return;
+    genKnobs = clampKnobs(p);
+    applyGeneratorKnobs({});
+  };
 
   // ── S18 (D2): heightmap sculpt brush state ─────────────────────────────────
   // The live grid (extent = spine bbox + 256 m over 128×128 — cell ≈ 10 m on
@@ -1301,6 +1331,10 @@ async function boot(): Promise<void> {
   // a paint supersedes an in-flight decode). Field mode only — the strip
   // sampler never reads the overlay (fieldTerrainHeight owns the delta).
   let sculptGrid: SculptMap | null = null;
+  /** S20 (D7): the session's generator knobs — mirrored from the doc on
+   *  entry (no rebuild, the S17 resumed-session discipline), written by the
+   *  ROAD section / hooks (rebuild on commit). */
+  let genKnobs: GeneratorKnobs = { ...DEFAULT_GEN_KNOBS };
   let sculptRadius = 20;  // metres
   let sculptStrength = 1; // metres at the stroke centre
   let sculptMode: SculptMode = 'add';
@@ -1446,6 +1480,8 @@ async function boot(): Promise<void> {
         sculptArmed: sculptInput.armed,
         sculptRadius, sculptStrength, sculptMode,
       },
+      // S20 (D7): the ROAD section mirrors the session's generator knobs.
+      road: { ...genKnobs },
       readout: `${(spine.length / 1000).toFixed(2)} km · ${def.points.length} pts · ${spine.samples.length} samples`,
     });
   };
@@ -1643,6 +1679,10 @@ async function boot(): Promise<void> {
       sculptLoadFromDoc(); // S18 (D2): the doc's sculpt PNG decodes into the grid
       setGradingGap(editDoc.terrain.groundGap ?? 0); // S19 (D3)
       setViaductGap(editDoc.terrain.groundGap ?? 0);
+      // S20 (D7): the doc's generator knobs mirror into the session state —
+      // entry reuses the live spine (no rebuild, the S17 resumed-session
+      // discipline); the first ROAD write rebuilds from them.
+      if (editDoc.road) genKnobs = clampKnobs(editDoc.road);
       spawnEditTraffic();                    // S9: reads the resumed doc's traffic block
       editorCam.enter();
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
@@ -2582,6 +2622,30 @@ async function boot(): Promise<void> {
         }
         return min;
       },
+      /** S20 (D7): the road generator — knobs, commit, presets + the spine
+       *  readouts the test contracts (probe / hash / stats / ribbon width). */
+      generatorKnobs: (): GeneratorKnobs => ({ ...genKnobs }),
+      setGeneratorKnobs: (patch: Partial<GeneratorKnobs>): void => {
+        applyGeneratorKnobs(patch);
+      },
+      generateRoad: (): void => { applyGeneratorKnobs({}); },
+      applyGeneratorPreset: (name: string): void => { applyGeneratorPreset(name); },
+      generatorProbe: () => {
+        const s = spine.samples;
+        const a = s[0], b = s[s.length - 1];
+        return {
+          closed: spine.def.closed,
+          seamDelta: Math.hypot(a.x - b.x, a.z - b.z),
+          uniqueCount: spine.uniqueCount,
+          samples: s.length,
+        };
+      },
+      ribbonWidth: (): number => spine.def.roadWidth,
+      curvatureStats: (): { variance: number } =>
+        ({ variance: curvatureVariance(spine.samples, spine.uniqueCount) }),
+      elevationStats: (): { maxAbs: number; crests: number; rise: number } =>
+        elevationStatsOf(spine.samples, spine.uniqueCount),
+      spineHash: (): string => spineHash(spine.samples, spine.uniqueCount),
       select: (id: string | null): void => { itemLayer.select(id); },
       getSelected: (): string | null => itemLayer.selected,
       cloneSelected: (): ItemRecord | null => {

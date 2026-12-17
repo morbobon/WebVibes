@@ -21,6 +21,9 @@ import { emptyDressingEdits, type DressingMoved, type DressingEdits } from '../w
 import {
   normalizeKnobs, type FieldKnobs, type TerrainMode,
 } from '../world/fieldTerrain'; // S17 (D1/D2): terrain model + field knobs
+import {
+  clampKnobs, DEFAULT_GEN_KNOBS, type GeneratorKnobs,
+} from '../world/roadGenerator'; // S20 (D7): the road generator's knob set
 
 export const MAP_FORMAT = 'outrun86.map';
 export const MAP_VERSION = 1;
@@ -93,6 +96,10 @@ export interface MapDoc {
    *  groundGap — metres of road-to-ground separation (0 = inert; ≤ 0.5 grades
    *  the terrain to the road; above, a viaduct deck + pillars). */
   terrain: { mode: TerrainMode; knobs: FieldKnobs; sculpt?: string; groundGap?: number };
+  /** S20 (D7): the road generator's knobs — present = the spine came from
+   *  the generator (the track block carries the generated def's points).
+   *  Absent = the built-in track def untouched (pre-S20 docs round-trip). */
+  road?: GeneratorKnobs;
   mapSettings: {
     /** Empty modes/weather arrays = no restriction (all allowed); the title
      *  gating (S10) and applyWeather surgery interpret them. */
@@ -293,6 +300,9 @@ export function serialize(doc: MapDoc): string {
       ...(doc.terrain.groundGap !== undefined
         ? { groundGap: r2(Math.min(4, Math.max(0, doc.terrain.groundGap))) } : {}),
     },
+    // S20 (D7): the generator knobs serialize through clampKnobs — a fixed
+    // key order + clamped values, so save→load is byte-stable.
+    ...(doc.road ? { road: clampKnobs(doc.road) } : {}),
     mapSettings: {
       traffic: {
         enabled: doc.mapSettings.traffic.enabled,
@@ -473,6 +483,7 @@ export function parse(json: string, takenSlugs: Set<string>): ParseResult {
     items: parseItems(raw.items),
     dressingEdits: parseDressingEdits(raw.dressingEdits),
     terrain: parseTerrain(raw.terrain),
+    road: parseRoad(raw.road),
     mapSettings: parseMapSettings(raw.mapSettings),
     graphics: parseGraphics(raw.graphics),
   };
@@ -496,6 +507,14 @@ function parseTerrain(raw: unknown): MapDoc['terrain'] {
     ...(sculpt ? { sculpt } : {}),
     ...(gap !== undefined ? { groundGap: gap } : {}),
   };
+}
+
+/** S20 (D7): defensive road block — missing/garbage drops to absent (the
+ *  built-in track def); anything that arrives merges over the defaults and
+ *  clamps through the generator's ranges. */
+function parseRoad(raw: unknown): GeneratorKnobs | undefined {
+  if (!isObj(raw)) return undefined;
+  return clampKnobs({ ...DEFAULT_GEN_KNOBS, ...(raw as Partial<GeneratorKnobs>) });
 }
 
 /** S15 (D5): dressing deltas — defensive per entry (save.ts discipline):
