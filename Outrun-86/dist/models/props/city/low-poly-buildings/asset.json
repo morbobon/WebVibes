@@ -1,0 +1,22 @@
+{
+  "id": "sketchfab/low-poly-city-buildings",
+  "kind": "models",
+  "name": "Low-poly city buildings",
+  "source": "sketchfab",
+  "source_id": "low-poly-city-buildings",
+  "source_url": "https://sketchfab.com/3d-models/low-poly-city-buildings-e0209ac5bb684d2d85e5ade96c92d2ff",
+  "licence": "CC-BY-4.0 (unverified)",
+  "licence_note": "Sketchfab download (operator-provided 2026-12-14); the glTF extras inside the file state CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/) by smooth998 — licence not re-verified on Sketchfab",
+  "author": "smooth998",
+  "retrieved": null,
+  "tags": ["building", "stylised", "urban", "metropol"],
+  "fetched": [],
+  "files": [
+    {
+      "path": "low-poly-city-buildings.glb",
+      "bytes": 4293196,
+      "sha256": "65bac40b2f96085206dda9817606bda58b2a7228f7f27f6109c8e06d801334c2",
+      "sha256_from": "computed"
+    }
+  ]
+}

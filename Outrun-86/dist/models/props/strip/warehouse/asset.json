@@ -1,0 +1,22 @@
+{
+  "id": "sketchfab/ps1-old-warehouse",
+  "kind": "models",
+  "name": "ps1 old Warehouse",
+  "source": "sketchfab",
+  "source_id": "ps1-old-warehouse",
+  "source_url": "https://sketchfab.com/3d-models/ps1-old-warehouse-21e84549c9e84df5baf66df721c45c3f",
+  "licence": "CC-BY-NC-4.0 (unverified) — NON-COMMERCIAL",
+  "licence_note": "Sketchfab download (operator-provided 2026-12-14); the glTF extras inside the file state CC-BY-NC-4.0 (http://creativecommons.org/licenses/by-nc/4.0/) by Wardster — NON-COMMERCIAL restriction flagged for operator review; licence not re-verified on Sketchfab",
+  "author": "Wardster (https://sketchfab.com/WardsterSAW)",
+  "retrieved": null,
+  "tags": ["building", "ps1", "urban"],
+  "fetched": [],
+  "files": [
+    {
+      "path": "old-warehouse.glb",
+      "bytes": 122380,
+      "sha256": "04ef3463a45f924f998bf3bb09e7228fa42e73a59a51a67c53c3a628746eba12",
+      "sha256_from": "computed"
+    }
+  ]
+}

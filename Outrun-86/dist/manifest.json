@@ -111,6 +111,118 @@
       "source": "https://sketchfab.com/3d-models/2024-delorean-alpha5-d06c71d827c74187bfa3d07ca24c5447",
       "author": "Ddiaz Design",
       "url": "https://sketchfab.com/3d-models/2024-delorean-alpha5-d06c71d827c74187bfa3d07ca24c5447"
+    },
+    {
+      "name": "Old Concrete Building Pack (drag-strip roadside buildings)",
+      "license": "CC-BY 4.0 (author-declared, Sketchfab)",
+      "source": "https://sketchfab.com/3d-models/old-concrete-building-pack-lowpoly-4387dbb08a37418e8c07c992a5a9500a",
+      "author": "Frid.blend (https://sketchfab.com/Fridqeir)",
+      "url": "https://sketchfab.com/3d-models/old-concrete-building-pack-lowpoly-4387dbb08a37418e8c07c992a5a9500a",
+      "notes": "Buildings 1/4/5 bucketed out of the origin-stacked pack; instanced per mesh role."
+    },
+    {
+      "name": "Econolite 8-inch EOI Traffic Signals Pack (drag-strip signals)",
+      "license": "CC-BY 4.0 (author-declared, Sketchfab)",
+      "source": "https://sketchfab.com/3d-models/econolite-8-inch-eoi-traffic-signals-pack-5c691cd3c98e494ea0582e394ce2f594",
+      "author": "Signalrenders (https://sketchfab.com/Signalrenders)",
+      "url": "https://sketchfab.com/3d-models/econolite-8-inch-eoi-traffic-signals-pack-5c691cd3c98e494ea0582e394ce2f594",
+      "notes": "Heads only (no poles in the pack): procedural poles + variant-A heads; ON lenses keep the source emissive, clamped to the house bloom cap."
+    },
+    {
+      "name": "ps1 old Warehouse (drag-strip roadside building)",
+      "license": "CC-BY-NC 4.0 (uploader-declared, Sketchfab) — NON-COMMERCIAL: flagged honestly per house precedent; this build is a non-commercial hobby project",
+      "source": "https://sketchfab.com/3d-models/ps1-old-warehouse-21e84549c9e84df5baf66df721c45c3f",
+      "author": "Wardster (https://sketchfab.com/WardsterSAW)",
+      "url": "https://sketchfab.com/3d-models/ps1-old-warehouse-21e84549c9e84df5baf66df721c45c3f",
+      "notes": "Shell mesh only — the source file's gate/barrels float inside the footprint and its collider proxy is an alpha-0 stub."
+    },
+    {
+      "name": "construction site building (drag-strip roadside building)",
+      "license": "CC-BY 4.0 (author-declared, Sketchfab)",
+      "source": "https://sketchfab.com/3d-models/construction-site-building-c9de487d9a2c4e70bf7ca6363809abbc",
+      "author": "00amza (https://sketchfab.com/00amza)",
+      "url": "https://sketchfab.com/3d-models/construction-site-building-c9de487d9a2c4e70bf7ca6363809abbc",
+      "notes": "Shipped at centimetre scale; normalised to an 11 m roadside height."
+    },
+    {
+      "name": "Road Signs Asset Pack | Australian, American (roadside signs)",
+      "license": "unverified (Sketchfab download; glTF extras state SKETCHFAB Standard — licence not re-verified)",
+      "source": "https://sketchfab.com/3d-models/road-signs-asset-pack-australian-american-39f78cfba0e7469c8e4251a0b2c5d583",
+      "author": "JoTrain The Aussie (https://sketchfab.com/JoTrainTheAussie)",
+      "url": "https://sketchfab.com/3d-models/road-signs-asset-pack-australian-american-39f78cfba0e7469c8e4251a0b2c5d583",
+      "notes": "462 nodes deduped to 44 group templates; floating sign faces re-grounded at y=0. Gantry bucket removed (operator defect 2026-12-14): nothing on the road centerline; bare light-pole masts dropped, tall nodes routed to shoulder placement."
+    },
+    {
+      "name": "Low-poly city buildings (Metropol mid-rises)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/low-poly-city-buildings-e0209ac5bb684d2d85e5ade96c92d2ff",
+      "author": "smooth998",
+      "url": "https://sketchfab.com/3d-models/low-poly-city-buildings-e0209ac5bb684d2d85e5ade96c92d2ff",
+      "notes": "Metropol City Streets dressing; 22 groups normalised into an 8-34 m band."
+    },
+    {
+      "name": "Super low-poly background buildings (Metropol skyline)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/super-low-poly-background-buildings-6525f2a9d4a84ab6817e78e50b7b21e5",
+      "author": "Jungle Jim",
+      "url": "https://sketchfab.com/3d-models/super-low-poly-background-buildings-6525f2a9d4a84ab6817e78e50b7b21e5",
+      "notes": "Staged copy decimated (7365->4326 verts) and textures downscaled to 512 px JPEG for the 24 MB asset cap."
+    },
+    {
+      "name": "Modular Roads (Metropol crossings + overpass decks)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/modular-roads-c1904cc6c65d4059a7a30eac9151350e",
+      "author": "Mexnikt",
+      "url": "https://sketchfab.com/3d-models/modular-roads-c1904cc6c65d4059a7a30eac9151350e",
+      "notes": "Road1Intersection pieces dress the side streets; Road1High viaducts carry the crossing-traffic decks over the grid."
+    },
+    {
+      "name": "Gravel Rally tree pack (conifer veg_conifer4 + broadleaf veg_broad5)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/gravel-rally-tree-pack-27-trees-3-seasons-65da19fc1a4449a988f8dbaf2513ae59",
+      "author": "deni_spa",
+      "url": "https://sketchfab.com/3d-models/gravel-rally-tree-pack-27-trees-3-seasons-65da19fc1a4449a988f8dbaf2513ae59",
+      "notes": "Spring_81 pine + oak trimmed into the veg bank by tools/prepare-veg-models.mjs (not staged: tools/)."
+    },
+    {
+      "name": "Low Poly Vegetation Patch (bush variant veg_bush2)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/low-poly-vegetation-patch-7ebbe6e318ee459099b3711d7157b69b",
+      "author": "ztrztr",
+      "url": "https://sketchfab.com/3d-models/low-poly-vegetation-patch-7ebbe6e318ee459099b3711d7157b69b",
+      "notes": "GREENBUSH mesh only (the pack's other meshes are distant-tree rips); tools/prepare-veg-models.mjs."
+    },
+    {
+      "name": "Palm Tree Pack LOWPOLY (bay-side palm.glb prop)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/palm-tree-pack-lowpoly-fd439b0f82c34497aabb21c68ad2fb34",
+      "author": "EvanLegrand",
+      "url": "https://sketchfab.com/3d-models/palm-tree-pack-lowpoly-fd439b0f82c34497aabb21c68ad2fb34",
+      "notes": "Replaces the coconut-palm source for the bay palms; uprighted by tools/prepare-veg-models.mjs."
+    },
+    {
+      "name": "Five Birch trees pack (Metropol/rural broadleaf variant veg_broad3)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/five-birch-trees-pack-lowpoly-lods-08fe5117138e4fdaa7ca440ef1201e07",
+      "author": "LOLIPOP",
+      "url": "https://sketchfab.com/3d-models/five-birch-trees-pack-lowpoly-lods-08fe5117138e4fdaa7ca440ef1201e07",
+      "notes": "LOD2 pair trimmed to the 284-tri broadleaf envelope by tools/prepare-veg-models.mjs (not staged: tools/)."
+    },
+    {
+      "name": "Low Poly Trees Free (broadleaf variant veg_broad4)",
+      "license": "CC-BY 4.0 (author-declared in glTF extras; not re-verified)",
+      "source": "https://sketchfab.com/3d-models/low-poly-trees-free-6a2952e0ebdd41fa93cefda6ae0a4102",
+      "author": "Nicholas-3D",
+      "url": "https://sketchfab.com/3d-models/low-poly-trees-free-6a2952e0ebdd41fa93cefda6ae0a4102",
+      "notes": "First tree of the pack; Bark/Leaf primitives trimmed by tools/prepare-veg-models.mjs (not staged: tools/)."
+    },
+    {
+      "name": "Skyscrapers (Metropol towers)",
+      "license": "unknown (operator-provided FBX; flagged for review)",
+      "source": "operator-supplied binary FBX (C:\\git\\Assets\\models\\Skyscrapers.fbx)",
+      "author": null,
+      "url": null,
+      "notes": "Converted to GLB in Blender 5.3 with 0.35 decimation (250k -> 104k verts); no provenance file shipped with the FBX."
     }
   ],
   "libraries": [
