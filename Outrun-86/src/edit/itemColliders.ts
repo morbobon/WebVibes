@@ -57,6 +57,9 @@ export class ItemColliderSync {
    *  number-keyed set (the map is item-id keyed). */
   private readonly handleIds = new Set<number>();
   private readonly sigs = new Map<string, string>();
+  /** Collider-set mutation since the last world.step() — the query-pipeline
+   *  staleness guard (probeDown). */
+  private queryStale = false;
 
   // Scratch — zero-alloc discipline on the (rare) mutation paths.
   private readonly box = new THREE.Box3();
@@ -110,6 +113,21 @@ export class ItemColliderSync {
    *  and chunk colliders never answer, so the hit is unambiguously "this
    *  spot has an item body" (the S13 contract's probe). */
   probeDown(x: number, z: number): { hit: boolean; toi: number } {
+    // Rapier scene queries ride the query pipeline (QBVH), which only
+    // refreshes inside world.step() — a body created since the last frame
+    // is invisible to castRay (verified against rapier3d-compat 0.21:
+    // create→cast MISSes, create→step→cast HITs). The S13 witness toggles
+    // a collider and probes within consecutive evaluates; under swiftshader
+    // suite load no frame elapsed between the two round-trips and the fresh
+    // body read as absent (S21 gate run 2, step 13 — reproduced same-tick,
+    // tools log: hit:false/toi:-1 → hit:true one frame later). Step once
+    // when the ledger has mutated since the last query: one extra tick per
+    // mutation burst — the render loop steps every frame anyway, so the
+    // probe's view is the world's true state, never a stale one.
+    if (this.queryStale) {
+      this.physics.step();
+      this.queryStale = false;
+    }
     const ray = new RAPIER.Ray({ x, y: PROBE_FROM, z }, { x: 0, y: -1, z: 0 });
     const hit = this.physics.world.castRay(
       ray, PROBE_TOI, true, undefined, undefined, undefined, undefined,
@@ -124,6 +142,7 @@ export class ItemColliderSync {
     this.handles.delete(id);
     this.handleIds.delete(c.handle);
     this.physics.world.removeCollider(c, false); // wakeUp false — house pattern
+    this.queryStale = true; // the QBVH still remembers the removed body
   }
 
   /** Auto shape from the mesh bounds (D4). The item root is identity, so
@@ -166,6 +185,7 @@ export class ItemColliderSync {
     // the chunk path; these ride the same world directly.)
     const col = this.physics.world.createCollider(desc);
     this.handleIds.add(col.handle);
+    this.queryStale = true; // the QBVH does not know the new body yet
     return col;
   }
 }
