@@ -8,8 +8,16 @@
 //      in the doc, and the snap-to-edge solver auto-creates a cross at the
 //      snapped edge (crossings() mirrors it);
 //   3. doc round-trip: kit pieces + crossings persist through save→load and
-//      the serializer is byte-stable with the blocks present.
-//   4. no page/console errors.
+//      the serializer is byte-stable with the blocks present;
+//   4. world render: the kit-doc layer's census mirrors the doc (pieces +
+//      crosses rendered, root visible — the D6 doc-conditional rule);
+//   5. TRACK panel real-mouse (S12 discipline): open the section, click
+//      + Straight → the doc grows and the readout mirrors it; click
+//      Auto-cross → the solver snaps the new piece to a cross;
+//   6. D6: exitEdit → the title world applies the SAVED slot — the stored
+//      doc's pieces render (loadDoc's storeDoc wrote the 1-piece doc in §3),
+//      and the unsaved session piece (§5's second placement) never leaks.
+//   7. no page/console errors.
 import { assert, launch, setMark, sleep, summary, waitFor } from './editmode-lib.mjs';
 
 const { browser, page, errors } = await launch();
@@ -64,6 +72,55 @@ try {
       `kit + crossings survive the round-trip (kit ${rt.kit}, cross ${rt.cross})`);
     assert(rt.stable, 'serialize is byte-stable across the round-trip');
     assert(rt.hasKeys, 'serialize carries the D8 blocks when non-empty');
+
+    // ── 4. World render: the kit-doc layer mirrors the loaded doc. ─────────
+    const world = await page.evaluate(() => ({
+      probe: window.__outrun.kitDoc(),
+      kit: window.__outrun.editor.kitPieces().length,
+      cross: window.__outrun.editor.crossings().length,
+    }));
+    assert(world.probe.pieces === world.kit && world.probe.pieces >= 1,
+      `the world layer renders every doc piece (${world.probe.pieces}/${world.kit})`);
+    assert(world.probe.crosses === world.cross && world.probe.crosses >= 1,
+      `the world layer renders every cross (${world.probe.crosses}/${world.cross})`);
+    assert(world.probe.visible === true, 'the layer is visible while the doc carries pieces');
+
+    // ── 5. TRACK panel real-mouse: the hybrid row drives the doc. ──────────
+    await page.click('[data-panel="track"] [data-head="track"]'); // open the section
+    await sleep(250);
+    const kitBefore = await page.evaluate(() => window.__outrun.editor.kitPieces().length);
+    await page.click('[data-panel="track"] [data-d8="straight"]');
+    await sleep(350);
+    const panel = await page.evaluate(() => ({
+      kit: window.__outrun.editor.kitPieces().length,
+      readout: document.querySelector('[data-panel="track"] [data-d8-readout]')?.textContent ?? '',
+      probe: window.__outrun.kitDoc(),
+    }));
+    assert(panel.kit === kitBefore + 1,
+      `panel + Straight places a kit piece (${kitBefore} → ${panel.kit})`);
+    assert(panel.readout.includes(`${panel.kit} kit`),
+      `the readout mirrors the doc census ("${panel.readout}")`);
+    assert(panel.probe.pieces === panel.kit,
+      `the world layer picked up the panel piece (${panel.probe.pieces}/${panel.kit})`);
+    const crossBefore = await page.evaluate(() => window.__outrun.editor.crossings().length);
+    await page.click('[data-panel="track"] [data-d8="autocross"]');
+    await sleep(350);
+    const crossAfter = await page.evaluate(() => window.__outrun.editor.crossings().length);
+    assert(crossAfter > crossBefore && crossAfter >= 2,
+      `Auto-cross snaps the new piece to a cross (${crossBefore} → ${crossAfter})`);
+
+    // ── 6. D6: the title world renders the SAVED slot, not the live session.
+    //       §3's loadDoc wrote the slot via storeDoc (1 kit + 1 cross); §5's
+    //       second piece was never saved — it must not leak into the title. ──
+    await page.evaluate(() => window.__outrun.exitEdit());
+    const back = await waitFor(page, () => window.__outrun.mode === 'title', 'exitEdit → title');
+    if (back) {
+      await sleep(300); // titleToMenu's applyWorldDoc lands synchronously with mode
+      const title = await page.evaluate(() => window.__outrun.kitDoc());
+      assert(title.pieces === 1 && title.crosses === 1,
+        `the title world renders the saved slot's doc, unsaved pieces stay out (kitDoc ${JSON.stringify(title)})`);
+      assert(title.visible === true, 'the layer shows what the applied doc carries');
+    }
   }
 
   assert(errors.length === 0, `no page/console errors (got ${errors.length})`);

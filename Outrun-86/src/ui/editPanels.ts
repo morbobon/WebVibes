@@ -123,6 +123,10 @@ export interface MapPanelHandlers {
   onGeneratorKnobs(patch: Partial<GeneratorKnobs>): void;
   onGeneratorPreset(name: string): void;
   onGenerateRoad(): void;
+  /** D8: the TRACK section's hybrid row — place a modular kit piece (corner
+    *  variant k) across the spine, or run the snap-to-edge cross solver. */
+  onPlaceKit(kind: 'straight' | 'corner', k: number): void;
+  onAutoCross(): void;
   /** S24 (D13): the TEXTURES section — add a layer, commit one control of a
     *  layer, remove a layer. */
   onTextureAdd(): void;
@@ -158,6 +162,8 @@ export interface MapView {
   road: GeneratorKnobs;
   /** S24 (D13): the TEXTURES section mirrors the doc's layer list. */
   textureLayers: TextureLayer[];
+  /** D8: the TRACK section's hybrid readout — the doc's kit/cross census. */
+  kit: { pieces: number; crosses: number };
   readout: string;
 }
 
@@ -272,6 +278,9 @@ export class EditPanels {
     // S20 (D7): the ROAD section's knob rows + the loop checkbox.
     rd: Map<string, HTMLInputElement | HTMLSelectElement>;
     rdLoop: HTMLInputElement;
+    // D8: the hybrid readout + the corner-variant selector.
+    d8Readout: HTMLElement;
+    d8K: HTMLSelectElement;
   } | null = null;
   // S24 (D13): the TEXTURES section's row builder — wireMapSections closes
   // over the section body + the handlers; syncMap re-invokes it with the
@@ -1186,6 +1195,8 @@ export class EditPanels {
     const rdBody = this.bodyEl('track', 'track');
     const rd = new Map<string, HTMLInputElement | HTMLSelectElement>();
     let rdLoop: HTMLInputElement;
+    let d8Readout: HTMLElement;
+    let d8K: HTMLSelectElement;
     if (rdBody) {
       rdBody.innerHTML = `
         <div class="edit-item-row"><span>Loop</span>
@@ -1215,6 +1226,20 @@ export class EditPanels {
         <div class="edit-item-row"><span>Generate</span>
           <button data-rd-generate title="Rebuild the spine from the current knobs">Regenerate</button>
         </div>
+        <div class="edit-item-row"><span>Kit piece</span>
+          <button data-d8="straight" title="Place a straight kit road across the spline spine, nearest the view">+ Straight</button>
+          <button data-d8="corner" title="Place a corner kit piece (variant from the selector below)">+ Corner</button>
+        </div>
+        <div class="edit-item-row"><span>Corner k</span>
+          <select data-d8="k" title="Corner variant (rot k·90°)">
+            <option value="0">0</option><option value="1">1</option>
+            <option value="2">2</option><option value="3">3</option>
+          </select>
+        </div>
+        <div class="edit-item-row"><span>Crosses</span>
+          <button data-d8="autocross" title="Snap-to-edge solver: every kit road meeting the spline road auto-creates a cross">Auto-cross</button>
+          <span data-d8-readout>0 kit · 0 cross</span>
+        </div>
         <div class="edit-item-note">Knobs commit on release — the generated spine replaces the world at once (§3.4). Loop closes the circuit (duplicated seam sample); lanes × width drive the ribbon; the chicane / S knobs own the curvature variance; the elevation profile rides the spine (flat / rolling harmonics / climb hump). The seed drives the shape's harmonics — same seed, same spine, bit-for-bit.</div>`;
       for (const el of rdBody.querySelectorAll('[data-rd]')) {
         const key = (el as HTMLElement).getAttribute('data-rd')!;
@@ -1237,16 +1262,29 @@ export class EditPanels {
       }
       (rdBody.querySelector('[data-rd-generate]') as HTMLButtonElement)
         .addEventListener('click', () => { h.onGenerateRoad(); });
+      // D8: the hybrid row — the place buttons + the solver; the variant
+      // selector feeds the corner button, the readout mirrors the doc census.
+      d8K = rdBody.querySelector('[data-d8="k"]') as HTMLSelectElement;
+      d8Readout = rdBody.querySelector('[data-d8-readout]') as HTMLElement;
+      for (const btn of rdBody.querySelectorAll('button[data-d8]')) {
+        const key = (btn as HTMLElement).getAttribute('data-d8')!;
+        btn.addEventListener('click', () => {
+          if (key === 'autocross') h.onAutoCross();
+          else h.onPlaceKit(key as 'straight' | 'corner', key === 'corner' ? Number(d8K.value) : 0);
+        });
+      }
       rdLoop = rd.get('loop') as HTMLInputElement;
     } else {
       rdLoop = document.createElement('input');
+      d8Readout = document.createElement('span');
+      d8K = document.createElement('select');
     }
 
     this.mapEls = {
       readout, name: nameEl, title: titleEl, subtitle: subtitleEl, gfx,
       typeAll, typeCity, typeRural, trafficEnabled, density, variation,
       modeCbs, weatherCbs, tp, spawnSlider, tpModeSel, tpField,
-      sculptCb, sculptEls, rd, rdLoop,
+      sculptCb, sculptEls, rd, rdLoop, d8Readout, d8K,
     };
   }
 
@@ -1316,6 +1354,8 @@ export class EditPanels {
         el.value = String(v);
       }
     }
+    // D8: the hybrid readout mirrors the doc's kit/cross census.
+    els.d8Readout.textContent = `${view.kit.pieces} kit · ${view.kit.crosses} cross`;
     // S24 (D13): the TEXTURES rows mirror the doc's layer list (the builder
     // is null when the section body was absent — the census fallback).
     this.rebuildTexRows?.(view.textureLayers);

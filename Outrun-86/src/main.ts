@@ -55,6 +55,7 @@ import { RenderKit } from './render/renderer';
 import { EditorCam, type EditorControlMode } from './edit/editorCam';
 import { ItemCatalog, colliderDefault } from './edit/itemCatalog';
 import { ItemLayer } from './edit/itemLayer';
+import { KitDocLayer } from './edit/kitDocLayer'; // D8: hybrid doc layer
 import {
   VIEW_LAYERS, layerRoots, setAllLayersVisible, setLayerVisible, layerCensus,
 } from './edit/viewLayers';
@@ -216,6 +217,9 @@ async function boot(): Promise<void> {
     scene, camera, kit.renderer.domElement, itemCatalog, () => spine,
     () => mode === 'edit' && editorCam.controlMode === 'free',
   );
+  // D8: the hybrid doc layer — the doc's kit pieces + procedural crosses
+  // render through it in every mode (the root carries itself into the scene).
+  const kitDocLayer = new KitDocLayer(scene);
   const syncItemPanel = (): void => {
     const rec = itemLayer.getSelectedRecord();
     // S13 (D4): the checkbox shows the EFFECTIVE state — the record's
@@ -390,6 +394,9 @@ async function boot(): Promise<void> {
     onGeneratorKnobs: (patch) => { applyGeneratorKnobs(patch); },
     onGeneratorPreset: (name) => { applyGeneratorPreset(name); },
     onGenerateRoad: () => { applyGeneratorKnobs({}); },
+    // D8: the TRACK section's hybrid row — place kit pieces / run the solver.
+    onPlaceKit: (kind, k) => { placeKitFromPanel(kind, k); },
+    onAutoCross: () => { applyAutoCross(); },
     // S24 (D13): the TEXTURES section — add / per-control commit / remove.
     onTextureAdd: () => { applyAddTextureLayer(defaultLayer()); },
     onTextureLayerChange: (i, key, value) => {
@@ -1375,6 +1382,74 @@ async function boot(): Promise<void> {
     applyTrackPoints();
   };
 
+  // ── D8: hybrid spline↔modular placement + procedural crossings ────────────
+  /** The doc's D8 blocks → the world layer (session doc in edit, applied
+   *  world doc in title/race — the D6 discipline). terrainHeightsAt seats
+   *  every piece/cross on the active terrain model (the itemLayer convention). */
+  const applyKitDoc = (doc: MapDoc | null): void => {
+    kitDocLayer.setDoc(
+      doc?.kitPieces ?? [], doc?.crossings ?? [],
+      (x, z) => terrainHeightsAt([[x, z]])[0],
+    );
+  };
+
+  /** D8: place a modular kit piece into the session doc — the single applier
+   *  (the editor hook and the TRACK panel row both route here). Returns the
+   *  new piece's index, -1 outside an edit session. */
+  const applyAddKitPiece = (
+    kind: 'straight' | 'corner', k: number, x: number, z: number, yawDeg: number,
+  ): number => {
+    if (!editDoc || mode !== 'edit') return -1;
+    const list = editDoc.kitPieces ?? (editDoc.kitPieces = []);
+    list.push({ kind, k: Math.max(0, Math.min(3, Math.round(k))), x, z, yawDeg });
+    syncMapNow();
+    applyKitDoc(editDoc);
+    return list.length - 1;
+  };
+
+  /** D8: the snap-to-edge solver — every kit centreline meeting the live
+   *  spine auto-creates a cross (deduped); the result replaces the doc's
+   *  crossings block. Returns the cross count. */
+  const applyAutoCross = (): number => {
+    if (!editDoc || mode !== 'edit') return 0;
+    const found = detectCrossings(spine.samples, editDoc.kitPieces ?? [], spine.def.closed);
+    editDoc.crossings = found.length ? found : undefined;
+    syncMapNow();
+    applyKitDoc(editDoc);
+    return found.length;
+  };
+
+  /** D8: the TRACK panel's place row — anchor the piece on the spine sample
+   *  nearest the editor camera, perpendicular to the local tangent (so it
+   *  crosses the road); occupied anchors (a piece within 2 m) hop forward
+   *  along the spine so repeat clicks spread instead of stacking. */
+  const placeKitFromPanel = (kind: 'straight' | 'corner', k: number): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const doc = editDoc; // narrowed capture (editDoc is a mutable let)
+    const pose = editorCam.getPose();
+    const [cx, , cz] = pose.pos;
+    const samples = spine.samples;
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < samples.length; i++) {
+      const d = (samples[i].x - cx) ** 2 + (samples[i].z - cz) ** 2;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    const occupied = (i: number): boolean => {
+      const s = samples[i];
+      return (doc.kitPieces ?? []).some((p) => Math.hypot(p.x - s.x, p.z - s.z) < 2);
+    };
+    let idx = best;
+    for (let hop = 0; hop < samples.length && occupied(idx); hop++) {
+      idx = (idx + 1) % samples.length;
+    }
+    const s = samples[idx];
+    // Perpendicular to the tangent: the centreline direction (sin yaw, cos
+    // yaw) dots to zero against (tx, tz) at yaw = atan2(tz, −tx).
+    const yawDeg = (Math.atan2(s.tz, -s.tx) * 180) / Math.PI;
+    applyAddKitPiece(kind, k, s.x, s.z, yawDeg);
+  };
+
   // ── S18 (D2): heightmap sculpt brush state ─────────────────────────────────
   // The live grid (extent = spine bbox + 256 m over 128×128 — cell ≈ 10 m on
   // the city); the doc's terrain.sculpt PNG dataURL is the persistence layer —
@@ -1704,6 +1779,8 @@ async function boot(): Promise<void> {
       road: { ...genKnobs },
       // S24 (D13): the TEXTURES section mirrors the doc's layer list.
       textureLayers: editDoc.textureLayers ?? [],
+      // D8: the TRACK section's hybrid readout mirrors the doc's census.
+      kit: { pieces: editDoc.kitPieces?.length ?? 0, crosses: editDoc.crossings?.length ?? 0 },
       readout: `${(spine.length / 1000).toFixed(2)} km · ${def.points.length} pts · ${spine.samples.length} samples`,
     });
   };
@@ -1747,6 +1824,8 @@ async function boot(): Promise<void> {
     // S19 (D3): the gap rides with the doc (same idempotent rule).
     const gap = doc?.terrain?.groundGap ?? 0;
     setGradingGap(gap); setViaductGap(gap);
+    // D8: the hybrid kit pieces + procedural crosses ride with the doc.
+    applyKitDoc(doc);
   };
 
   // ── S11 (§3.12/§3.19): the FILE menu actions ──────────────────────────────
@@ -1793,6 +1872,7 @@ async function boot(): Promise<void> {
     // until the next save (S11 review MINOR 2: without this, save A →
     // load B → Revert silently swapped the session back to A).
     itemLayer.setItems(res.doc.items); // S6: doc → layer (live reload)
+    applyKitDoc(res.doc); // D8: the loaded doc's hybrid layer rebuilds
     registerDocMap(res.doc); // S10: playable in-session (TRACKS + title list + dropdown)
     syncMapNow(); // S9: the Map panel mirrors the loaded doc
     storeDoc(res.doc); // S4: load also writes the slot (world application = selectMap/loadTrack)
@@ -1858,6 +1938,7 @@ async function boot(): Promise<void> {
     if (!lastSaveDoc) { editPanels.showHint('Nothing to revert — save first'); return; }
     editDoc = structuredClone(lastSaveDoc);
     itemLayer.setItems(editDoc.items);
+    applyKitDoc(editDoc); // D8: undo restores the hybrid blocks too
     syncMapNow();
   };
 
@@ -1868,6 +1949,7 @@ async function boot(): Promise<void> {
     editDoc = starterMapDoc('new map');
     lastSaveDoc = null; // a fresh session doc has no undo state
     itemLayer.setItems(editDoc.items); // []
+    applyKitDoc(editDoc); // D8: a fresh doc carries no hybrid blocks
     const id = registerDocMap(editDoc);
     loadTrack(id, true); // the editor view becomes the starter map
     editPanels.refreshMapSelect(id); // …and the dropdown follows (S11 review: newMap syncs too)
@@ -1930,6 +2012,7 @@ async function boot(): Promise<void> {
       restoreView(false);         // S22 (D9/D10): layers + view range land at base
       editPanels.syncViewLayers();
       itemLayer.setItems(editDoc.items); // S4 resume: the doc's items rebuild the layer
+      applyKitDoc(editDoc);         // D8: the resumed doc's hybrid layer rebuilds
       pointerViz.setEnabled(true); // diagnostic: the mouse registers visibly (§F9)
       document.getElementById('hud')!.classList.add('in-edit'); // EDIT button steps left of the panels
       editRingHint = vehicle.sampleIndex;
@@ -1945,6 +2028,7 @@ async function boot(): Promise<void> {
     editTraffic?.dispose();
     editTraffic = null;
     editDoc = null; // S4: the session doc dies with the state (slots persist)
+    applyKitDoc(null); // D8: the session's hybrid layer clears before the dip
     mirrorLayerUniforms();      // S24 (D13): title/race read the base tint
     // S18 (D2): the brush dies with the session — disarm, drop the grid +
     // overlay, and invalidate any in-flight decode (the slot keeps the PNG).
@@ -2094,8 +2178,10 @@ async function boot(): Promise<void> {
     // re-spawn it on the new spine (the fleet binds spine + groundCheck at
     // construction; spawnEditTraffic disposes the old one and re-reads the
     // doc's traffic block).
-    if (mode === 'edit') spawnEditTraffic();
-    else applyWorldDoc(doc); // S14 (D6): a rebuilt non-edit world renders the doc
+    if (mode === 'edit') {
+      spawnEditTraffic();
+      applyKitDoc(editDoc); // D8: terrain moved — re-seat the hybrid layer
+    } else applyWorldDoc(doc); // S14 (D6): a rebuilt non-edit world renders the doc
   };
 
   // `force` is the dev/lab hook: during a race the guard protects the live
@@ -2161,6 +2247,7 @@ async function boot(): Promise<void> {
     if (mode === 'edit') {
       editDoc = docForTrackId(id); // S11: the shared resume tier (own slot > registry > fresh)
       itemLayer.setItems(editDoc.items);
+      applyKitDoc(editDoc); // D8: the resumed map's hybrid layer rebuilds
       syncMapNow();
       editPanels.refreshMapSelect(id);
     }
@@ -3124,28 +3211,16 @@ async function boot(): Promise<void> {
       },
       /** D8 (hybrid spline↔modular): the doc's placed kit pieces (copies). */
       kitPieces: (): KitPiece[] => (editDoc?.kitPieces ?? []).map((p) => ({ ...p })),
-      /** D8 (hybrid): place a modular kit piece into the session doc; returns
-        *  its index, -1 when there's no doc. */
+      /** D8 (hybrid): place a modular kit piece — the TRACK panel row and
+        *  this hook share the single applier (applyAddKitPiece). */
       addKitPiece: (
         kind: 'straight' | 'corner', k: number, x: number, z: number, yawDeg: number,
-      ): number => {
-        if (!editDoc) return -1;
-        const list = editDoc.kitPieces ?? (editDoc.kitPieces = []);
-        list.push({ kind, k, x, z, yawDeg });
-        syncMapNow();
-        return list.length - 1;
-      },
+      ): number => applyAddKitPiece(kind, k, x, z, yawDeg),
       /** D8 (procedural crossings): the doc's crosses (copies). */
       crossings: (): Crossing[] => (editDoc?.crossings ?? []).map((c) => ({ ...c })),
-      /** D8 (procedural crossings): run the snap-to-edge solver over the live
-        *  spine + the doc's kit pieces and store the crosses; returns count. */
-      autoCross: (): number => {
-        if (!editDoc) return 0;
-        const found = detectCrossings(spine.samples, editDoc.kitPieces ?? [], spine.def.closed);
-        editDoc.crossings = found.length ? found : undefined;
-        syncMapNow();
-        return found.length;
-      },
+      /** D8 (procedural crossings): run the snap-to-edge solver — the same
+        *  applier the TRACK panel's Auto-cross button routes through. */
+      autoCross: (): number => applyAutoCross(),
       /** S9 (§3.4): terrain-editor-lite knobs — clone the live def, patch,
        *  rebuild the world (the edit-fleet respawn rides rebuildWorld). */
       setTrackPatch: (patch: {
@@ -3183,6 +3258,9 @@ async function boot(): Promise<void> {
     /** Metro rebuild M2: the kit-road network probes (piece census + the
      *  joint verification from actual instance matrices). */
     kitRoads: kitProbes(),
+    /** D8: the hybrid doc layer's census — pieces + crosses rendered and the
+      *  root's visibility (the doc-conditional D6 rule). */
+    kitDoc: () => kitDocLayer.probe(),
     /** Phase 14 evidence hook: reflection state (effective strength, gate, spine y range). */
     reflectInfo(): { strength: number; gate: number; range: number; ssr: number } {
       return { strength: +reflectStrength.toFixed(2), gate: reflectGate, range: +reflectRange.toFixed(2), ssr: ssrStrength };
