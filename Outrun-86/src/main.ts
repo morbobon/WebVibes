@@ -38,6 +38,8 @@ import { buildDesertPropsChunk } from './world/desertProps';
 import { buildDragPropsChunk, loadStripProps } from './world/stripProps';
 import { loadMetropolProps } from './world/metropolProps';
 import { attachKitRoads, kitProbes } from './world/kitRoads';
+// D8: hybrid spline↔modular kit pieces + the snap-to-edge crossing solver.
+import { detectCrossings, type KitPiece, type Crossing } from './world/roadCrossings';
 import { CrossTrafficFleet } from './ai/crossTraffic';
 import { buildRoadSignsChunk, loadRoadSigns } from './world/roadSigns';
 import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
@@ -3119,6 +3121,30 @@ async function boot(): Promise<void> {
           modes: [...(ms?.modes ?? [])],
           weather: [...(ms?.weather ?? [])],
         };
+      },
+      /** D8 (hybrid spline↔modular): the doc's placed kit pieces (copies). */
+      kitPieces: (): KitPiece[] => (editDoc?.kitPieces ?? []).map((p) => ({ ...p })),
+      /** D8 (hybrid): place a modular kit piece into the session doc; returns
+        *  its index, -1 when there's no doc. */
+      addKitPiece: (
+        kind: 'straight' | 'corner', k: number, x: number, z: number, yawDeg: number,
+      ): number => {
+        if (!editDoc) return -1;
+        const list = editDoc.kitPieces ?? (editDoc.kitPieces = []);
+        list.push({ kind, k, x, z, yawDeg });
+        syncMapNow();
+        return list.length - 1;
+      },
+      /** D8 (procedural crossings): the doc's crosses (copies). */
+      crossings: (): Crossing[] => (editDoc?.crossings ?? []).map((c) => ({ ...c })),
+      /** D8 (procedural crossings): run the snap-to-edge solver over the live
+        *  spine + the doc's kit pieces and store the crosses; returns count. */
+      autoCross: (): number => {
+        if (!editDoc) return 0;
+        const found = detectCrossings(spine.samples, editDoc.kitPieces ?? [], spine.def.closed);
+        editDoc.crossings = found.length ? found : undefined;
+        syncMapNow();
+        return found.length;
       },
       /** S9 (§3.4): terrain-editor-lite knobs — clone the live def, patch,
        *  rebuild the world (the edit-fleet respawn rides rebuildWorld). */

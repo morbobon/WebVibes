@@ -16,6 +16,7 @@
 // this rule (main.ts loadDoc); loadSlots applies the same per entry.
 import { TRACKS } from '../world/trackDef';
 import type { SurfaceId, TrackDef } from '../world/trackDef';
+import type { KitPiece, Crossing } from '../world/roadCrossings';
 import type { MoodId } from '../render/sky';
 import { emptyDressingEdits, type DressingMoved, type DressingEdits } from '../world/dressing';
 import {
@@ -108,6 +109,13 @@ export interface MapDoc {
    *  the generator (the track block carries the generated def's points).
    *  Absent = the built-in track def untouched (pre-S20 docs round-trip). */
   road?: GeneratorKnobs;
+  /** D8 (hybrid spline↔modular): placed modular kit pieces that coexist with
+    *  the spline spine. Empty/absent = pure spline (pre-D8 docs round-trip
+    *  byte-stable: the serializer omits the key when the list is empty). */
+  kitPieces?: KitPiece[];
+  /** D8 (procedural crossings): snap-to-edge auto-created crosses. Same
+    *  omit-when-empty discipline as kitPieces. */
+  crossings?: Crossing[];
   mapSettings: {
     /** Empty modes/weather arrays = no restriction (all allowed); the title
      *  gating (S10) and applyWeather surgery interpret them. */
@@ -317,6 +325,19 @@ export function serialize(doc: MapDoc): string {
     // S20 (D7): the generator knobs serialize through clampKnobs — a fixed
     // key order + clamped values, so save→load is byte-stable.
     ...(doc.road ? { road: clampKnobs(doc.road) } : {}),
+    // D8: hybrid kit pieces + procedural crossings serialize only when
+    // non-empty, with a fixed key order + rounded values — byte-stable, and
+    // pre-D8 docs (no keys) round-trip clean.
+    ...(doc.kitPieces && doc.kitPieces.length
+      ? {
+        kitPieces: doc.kitPieces.map((p) => ({
+          kind: p.kind, k: p.k, x: r2(p.x), z: r2(p.z), yawDeg: r2(p.yawDeg),
+        })),
+      } : {}),
+    ...(doc.crossings && doc.crossings.length
+      ? {
+        crossings: doc.crossings.map((c) => ({ x: r2(c.x), z: r2(c.z), rotDeg: r2(c.rotDeg) })),
+      } : {}),
     mapSettings: {
       traffic: {
         enabled: doc.mapSettings.traffic.enabled,
@@ -460,6 +481,33 @@ function parseGraphics(raw: unknown): Record<string, number | boolean> {
   return out;
 }
 
+/** D8: defensive kit-piece list. Absent/garbage/empty → undefined (the
+ *  serializer re-omits the key, so pre-D8 docs stay byte-stable). Invalid
+ *  entries are skipped, like items. */
+function parseKitPieces(raw: unknown): KitPiece[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: KitPiece[] = [];
+  for (const p of raw) {
+    if (!isObj(p)) continue;
+    const kind = p.kind === 'corner' ? 'corner' : p.kind === 'straight' ? 'straight' : null;
+    if (!kind || !isNum(p.x) || !isNum(p.z) || !isNum(p.yawDeg)) continue;
+    const k = isNum(p.k) ? Math.max(0, Math.min(3, Math.round(p.k))) : 0;
+    out.push({ kind, k, x: p.x, z: p.z, yawDeg: p.yawDeg });
+  }
+  return out.length ? out : undefined;
+}
+
+/** D8: defensive crossing list (same omit-when-empty discipline). */
+function parseCrossings(raw: unknown): Crossing[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: Crossing[] = [];
+  for (const c of raw) {
+    if (!isObj(c) || !isNum(c.x) || !isNum(c.z) || !isNum(c.rotDeg)) continue;
+    out.push({ x: c.x, z: c.z, rotDeg: c.rotDeg });
+  }
+  return out.length ? out : undefined;
+}
+
 /** Parse + validate a map document. `takenSlugs` = built-in ids + known slot
  *  keys (minus the doc's own slot — caller computes; see header). The slug is
  *  re-derived from meta.name; a file's meta.slug is ignored. */
@@ -499,6 +547,8 @@ export function parse(json: string, takenSlugs: Set<string>): ParseResult {
     terrain: parseTerrain(raw.terrain),
     textureLayers: parseTextureLayers(raw.textureLayers),
     road: parseRoad(raw.road),
+    kitPieces: parseKitPieces(raw.kitPieces),
+    crossings: parseCrossings(raw.crossings),
     mapSettings: parseMapSettings(raw.mapSettings),
     graphics: parseGraphics(raw.graphics),
   };
