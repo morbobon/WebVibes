@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { SurfaceId, TrackDef } from './trackDef';
 import { makeTileableNormalMap } from '../render/normals';
+import { buildViaductChunk } from './viaduct'; // S19 (D3): road-to-ground geometry
 
 export interface SpineSample {
   x: number; z: number;      // spline point
@@ -924,6 +925,12 @@ export function buildRoadChunk(
     colliders.push({ geo, surface: surf });
     runStart = runEnd;
   }
+
+  // S19 (D3): the viaduct merges into the road chunk when the gap is past
+  // the grading threshold — always-generate: even buried, the deck + pillars
+  // build (the geometry is cheap; the transition stays consistent).
+  const viad = buildViaductChunk(def, spine, chunkIndex);
+  if (viad) group.add(viad.group);
 
   // Edge barrier: visible rail band on both road edges + a taller invisible
   // collider wall behind it, so the car can neither drive off nor jump the

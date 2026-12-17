@@ -89,8 +89,10 @@ export interface MapDoc {
   dressingEdits: DressingEdits;
   /** S17 (D1/D2): the terrain model — 'strip' (ribbon extrusion along the
    *  spline, the legacy path) or 'field' (world-space height sampler) + the
-   *  field knob set. S18's sculpt PNG dataURL rides this block. */
-  terrain: { mode: TerrainMode; knobs: FieldKnobs; sculpt?: string };
+   *  field knob set. S18's sculpt PNG dataURL rides this block. S19 (D3):
+   *  groundGap — metres of road-to-ground separation (0 = inert; ≤ 0.5 grades
+   *  the terrain to the road; above, a viaduct deck + pillars). */
+  terrain: { mode: TerrainMode; knobs: FieldKnobs; sculpt?: string; groundGap?: number };
   mapSettings: {
     /** Empty modes/weather arrays = no restriction (all allowed); the title
      *  gating (S10) and applyWeather surgery interpret them. */
@@ -286,6 +288,10 @@ export function serialize(doc: MapDoc): string {
       mode: doc.terrain.mode === 'field' ? 'field' : 'strip',
       knobs: normalizeKnobs(doc.terrain.knobs),
       ...(doc.terrain.sculpt ? { sculpt: doc.terrain.sculpt } : {}),
+      // S19 (D3): the gap rides the block clamped + rounded (byte-stable);
+      // absent = 0 (pre-S19 docs round-trip clean).
+      ...(doc.terrain.groundGap !== undefined
+        ? { groundGap: r2(Math.min(4, Math.max(0, doc.terrain.groundGap))) } : {}),
     },
     mapSettings: {
       traffic: {
@@ -481,9 +487,14 @@ function parseTerrain(raw: unknown): MapDoc['terrain'] {
   const knobs = isObj(raw) && isObj(raw.knobs) ? raw.knobs : {};
   // S18 (D2): the sculpt dataURL is kept as-is (a non-string drops to absent).
   const sculpt = isObj(raw) && isStr(raw.sculpt) ? raw.sculpt : undefined;
+  // S19 (D3): the gap clamps into 0..4 (a non-finite drops to absent = 0).
+  const gapRaw = isObj(raw) && typeof raw.groundGap === 'number'
+    && Number.isFinite(raw.groundGap) ? raw.groundGap : undefined;
+  const gap = gapRaw !== undefined ? Math.min(4, Math.max(0, gapRaw)) : undefined;
   return {
     mode, knobs: normalizeKnobs(knobs as Partial<FieldKnobs>),
     ...(sculpt ? { sculpt } : {}),
+    ...(gap !== undefined ? { groundGap: gap } : {}),
   };
 }
 

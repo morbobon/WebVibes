@@ -3,7 +3,10 @@ import * as THREE from 'three';
 // strip heightAt below or the world-space field. The import cycle (fieldTerrain
 // imports fbm from here) is fn-level-use only: both modules' top-level code is
 // declarations/constants, safe under any load order.
-import { fieldSlopeAt, fieldTerrainHeight, getTerrainModel, roadPlane } from './fieldTerrain';
+import {
+  fieldSlopeAt, fieldTerrainHeight, getGradingGap, getTerrainModel,
+  gradedTerrainHeight, roadPlane,
+} from './fieldTerrain';
 import type { TrackDef } from './trackDef';
 import { TrackSpine, type ColliderSpec } from './track';
 import { makeTileableNormalMap } from '../render/normals';
@@ -234,8 +237,11 @@ export function heightAt(
     Math.abs(lateral), def.corridorHalf + 4, def.corridorHalf + 46,
   );
   // flat² keeps the near-roadside apron flat (gravel trap, not ramp): the fBm
-  // ranges only rise far out, past the off-road reset boundary.
-  return THREE.MathUtils.lerp(plane, h, flat * flat);
+  // ranges only rise far out, past the off-road reset boundary. S19 (D3):
+  // the shared grading blend routes through gradedTerrainHeight — gap 0 is
+  // the plain lerp above (byte-identical), 0 < gap ≤ 0.5 grades the band,
+  // above it the corridor flatten is off (the viaduct stands over nature).
+  return gradedTerrainHeight(plane, h, flat, getGradingGap(), lateral);
 }
 
 /** Slope magnitude (0..~1) via central differences — prop scatter rejection. */

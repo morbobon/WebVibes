@@ -6,9 +6,14 @@ import { TRACKS, registerCustomMap, type TrackDef } from './world/trackDef';
 import { buildTerrainChunk, fbm, heightAt } from './world/terrain';
 import {
   KNOB_RANGE, TERRAIN_PRESETS, fieldTerrainHeight, getTerrainModel,
-  normalizeKnobs, setSculptOverlay, setTerrainModel,
+  normalizeKnobs, setGradingGap, setSculptOverlay, setTerrainModel,
   type FieldKnobs, type TerrainMode,
-} from './world/fieldTerrain'; // S17 (D1/D2): terrain v2 field model + knobs; S18 overlay mirror
+} from './world/fieldTerrain'; // S17 (D1/D2): terrain v2 field model + knobs; S18 overlay mirror; S19 grading gap
+import {
+  DECK_THICKNESS, DECK_TOP_OFFSET, setGroundGap as setViaductGap,
+  getGroundGap as getViaductGap, viaductCensus, viaductDropChunk,
+  type ViaductCensus,
+} from './world/viaduct'; // S19 (D3): road-to-ground deck/pillars + census
 import {
   sculptDecode, sculptEncode, sculptMapForBBox, sculptPaint as sculptPaintGrid,
   type SculptMap, type SculptMode,
@@ -1279,6 +1284,15 @@ async function boot(): Promise<void> {
     rebuildWorld(spine.def, editDoc);
     syncMapNow();
   };
+  /** S19 (D3): groundGap writer — the doc write → sampler/viaduct mirror →
+   *  rebuild discipline (the terrain-knob pattern; clamped 0..4 in the doc). */
+  const applyGroundGap = (g: number): void => {
+    if (!editDoc || mode !== 'edit') return;
+    editDoc.terrain.groundGap = Math.min(4, Math.max(0, g));
+    setGradingGap(editDoc.terrain.groundGap);
+    setViaductGap(editDoc.terrain.groundGap);
+    rebuildWorld(spine.def, editDoc);
+  };
 
   // ── S18 (D2): heightmap sculpt brush state ─────────────────────────────────
   // The live grid (extent = spine bbox + 256 m over 128×128 — cell ≈ 10 m on
@@ -1472,6 +1486,9 @@ async function boot(): Promise<void> {
     // S18 (D2): the sculpt overlay rides with the doc (same idempotent rule;
     // the grid is session state — null outside an edit session with a map).
     setSculptOverlay(sculptGrid);
+    // S19 (D3): the gap rides with the doc (same idempotent rule).
+    const gap = doc?.terrain?.groundGap ?? 0;
+    setGradingGap(gap); setViaductGap(gap);
   };
 
   // ── S11 (§3.12/§3.19): the FILE menu actions ──────────────────────────────
@@ -1624,6 +1641,8 @@ async function boot(): Promise<void> {
       // doc's model up; a full re-build happens on the first knob/mode write.
       setTerrainModel(editDoc.terrain.mode, editDoc.terrain.knobs);
       sculptLoadFromDoc(); // S18 (D2): the doc's sculpt PNG decodes into the grid
+      setGradingGap(editDoc.terrain.groundGap ?? 0); // S19 (D3)
+      setViaductGap(editDoc.terrain.groundGap ?? 0);
       spawnEditTraffic();                    // S9: reads the resumed doc's traffic block
       editorCam.enter();
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
@@ -1757,6 +1776,9 @@ async function boot(): Promise<void> {
     setTerrainModel(doc?.terrain?.mode ?? 'strip', doc?.terrain?.knobs);
     // S18 (D2): the sculpt overlay mirrors the same way (null = no map).
     setSculptOverlay(sculptGrid);
+    // S19 (D3): the gap mirrors the same way — sampler grading + viaduct build.
+    const gap = doc?.terrain?.groundGap ?? 0;
+    setGradingGap(gap); setViaductGap(gap);
     ring.disposeAll();
     traffic?.dispose(); traffic = null;
     spine = new TrackSpine(def);
@@ -1773,7 +1795,9 @@ async function boot(): Promise<void> {
       (specs) => physics.addColliderSpecs(specs),
       (colliders) => physics.removeColliders(colliders),
       camera,
-      (c) => unregisterChunk(c), // S15 (D5): streamed-out scatter drops its keys
+      // S15 (D5): streamed-out scatter drops its keys; S19 (D3): the viaduct
+      // pillar census drops the chunk's arcs with it.
+      (c) => { unregisterChunk(c); viaductDropChunk(c); },
     );
     ring.setViewScale(viewScale); // S22 (D10): a fresh ring starts at 1
     vehicle.setTrack(spine);                // re-seat + standstill on new spawn
@@ -2510,6 +2534,54 @@ async function boot(): Promise<void> {
       ): void => { sculptApply(x, z, radius, strength, m); },
       sculptDataUrl: (): string | undefined =>
         (mode === 'edit' && editDoc) ? editDoc.terrain.sculpt : undefined,
+      /** S19 (D3): road-to-ground — the gap knob + the road-geometry hash
+       *  (gap 0 must leave it untouched) + the viaduct census / clearance. */
+      groundGap: (): number => (mode === 'edit' && editDoc)
+        ? (editDoc.terrain.groundGap ?? 0) : getViaductGap(),
+      setGroundGap: (g: number): void => { applyGroundGap(g); },
+      /** The ribbon cross-section as pushFrame builds it (banked side, 0.02
+       *  offset, elev) over every sample — a pure function of def + spine,
+       *  so a gap-0 rebuild reproduces it bit-for-bit (the inert leg). */
+      roadGeometryHash: (): string => {
+        let h = 0x811c9dc5;
+        const mix = (v: number): void => {
+          const i = Math.round(v * 1000); // mm grain
+          for (let b = 0; b < 4; b++) {
+            h ^= (i >>> (b * 8)) & 0xff;
+            h = Math.imul(h, 0x01000193);
+          }
+        };
+        const s = spine.samples;
+        const half = spine.def.roadWidth / 2;
+        for (let i = 0; i < s.length; i++) {
+          const cb = Math.cos(s[i].bank), sb = Math.sin(s[i].bank);
+          mix(s[i].x + s[i].sx * cb * half);
+          mix(sb * half + s[i].elev + 0.02);
+          mix(s[i].z + s[i].sz * cb * half);
+          mix(s[i].x - s[i].sx * cb * half);
+          mix(-sb * half + s[i].elev + 0.02);
+          mix(s[i].z - s[i].sz * cb * half);
+        }
+        return (h >>> 0).toString(16).padStart(8, '0');
+      },
+      pillarCensus: (): ViaductCensus => viaductCensus(),
+      /** Min deck-underside over terrain along the spine (step 4). The
+       *  graded band puts the ground under the deck at road − gap, so the
+       *  viaduct range reads gap − deck stack positive by construction;
+       *  buried spans outside the band still census (always-generate). */
+      deckClearance: (): number => {
+        let min = Infinity;
+        const s = spine.samples;
+        for (let i = 0; i < s.length; i += 4) {
+          const sm = s[i];
+          const deckBottom = sm.elev - DECK_TOP_OFFSET - DECK_THICKNESS;
+          const g = getTerrainModel().mode === 'field'
+            ? fieldTerrainHeight(sm.x, sm.z, spine.def, 0, sm.bank, sm.elev)
+            : heightAt(sm.x, sm.z, spine.def, 0, sm.bank, sm.elev);
+          min = Math.min(min, deckBottom - g);
+        }
+        return min;
+      },
       select: (id: string | null): void => { itemLayer.select(id); },
       getSelected: (): string | null => itemLayer.selected,
       cloneSelected: (): ItemRecord | null => {
