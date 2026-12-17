@@ -61,6 +61,10 @@ import {
   slugify, starterMapDoc, storeDoc, trackToDocDef,
   type ItemNormal, type ItemRecord, type MapDoc, type VehicleType,
 } from './edit/mapDoc';
+import {
+  applyLayers, defaultLayer, normalizeLayer, textureCatalog as groundTextureCatalog,
+  TEX_LAYER_MAX, type TextureLayer,
+} from './world/terrainLayers'; // S24 (D13): ground-texture layers
 import { ChaseCam } from './render/cameraRig';
 import { Loop, STEP } from './core/loop';
 import { Input } from './core/input';
@@ -382,6 +386,12 @@ async function boot(): Promise<void> {
     onGeneratorKnobs: (patch) => { applyGeneratorKnobs(patch); },
     onGeneratorPreset: (name) => { applyGeneratorPreset(name); },
     onGenerateRoad: () => { applyGeneratorKnobs({}); },
+    // S24 (D13): the TEXTURES section — add / per-control commit / remove.
+    onTextureAdd: () => { applyAddTextureLayer(defaultLayer()); },
+    onTextureLayerChange: (i, key, value) => {
+      applySetTextureLayer(i, { [key]: value } as Partial<TextureLayer>);
+    },
+    onTextureRemove: (i) => { applyRemoveTextureLayer(i); },
   });
   // S11: the FILE section — every action routes through main's appliers
   // (single source; the closures bind names declared below, event-time only).
@@ -1500,6 +1510,118 @@ async function boot(): Promise<void> {
     });
   };
 
+  // ── S24 (D13): terrain texture layers ─────────────────────────────────────
+  /** The doc's layer list → the shared shader uniforms. Every mutation path
+   *  and every mode boundary routes through here, so the uniforms can never
+   *  drift from the doc (enter/exit mirror it; title/race read empty). */
+  const mirrorLayerUniforms = (): void => {
+    applyLayers((mode === 'edit' && editDoc) ? editDoc.textureLayers ?? [] : []);
+  };
+  const applyAddTextureLayer = (raw: Partial<TextureLayer>): number => {
+    if (!editDoc || mode !== 'edit') return -1;
+    const layers = editDoc.textureLayers ?? (editDoc.textureLayers = []);
+    if (layers.length >= TEX_LAYER_MAX) return -1;
+    layers.push(normalizeLayer(raw));
+    applyLayers(layers);
+    syncMapNow();
+    return layers.length - 1;
+  };
+  const applySetTextureLayer = (i: number, patch: Partial<TextureLayer>): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const layers = editDoc.textureLayers ?? [];
+    if (i < 0 || i >= layers.length) return;
+    layers[i] = normalizeLayer({ ...layers[i], ...patch });
+    applyLayers(layers);
+    syncMapNow();
+  };
+  const applyRemoveTextureLayer = (i: number): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const layers = editDoc.textureLayers;
+    if (!layers || i < 0 || i >= layers.length) return;
+    layers.splice(i, 1);
+    applyLayers(layers);
+    syncMapNow();
+  };
+
+  /** The S24 diffuse probe: aim a temporary camera straight down at the
+   *  point, hide the occluder layers, drop terrain shadow-receive for the
+   *  read (streaming casters make a shadowed read flip — see below), render
+   *  the normal composer chain and read the pixel back IN THE SAME TASK —
+   *  the drawing buffer is only
+   *  cleared at composite time, so a sync readPixels after kit.render() is
+   *  valid without preserveDrawingBuffer (the screen is the display-referred
+   *  truth the plan's "sampled diffuse colour" asks for: tone-mapped, no
+   *  RT color-space surprises). The probe pose + occluder flags are restored
+   *  before returning; the ring re-index is transient (the edit frame loop
+   *  re-centres it every frame). */
+  // 'haze' rides along: the bands are a horizon-cue OVERLAY whose fbm drifts
+  // with uTime every frame, and the probe pose (y + 24 m) sits inside their
+  // 22-55 m elevation-gate window — left in, the read becomes a time-varying
+  // terrain+haze blend (measured: the same point flipped 0.67 ↔ 0.47 lum over
+  // ~12 s with zero doc edits). The probe samples terrain albedo, not weather.
+  const PROBE_OCCLUDERS = ['vegetation', 'chunk-props', 'road-signs', 'haze'];
+  const probeTerrainPixel = (x: number, z: number): { r: number; g: number; b: number } => {
+    const y = terrainHeightsAt([[x, z]])[0];
+    // Guarantee the chunk under the point exists (the ring builds one chunk
+    // per update; the target chunk queues first at distance 0). Full scan,
+    // not the hint window — the probe point can sit anywhere on the strip.
+    let idx = 0, bestD = Infinity;
+    for (let i = 0; i < spine.samples.length; i++) {
+      const d = (spine.samples[i].x - x) ** 2 + (spine.samples[i].z - z) ** 2;
+      if (d < bestD) { bestD = d; idx = i; }
+    }
+    ring.setCarIndex(idx);
+    const chunk = spine.chunkOf(idx);
+    for (let k = 0; k < 4 && !ring.hasChunk(chunk); k++) ring.update();
+    // Temporary probe pose: above the point, tilted just enough to keep
+    // lookAt's up vector off the view axis (a dead-vertical lookAt is
+    // degenerate with the default up).
+    const pos0 = camera.position.clone();
+    const quat0 = camera.quaternion.clone();
+    camera.position.set(x, y + 24, z + 6);
+    camera.lookAt(x, y, z);
+    camera.updateMatrixWorld();
+    const hidden: THREE.Object3D[] = [];
+    for (const id of PROBE_OCCLUDERS) {
+      for (const root of layerRoots(scene, id)) { hidden.push(root); root.visible = false; }
+    }
+    // Shadow-free read: the streaming chunks around the point carry casters
+    // (the city's buildings ride the terrain chunks), and the probe's own
+    // ring re-index streams them in and out between reads — a shadowed read
+    // flips between states on a multi-second scale (measured 0.47 ↔ 0.67 lum
+    // with zero doc edits; sun.castShadow = false froze it). receiveShadow
+    // is a UNIFORM (WebGLRenderer uploads it per draw, no program variant),
+    // so flipping it is free and the read becomes albedo, not albedo ×
+    // whatever shadow happened to be streaming over the point.
+    const shadowOff: THREE.Object3D[] = [];
+    scene.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh && o.userData.viewTag === 'terrain' && o.receiveShadow) {
+        shadowOff.push(o);
+        o.receiveShadow = false;
+      }
+    });
+    kit.render();
+    const gl = kit.renderer.getContext();
+    const dw = kit.renderer.domElement.width;
+    const dh = kit.renderer.domElement.height;
+    const v = new THREE.Vector3(x, y, z).project(camera);
+    // GL buffer origin is bottom-left; NDC y maps straight onto it.
+    const S = 5; // a 5×5 patch averages the texel mottle out
+    const px = Math.min(Math.max(Math.round((v.x * 0.5 + 0.5) * dw) - (S >> 1), 0), Math.max(0, dw - S));
+    const py = Math.min(Math.max(Math.round((v.y * 0.5 + 0.5) * dh) - (S >> 1), 0), Math.max(0, dh - S));
+    const buf = new Uint8Array(S * S * 4);
+    gl.readPixels(px, py, S, S, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    for (const root of hidden) root.visible = true;
+    for (const o of shadowOff) o.receiveShadow = true;
+    camera.position.copy(pos0);
+    camera.quaternion.copy(quat0);
+    camera.updateMatrixWorld();
+    let r = 0, g = 0, b = 0;
+    for (let i = 0; i < S * S; i++) { r += buf[i * 4]; g += buf[i * 4 + 1]; b += buf[i * 4 + 2]; }
+    const n = S * S;
+    return { r: r / n / 255, g: g / n / 255, b: b / n / 255 };
+  };
+
   /** The node's handle height: the spine elev at the nearest sample. */
   const nodeYOf = (x: number, z: number): number => {
     const s = spine.samples;
@@ -1576,6 +1698,8 @@ async function boot(): Promise<void> {
       },
       // S20 (D7): the ROAD section mirrors the session's generator knobs.
       road: { ...genKnobs },
+      // S24 (D13): the TEXTURES section mirrors the doc's layer list.
+      textureLayers: editDoc.textureLayers ?? [],
       readout: `${(spine.length / 1000).toFixed(2)} km · ${def.points.length} pts · ${spine.samples.length} samples`,
     });
   };
@@ -1659,6 +1783,7 @@ async function boot(): Promise<void> {
     const res = parseMapDoc(json, taken);
     if (!res.ok) return { ok: false, error: res.error };
     editDoc = res.doc;
+    mirrorLayerUniforms(); // S24 (D13): the loaded doc's layers ride the shaders
     lastSaveDoc = null; // the undo snapshot belongs to the PREVIOUS doc —
     // loading replaces the session doc, so Revert has nothing to restore
     // until the next save (S11 review MINOR 2: without this, save A →
@@ -1773,6 +1898,7 @@ async function boot(): Promise<void> {
       sculptLoadFromDoc(); // S18 (D2): the doc's sculpt PNG decodes into the grid
       setGradingGap(editDoc.terrain.groundGap ?? 0); // S19 (D3)
       setViaductGap(editDoc.terrain.groundGap ?? 0);
+      mirrorLayerUniforms();      // S24 (D13): the doc's layers ride the shaders
       // S20 (D7): the doc's generator knobs mirror into the session state —
       // entry reuses the live spine (no rebuild, the S17 resumed-session
       // discipline); the first ROAD write rebuilds from them.
@@ -1815,6 +1941,7 @@ async function boot(): Promise<void> {
     editTraffic?.dispose();
     editTraffic = null;
     editDoc = null; // S4: the session doc dies with the state (slots persist)
+    mirrorLayerUniforms();      // S24 (D13): title/race read the base tint
     // S18 (D2): the brush dies with the session — disarm, drop the grid +
     // overlay, and invalidate any in-flight decode (the slot keeps the PNG).
     sculptInput.setArmed(false);
@@ -2650,6 +2777,24 @@ async function boot(): Promise<void> {
       setTerrainKnobs: (patch: Partial<FieldKnobs>): void => { applyTerrainKnobs(patch); },
       applyTerrainPreset: (name: string): void => { applyTerrainPreset(name); },
       terrainHeights: (pts: [number, number][]): number[] => terrainHeightsAt(pts),
+      /** S24 (D13): terrain texture layers — the doc list (copies), the
+        *  mutation trio (add returns the new index, -1 when refused), and
+        *  the ground catalogue the picker offers. */
+      textureLayers: (): TextureLayer[] =>
+        (mode === 'edit' && editDoc) ? editDoc.textureLayers?.map((l) => ({ ...l })) ?? [] : [],
+      addTextureLayer: (raw: Partial<TextureLayer>): number => applyAddTextureLayer(raw),
+      setTextureLayer: (i: number, patch: Partial<TextureLayer>): void => {
+        applySetTextureLayer(i, patch);
+      },
+      removeTextureLayer: (i: number): void => { applyRemoveTextureLayer(i); },
+      textureCatalog: () => groundTextureCatalog(),
+      /** The S24 diffuse probe: the display-referred pixel at a world point
+        *  (the rig re-aims, hides occluders, renders + reads back, restores).
+        *  Plural: a batch of points, one readback rig pass each. */
+      terrainPixelProbe: (xz: [number, number]): { r: number; g: number; b: number } =>
+        probeTerrainPixel(xz[0], xz[1]),
+      terrainPixelProbes: (pts: [number, number][]): { r: number; g: number; b: number }[] =>
+        pts.map(([x, z]) => probeTerrainPixel(x, z)),
       /** S18 (D2): the heightmap sculpt brush — field mode only. The headless
        *  paint hook writes the grid + re-encodes the doc's PNG dataURL; the
        *  arm state gates the mouse stroke (TERRAIN checkbox + right-click). */

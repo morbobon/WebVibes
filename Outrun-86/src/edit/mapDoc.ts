@@ -24,6 +24,9 @@ import {
 import {
   clampKnobs, DEFAULT_GEN_KNOBS, type GeneratorKnobs,
 } from '../world/roadGenerator'; // S20 (D7): the road generator's knob set
+import {
+  parseTextureLayers, type TextureLayer,
+} from '../world/terrainLayers'; // S24 (D13): the ground-texture layer list
 
 export const MAP_FORMAT = 'outrun86.map';
 export const MAP_VERSION = 1;
@@ -96,6 +99,11 @@ export interface MapDoc {
    *  groundGap — metres of road-to-ground separation (0 = inert; ≤ 0.5 grades
    *  the terrain to the road; above, a viaduct deck + pillars). */
   terrain: { mode: TerrainMode; knobs: FieldKnobs; sculpt?: string; groundGap?: number };
+  /** S24 (D13): the ground-texture layer list — empty/absent = base tint
+    *  only (pre-S24 docs round-trip byte-stable: the serializer omits the
+    *  key when the list is empty, and parse maps a missing/garbage list to
+    *  absent). Every record is normalizeLayer-shaped (fixed key order). */
+  textureLayers?: TextureLayer[];
   /** S20 (D7): the road generator's knobs — present = the spine came from
    *  the generator (the track block carries the generated def's points).
    *  Absent = the built-in track def untouched (pre-S20 docs round-trip). */
@@ -300,6 +308,12 @@ export function serialize(doc: MapDoc): string {
       ...(doc.terrain.groundGap !== undefined
         ? { groundGap: r2(Math.min(4, Math.max(0, doc.terrain.groundGap))) } : {}),
     },
+    // S24 (D13): the layer list serializes only when non-empty — the
+    // records are already normalizeLayer-shaped (every write path routes
+    // through it), so the key order is the canonical one and save→load is
+    // byte-stable. Absent/empty = pre-S24 docs round-trip clean.
+    ...(doc.textureLayers && doc.textureLayers.length
+      ? { textureLayers: doc.textureLayers } : {}),
     // S20 (D7): the generator knobs serialize through clampKnobs — a fixed
     // key order + clamped values, so save→load is byte-stable.
     ...(doc.road ? { road: clampKnobs(doc.road) } : {}),
@@ -483,6 +497,7 @@ export function parse(json: string, takenSlugs: Set<string>): ParseResult {
     items: parseItems(raw.items),
     dressingEdits: parseDressingEdits(raw.dressingEdits),
     terrain: parseTerrain(raw.terrain),
+    textureLayers: parseTextureLayers(raw.textureLayers),
     road: parseRoad(raw.road),
     mapSettings: parseMapSettings(raw.mapSettings),
     graphics: parseGraphics(raw.graphics),

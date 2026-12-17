@@ -14,6 +14,7 @@
 import { loadSlots, type ItemRecord } from '../edit/mapDoc';
 import { VIEW_LAYERS } from '../edit/viewLayers'; // S22 (D9): the registry drives the VIEW section
 import type { GeneratorKnobs } from '../world/roadGenerator'; // S20 (D7): ROAD section knobs
+import { textureCatalog, type TextureLayer } from '../world/terrainLayers'; // S24 (D13): TEXTURES section
 import { MODES } from '../modes/registry';
 
 export type EditPanelId = 'editor' | 'map';
@@ -119,6 +120,11 @@ export interface MapPanelHandlers {
   onGeneratorKnobs(patch: Partial<GeneratorKnobs>): void;
   onGeneratorPreset(name: string): void;
   onGenerateRoad(): void;
+  /** S24 (D13): the TEXTURES section — add a layer, commit one control of a
+    *  layer, remove a layer. */
+  onTextureAdd(): void;
+  onTextureLayerChange(i: number, key: string, value: string | number): void;
+  onTextureRemove(i: number): void;
 }
 
 /** State the Map panel mirrors from main (enterEdit sync + post-rebuild).
@@ -147,6 +153,8 @@ export interface MapView {
   };
   /** S20 (D7): the ROAD section mirrors the session's generator knobs. */
   road: GeneratorKnobs;
+  /** S24 (D13): the TEXTURES section mirrors the doc's layer list. */
+  textureLayers: TextureLayer[];
   readout: string;
 }
 
@@ -178,6 +186,7 @@ const SECTIONS: Record<EditPanelId, Array<[string, string]>> = {
     ['map-settings', 'MAP SETTINGS'],
     ['road', 'ROAD'],
     ['terrain', 'TERRAIN'],
+    ['textures', 'TEXTURES'], // S24 (D13): the ground-texture layer list
   ],
 };
 
@@ -240,6 +249,10 @@ export class EditPanels {
     rd: Map<string, HTMLInputElement | HTMLSelectElement>;
     rdLoop: HTMLInputElement;
   } | null = null;
+  // S24 (D13): the TEXTURES section's row builder — wireMapSections closes
+  // over the section body + the handlers; syncMap re-invokes it with the
+  // doc's layer list (add/remove rebuild, control commits update in place).
+  private rebuildTexRows: ((layers: TextureLayer[]) => void) | null = null;
   // S10 (Editor panel): the map dropdown — built-ins + registered customs.
   private mapSelEl: HTMLSelectElement | null = null;
   private mapSelProvider: (() => string[]) | null = null;
@@ -1005,6 +1018,63 @@ export class EditPanels {
       sculptCb = document.createElement('input');
     }
 
+    // ── TEXTURES (S24 D13): the ground-texture layer list ──
+    const texBody = this.bodyEl('map', 'textures');
+    if (texBody) {
+      texBody.innerHTML = `
+        <div data-tex-list></div>
+        <div class="edit-item-row"><span>Layers</span>
+          <button data-tex-add title="Add a ground-texture layer (blended by elevation band)">Add</button>
+        </div>
+        <div class="edit-item-note">Each layer blends its ground texture over the base tint between two heights above sea level (the road plane on strip maps). Variation wobbles the band edges with noise; blend softens the fall-off outside the range; the mask gates alpha — patchy noise, or hydrology (shows below sea level only: shore/wet ground).</div>`;
+      const texListEl = texBody.querySelector('[data-tex-list]') as HTMLElement;
+      (texBody.querySelector('[data-tex-add]') as HTMLButtonElement)
+        .addEventListener('click', () => h.onTextureAdd());
+      const catalog = textureCatalog();
+      // The row builder closes over the handlers + the list container;
+      // syncMap re-invokes it with the doc's layer list (add/remove rebuild,
+      // control commits fire first — the rebuild lands after, no feedback
+      // loop: programmatic writes fire no events).
+      this.rebuildTexRows = (layers: TextureLayer[]): void => {
+        texListEl.innerHTML = layers.map((l, i) => {
+          const opts = catalog.map((c) =>
+            `<option value="${c.id}"${c.id === l.texture ? ' selected' : ''}>${c.name}</option>`).join('');
+          const masks: [string, string][] = [['none', 'None'], ['noise', 'Noise'], ['hydrology', 'Hydrology']];
+          return `
+          <div class="edit-tex-layer" data-tex-layer="${i}">
+            <div class="edit-item-row"><span>Layer ${i + 1}</span>
+              <select data-tex="texture">${opts}</select>
+            </div>
+            <div class="edit-item-row"><span>Opacity</span><input type="range" data-tex="opacity" min="0" max="1" step="0.05" value="${l.opacity}"></div>
+            <div class="edit-item-row"><span>Band low m</span><input type="number" data-tex="bandLow" step="1" value="${l.bandLow}"></div>
+            <div class="edit-item-row"><span>Band high m</span><input type="number" data-tex="bandHigh" step="1" value="${l.bandHigh}"></div>
+            <div class="edit-item-row"><span>Variation</span><input type="range" data-tex="variation" min="0" max="1" step="0.05" value="${l.variation}"></div>
+            <div class="edit-item-row"><span>Blend m</span><input type="range" data-tex="blend" min="0" max="20" step="0.5" value="${l.blend}"></div>
+            <div class="edit-item-row"><span>Mask</span>
+              <select data-tex="mask">${masks.map(([v, label]) =>
+                `<option value="${v}"${l.mask === v ? ' selected' : ''}>${label}</option>`).join('')}</select>
+              <button data-tex-remove title="Remove this layer">Remove</button>
+            </div>
+          </div>`;
+        }).join('');
+        for (const row of texListEl.querySelectorAll('[data-tex-layer]')) {
+          const i = Number((row as HTMLElement).getAttribute('data-tex-layer'));
+          for (const el of row.querySelectorAll('[data-tex]')) {
+            const key = (el as HTMLElement).getAttribute('data-tex')!;
+            const ctrl = el as HTMLInputElement | HTMLSelectElement;
+            ctrl.addEventListener('change', () => {
+              const v = ctrl instanceof HTMLSelectElement ? ctrl.value : Number(ctrl.value);
+              if (typeof v === 'number' && !Number.isFinite(v)) return; // empty/NaN: keep the current value
+              h.onTextureLayerChange(i, key, v);
+            });
+          }
+          (row.querySelector('[data-tex-remove]') as HTMLButtonElement)
+            .addEventListener('click', () => h.onTextureRemove(i));
+        }
+      };
+      this.rebuildTexRows([]);
+    }
+
     // ── ROAD (S20 D7): the generator's knobs + presets + generate ──
     const rdBody = this.bodyEl('map', 'road');
     const rd = new Map<string, HTMLInputElement | HTMLSelectElement>();
@@ -1139,6 +1209,9 @@ export class EditPanels {
         el.value = String(v);
       }
     }
+    // S24 (D13): the TEXTURES rows mirror the doc's layer list (the builder
+    // is null when the section body was absent — the census fallback).
+    this.rebuildTexRows?.(view.textureLayers);
   }
 }
 

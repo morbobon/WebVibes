@@ -18,6 +18,9 @@ import {
   zoneMixAt, zonesForTrack, blendLandform, buildZoneField, sampleZoneField,
   type ZoneField, type ZoneKind,
 } from './zones';
+// S24 (D13): terrain texture layers — the shared uniform holder + catalogue
+// live in terrainLayers; this module links the uniforms and blends the weights.
+import { layerUniforms, TEX_LAYER_MAX } from './terrainLayers';
 
 // ── simplex-style value noise + fBm (TDD §4.1: fBm heightmap, 8 m grid) ─────
 // Compact seeded gradient noise; periodic in the arguments where callers need
@@ -525,6 +528,45 @@ function ensureFamilyTextures(fams: readonly number[]): void {
  * trimesh collider tagged gravel (TDD §4.1/§4.4). One mesh, one material, no
  * extra draws per chunk.
  */
+/** S24 (D13): the per-layer blend blocks, UNROLLED at build time with
+ *  literal array indices — GLSL ES sampler arrays only accept constant
+ *  integral expressions as indices (SwiftShader/ANGLE enforce it; a loop
+ *  index does not qualify), so the runtime loop becomes TEX_LAYER_MAX
+ *  literal-index blocks, each gated by a uniform compare on the live count. */
+function textureLayerBlendGLSL(): string {
+  const blocks: string[] = [];
+  for (let li = 0; li < TEX_LAYER_MAX; li++) {
+    blocks.push(`
+  if (uTexLayerCount > ${li}) {
+    vec4 A = uTexLayerA[${li}];
+    vec4 B = uTexLayerB[${li}];
+    // The wobble shifts BOTH edges together (the band keeps its width and
+    // wanders): ±variation × half-band, one noise cell per ~12 m, de-phased
+    // per layer so stacked layers don't wobble in lockstep.
+    float wob = (tNoise(vWPos.xz / 12.0 + ${(li * 7.31).toFixed(2)}) - 0.5)
+              * 2.0 * A.w * (A.z - A.y) * 0.5;
+    float lo = A.y + wob;
+    float hi = A.z + wob;
+    float e = B.x > 0.001
+      ? smoothstep(lo - B.x, lo, vWPos.y) * (1.0 - smoothstep(hi, hi + B.x, vWPos.y))
+      : step(lo, vWPos.y) * step(vWPos.y, hi);
+    float m = 1.0;
+    int mask = int(B.y + 0.5);
+    if (mask == 1) {
+      float fb = tNoise(vWPos.xz / 9.0) * 0.62 + tNoise(vWPos.xz / 3.7 + 11.1) * 0.38;
+      m = smoothstep(0.38, 0.62, fb);
+    } else if (mask == 2) {
+      m = 1.0 - smoothstep(uTexDatum, uTexDatum + 0.25, vWPos.y);
+    }
+    float w = clamp(A.x * e * m, 0.0, 1.0);
+    if (w > 0.001) {
+      diffuseColor.rgb = mix(diffuseColor.rgb, texture2D(uTexLayerAlbedo[${li}], lu).rgb, w);
+    }
+  }`);
+  }
+  return blocks.join('');
+}
+
 export function buildTerrainChunk(
   def: TrackDef, spine: TrackSpine, chunkIndex: number,
 ): { group: THREE.Group; colliders: ColliderSpec[] } {
@@ -819,6 +861,15 @@ export function buildTerrainChunk(
     // stronger per-family relief so the detail normals read on the shoulders
     shader.uniforms.uCorridorHalf = { value: def.corridorHalf };
     shader.uniforms.uRoadHalf = { value: def.roadWidth / 2 };
+    // S24 (D13): the layer uniforms are ONE shared set of {value} objects
+    // linked into every chunk material (the vegetation.ts idiom) —
+    // terrainLayers.applyLayers() writes, all linked programs read on the
+    // next frame; no material rebuild, no recompile.
+    shader.uniforms.uTexLayerCount = layerUniforms.count;
+    shader.uniforms.uTexDatum = layerUniforms.datum;
+    shader.uniforms.uTexLayerAlbedo = layerUniforms.albedo;
+    shader.uniforms.uTexLayerA = layerUniforms.a;
+    shader.uniforms.uTexLayerB = layerUniforms.b;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
 attribute vec4 aFamW;
@@ -853,7 +904,13 @@ uniform sampler2D tFamNrm0;
 uniform sampler2D tFamNrm1;
 uniform sampler2D tFamNrm2;
 uniform sampler2D tFamNrm3;
-uniform float uFamNrmScale;`)
+uniform float uFamNrmScale;
+// S24 (D13): terrain texture layers — shared arrays sized to the cap.
+uniform int uTexLayerCount;
+uniform float uTexDatum;
+uniform sampler2D uTexLayerAlbedo[${TEX_LAYER_MAX}];
+uniform vec4 uTexLayerA[${TEX_LAYER_MAX}];
+uniform vec4 uTexLayerB[${TEX_LAYER_MAX}];`)
       .replace('#include <map_fragment>', `#include <map_fragment>
 {
   vec4 famDet = vec4(0.0);
@@ -889,6 +946,18 @@ uniform float uFamNrmScale;`)
   float seam = 1.0 - roadBand * (0.10 + 0.24 * mott);
   float edgeDark = 1.0 - edgeBand * max(0.0, mott - 0.42) * 0.5;
   diffuseColor.rgb *= grime * seam * edgeDark;
+  // S24 (D13): terrain texture layers — per-fragment weights from the height
+  // band above the sea-level datum (uTexDatum; y = 0 is the road plane on the
+  // strip rule), a variation-noise wobble on the band edges, the blend
+  // distance's edge falloff, and the optional masks (patchy fbm alpha, or
+  // hydrology: shown below the datum only). Mixed into the albedo — no extra
+  // draws, no extra materials (the aFamW family blend above is untouched).
+  // The per-layer blocks are unrolled with literal indices (textureLayer-
+  // BlendGLSL — sampler arrays need constant indices).
+  {
+    vec2 lu = vWPos.xz / 8.0; // the base map's world-stable 8 m tile scale
+${textureLayerBlendGLSL()}
+  }
 }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 {
