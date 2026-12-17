@@ -18,6 +18,9 @@ import { TRACKS } from '../world/trackDef';
 import type { SurfaceId, TrackDef } from '../world/trackDef';
 import type { MoodId } from '../render/sky';
 import { emptyDressingEdits, type DressingMoved, type DressingEdits } from '../world/dressing';
+import {
+  normalizeKnobs, type FieldKnobs, type TerrainMode,
+} from '../world/fieldTerrain'; // S17 (D1/D2): terrain model + field knobs
 
 export const MAP_FORMAT = 'outrun86.map';
 export const MAP_VERSION = 1;
@@ -84,6 +87,10 @@ export interface MapDoc {
   /** S15 (D5): deltas over the procedural scatter (removed keys + moved
    *  transforms). Empty = scatter identical to the seed. */
   dressingEdits: DressingEdits;
+  /** S17 (D1/D2): the terrain model — 'strip' (ribbon extrusion along the
+   *  spline, the legacy path) or 'field' (world-space height sampler) + the
+   *  field knob set. S18's sculpt PNG dataURL rides this block. */
+  terrain: { mode: TerrainMode; knobs: FieldKnobs };
   mapSettings: {
     /** Empty modes/weather arrays = no restriction (all allowed); the title
      *  gating (S10) and applyWeather surgery interpret them. */
@@ -102,6 +109,12 @@ const r2 = (v: number): number => Math.round(v * 100) / 100; // §3.12 size note
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isStr = (v: unknown): v is string => typeof v === 'string';
+
+/** S17 (D1): the default terrain block — strip model (the legacy path),
+ *  default field knobs. Both doc factories route through here. */
+export function defaultTerrain(): MapDoc['terrain'] {
+  return { mode: 'strip', knobs: normalizeKnobs({}) };
+}
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -264,6 +277,11 @@ export function serialize(doc: MapDoc): string {
           : {}),
         ...(m.rotY !== undefined ? { rotY: m.rotY } : {}),
       })),
+    },
+    // S17 (D1/D2): normalized knobs, fixed key order — byte-stable.
+    terrain: {
+      mode: doc.terrain.mode === 'field' ? 'field' : 'strip',
+      knobs: normalizeKnobs(doc.terrain.knobs),
     },
     mapSettings: {
       traffic: {
@@ -444,10 +462,20 @@ export function parse(json: string, takenSlugs: Set<string>): ParseResult {
     track: trackRes.track,
     items: parseItems(raw.items),
     dressingEdits: parseDressingEdits(raw.dressingEdits),
+    terrain: parseTerrain(raw.terrain),
     mapSettings: parseMapSettings(raw.mapSettings),
     graphics: parseGraphics(raw.graphics),
   };
   return { ok: true, doc };
+}
+
+/** S17 (D1/D2): defensive terrain block — a missing/garbage field falls back
+ *  to the strip model with default knobs (docs saved before S17 round-trip
+ *  clean; normalizeKnobs clamps + rounds whatever arrived). */
+function parseTerrain(raw: unknown): MapDoc['terrain'] {
+  const mode: TerrainMode = isObj(raw) && raw.mode === 'field' ? 'field' : 'strip';
+  const knobs = isObj(raw) && isObj(raw.knobs) ? raw.knobs : {};
+  return { mode, knobs: normalizeKnobs(knobs as Partial<FieldKnobs>) };
 }
 
 /** S15 (D5): dressing deltas — defensive per entry (save.ts discipline):
@@ -514,6 +542,7 @@ export function docForTrack(def: TrackDef, slots: Record<string, MapDoc>): MapDo
     track: trackToDocDef(def),
     items: [],
     dressingEdits: emptyDressingEdits(),
+    terrain: defaultTerrain(), // S17 (D1): strip model, default knobs
     mapSettings: defaultMapSettings(),
     graphics: {},
   };
@@ -555,6 +584,7 @@ export function starterMapDoc(name: string): MapDoc {
     },
     items: [],
     dressingEdits: emptyDressingEdits(),
+    terrain: defaultTerrain(), // S17 (D1): strip model, default knobs
     mapSettings: defaultMapSettings(),
     graphics: {},
   };

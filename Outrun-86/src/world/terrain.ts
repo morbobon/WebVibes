@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+// S17 (D1/D2): the field terrain model — the chunk grid samples either the
+// strip heightAt below or the world-space field. The import cycle (fieldTerrain
+// imports fbm from here) is fn-level-use only: both modules' top-level code is
+// declarations/constants, safe under any load order.
+import { fieldSlopeAt, fieldTerrainHeight, getTerrainModel, roadPlane } from './fieldTerrain';
 import type { TrackDef } from './trackDef';
 import { TrackSpine, type ColliderSpec } from './track';
 import { makeTileableNormalMap } from '../render/normals';
@@ -219,7 +224,12 @@ export function heightAt(
   // terrain climbs and dips WITH the ribbon instead of staying at y = 0 under
   // it (operator 2026-12-14). Constant across lateral: the plane never shears
   // against the ribbon edge at the corridor blend.
-  const plane = 0.02 + Math.sin(bank) * lateral - 0.05 + elev; // road plane, skinned (deep -0.25 skin A/B-tested in phase 2 and REVERTED: it regressed the drag sweep roll 19.4°→44.3°; the ±8 curvature filter was the actual cluster fix — SOAK.md "Phase 2")
+  // S17: the plane expression lives in fieldTerrain.roadPlane — ONE formula
+  // shared by the strip and field paths (byte-identical here; the deep -0.25
+  // skin was A/B-tested in phase 2 and REVERTED: it regressed the drag sweep
+  // roll 19.4°→44.3°; the ±8 curvature filter was the actual cluster fix —
+  // SOAK.md "Phase 2").
+  const plane = roadPlane(lateral, bank, elev);
   const flat = THREE.MathUtils.smoothstep(
     Math.abs(lateral), def.corridorHalf + 4, def.corridorHalf + 46,
   );
@@ -689,6 +699,10 @@ export function buildTerrainChunk(
   };
 
   const famsArr: number[] = [];
+  // S17 (D1): the doc picked the terrain model before the ring built — the
+  // whole chunk samples strip heightAt or the world-space field; the
+  // corridor mask + road plane are shared (fieldTerrain.roadPlane).
+  const fieldMode = getTerrainModel().mode === 'field';
   for (let a = 0; a <= ALONG; a++) {
     const idx = Math.round(THREE.MathUtils.lerp(i0, i1, a / ALONG));
     const sm = spine.samples[idx];
@@ -697,7 +711,9 @@ export function buildTerrainChunk(
       const lat = -HALF + (c / ACROSS) * HALF * 2;
       const x = sm.x + mt.mx * lat;
       const z = sm.z + mt.mz * lat;
-      const h = heightAt(x, z, def, lat, sm.bank, sm.elev);
+      const h = fieldMode
+        ? fieldTerrainHeight(x, z, def, lat, sm.bank, sm.elev)
+        : heightAt(x, z, def, lat, sm.bank, sm.elev);
       positions.push(x, h, z);
       // World-stable 8 m tiles (LANDSCAPE batch fix): the old along-UV spanned
       // spine.length/8 tiles per CHUNK (~19× too dense → speckle aliasing).
@@ -718,7 +734,13 @@ export function buildTerrainChunk(
       }
       if (kN === 0) f0 = 1;
       famsArr.push(f0, f1, f2, f3);
-      colorFor(h, slopeAt(x, z, def, lat, sm.bank, sm.elev), x, z, sm.t, vKw, kN);
+      colorFor(
+        h,
+        fieldMode
+          ? fieldSlopeAt(x, z, def, lat, sm.bank, sm.elev)
+          : slopeAt(x, z, def, lat, sm.bank, sm.elev),
+        x, z, sm.t, vKw, kN,
+      );
     }
   }
   const row = ACROSS + 1;

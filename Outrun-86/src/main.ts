@@ -4,6 +4,10 @@ import { TrackSpine, ChunkRing, buildRoadChunk, reflectUniforms, loadRoadSurface
 import type { ChunkBuilder } from './world/track';
 import { TRACKS, registerCustomMap, type TrackDef } from './world/trackDef';
 import { buildTerrainChunk, fbm, heightAt } from './world/terrain';
+import {
+  KNOB_RANGE, TERRAIN_PRESETS, fieldTerrainHeight, getTerrainModel,
+  normalizeKnobs, setTerrainModel, type FieldKnobs, type TerrainMode,
+} from './world/fieldTerrain'; // S17 (D1/D2): terrain v2 field model + knobs
 import { buildPropsChunk } from './world/props';
 import { loadWorldProps } from './world/propAssets';
 import { buildCityPropsChunk, setStreetStreakRain } from './world/cityProps';
@@ -340,6 +344,10 @@ async function boot(): Promise<void> {
     },
     onMapSettings: (patch) => { applyMapSettings(patch); },
     onTrackPatch: (patch) => { applyTrackPatch(patch); },
+    // S17 (D1/D2): the TERRAIN section's model toggle, knob rows + presets.
+    onTerrainMode: (m) => { applyTerrainMode(m === 'field' ? 'field' : 'strip'); },
+    onTerrainKnob: (key, v) => { applyTerrainKnobs({ [key]: v } as Partial<FieldKnobs>); },
+    onTerrainPreset: (name) => { applyTerrainPreset(name); },
   });
   // S11: the FILE section — every action routes through main's appliers
   // (single source; the closures bind names declared below, event-time only).
@@ -1229,6 +1237,34 @@ async function boot(): Promise<void> {
     syncMapNow(); // panel reflects the new def (knobs + spawnMax + readout)
   };
 
+  /** S17 (D1/D2): terrain model / knob / preset writers — shared by the
+   *  editor hooks and the TERRAIN section handlers. The hook IS the release
+   *  commit (§3.4 discipline): doc write → model mirror → world rebuild →
+   *  panel sync. Mode + knobs live in the DOC only — the def never changes,
+   *  so the strip path is byte-identical across a field round trip. */
+  const applyTerrainMode = (m: TerrainMode): void => {
+    if (!editDoc || mode !== 'edit') return;
+    editDoc.terrain.mode = m === 'field' ? 'field' : 'strip';
+    setTerrainModel(editDoc.terrain.mode, editDoc.terrain.knobs);
+    rebuildWorld(spine.def, editDoc);
+    syncMapNow();
+  };
+  const applyTerrainKnobs = (patch: Partial<FieldKnobs>): void => {
+    if (!editDoc || mode !== 'edit') return;
+    editDoc.terrain.knobs = normalizeKnobs(patch, editDoc.terrain.knobs);
+    setTerrainModel(editDoc.terrain.mode, editDoc.terrain.knobs);
+    rebuildWorld(spine.def, editDoc);
+    syncMapNow();
+  };
+  const applyTerrainPreset = (name: string): void => {
+    const p = TERRAIN_PRESETS[name];
+    if (!p || !editDoc || mode !== 'edit') return;
+    editDoc.terrain.knobs = normalizeKnobs(p);
+    setTerrainModel(editDoc.terrain.mode, editDoc.terrain.knobs);
+    rebuildWorld(spine.def, editDoc);
+    syncMapNow();
+  };
+
   /** Meta strings (title/subtitle/name). Slug re-derivation + the duplicate
    *  check land with the S10/S11 registration path — here the doc simply
    *  carries the user's strings. */
@@ -1267,6 +1303,9 @@ async function boot(): Promise<void> {
         seed: def.seed,
         spawnIndex: def.spawnIndex,
         spawnMax: spine.samples.length - 1,
+        // S17 (D1/D2): the model + field knobs ride the view (doc state).
+        mode: editDoc.terrain.mode,
+        fieldKnobs: { ...editDoc.terrain.knobs },
       },
       readout: `${(spine.length / 1000).toFixed(2)} km · ${def.points.length} pts · ${spine.samples.length} samples`,
     });
@@ -1302,6 +1341,9 @@ async function boot(): Promise<void> {
     // S15 (D5): the world's dressing deltas ride with the doc.
     activeDressingEdits = doc?.dressingEdits ?? emptyDressingEdits();
     applyDressingDeltas(activeDressingEdits);
+    // S17 (D1): the world's terrain model rides with the doc (idempotent —
+    // rebuildWorld already mirrored it before the ring build).
+    setTerrainModel(doc?.terrain?.mode ?? 'strip', doc?.terrain?.knobs);
   };
 
   // ── S11 (§3.12/§3.19): the FILE menu actions ──────────────────────────────
@@ -1449,6 +1491,10 @@ async function boot(): Promise<void> {
       // §3.16 preview block (the edit fleet's lamps stay hard-off, S8).
       applyMood(editorMoodChoice ?? 'neutral');
       editDoc = docForTrackId(spine.def.id); // S4/S11: resume own slot or build fresh
+      // S17 (D1): the session's terrain model mirrors into the build state —
+      // entry reuses the live spine (no rebuild), so streamed chunks pick the
+      // doc's model up; a full re-build happens on the first knob/mode write.
+      setTerrainModel(editDoc.terrain.mode, editDoc.terrain.knobs);
       spawnEditTraffic();                    // S9: reads the resumed doc's traffic block
       editorCam.enter();
       editorCam.entryPose(spine); // top-down entry pose over the track (§3.2)
@@ -1571,6 +1617,9 @@ async function boot(): Promise<void> {
   // Callers that own a doc pass it (edit map swaps); everyone else gets the
   // track's slot tier by default.
   const rebuildWorld = (def: TrackDef, doc: MapDoc | null = docForTrackId(def.id)): void => {
+    // S17 (D1): the doc picks the terrain model — mirrored into the build
+    // state BEFORE the ring builds, so every chunk samples the right field.
+    setTerrainModel(doc?.terrain?.mode ?? 'strip', doc?.terrain?.knobs);
     ring.disposeAll();
     traffic?.dispose(); traffic = null;
     spine = new TrackSpine(def);
@@ -2272,6 +2321,38 @@ async function boot(): Promise<void> {
       dressingRotOverride: (key: string): number => {
         const mv = editDoc?.dressingEdits.moved.find((m) => m.key === key);
         return mv?.rotY ?? 0;
+      },
+      /** S17 (D1/D2): terrain v2 — model, knobs, presets + the world probe.
+       *  Edit-mode reads route through the session doc (the world mirrors
+       *  it); the probe projects each point onto the nearest spine sample
+       *  and samples the active model's height field. */
+      terrainMode: (): TerrainMode =>
+        (mode === 'edit' && editDoc) ? editDoc.terrain.mode : getTerrainModel().mode,
+      setTerrainMode: (m: TerrainMode): void => { applyTerrainMode(m); },
+      terrainKnobs: (): FieldKnobs => normalizeKnobs(
+        (mode === 'edit' && editDoc) ? editDoc.terrain.knobs : getTerrainModel().knobs,
+      ),
+      terrainKnobRange: (): Record<keyof FieldKnobs, [number, number]> => ({ ...KNOB_RANGE }),
+      setTerrainKnobs: (patch: Partial<FieldKnobs>): void => { applyTerrainKnobs(patch); },
+      applyTerrainPreset: (name: string): void => { applyTerrainPreset(name); },
+      terrainHeights: (pts: [number, number][]): number[] => {
+        const s = spine.samples;
+        const terr = (mode === 'edit' && editDoc)
+          ? editDoc.terrain
+          : getTerrainModel();
+        return pts.map(([x, z]) => {
+          let best = 0;
+          let bestD = Infinity;
+          for (let i = 0; i < s.length; i++) {
+            const d = (s[i].x - x) * (s[i].x - x) + (s[i].z - z) * (s[i].z - z);
+            if (d < bestD) { bestD = d; best = i; }
+          }
+          const sm = s[best];
+          const lat = (x - sm.x) * sm.sx + (z - sm.z) * sm.sz;
+          return terr.mode === 'field'
+            ? fieldTerrainHeight(x, z, spine.def, lat, sm.bank, sm.elev)
+            : heightAt(x, z, spine.def, lat, sm.bank, sm.elev);
+        });
       },
       select: (id: string | null): void => { itemLayer.select(id); },
       getSelected: (): string | null => itemLayer.selected,

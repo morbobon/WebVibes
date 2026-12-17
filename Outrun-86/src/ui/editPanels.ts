@@ -106,6 +106,10 @@ export interface MapPanelHandlers {
     terrainAmp?: number; elevAmp?: number; bankK?: number; maxBank?: number;
     terrainHalfWidth?: number; seed?: number; spawnIndex?: number;
   }): void;
+  /** S17 (D1/D2): terrain model toggle / field knob / preset pack. */
+  onTerrainMode(mode: string): void;
+  onTerrainKnob(key: string, v: number): void;
+  onTerrainPreset(name: string): void;
 }
 
 /** State the Map panel mirrors from main (enterEdit sync + post-rebuild).
@@ -123,6 +127,9 @@ export interface MapView {
   terrain: {
     terrainAmp: number; elevAmp: number; bankK: number; maxBankDeg: number;
     terrainHalfWidth: number; seed: number; spawnIndex: number; spawnMax: number;
+    /** S17 (D1/D2): the doc's terrain model + field knob set. */
+    mode: string;
+    fieldKnobs: { amp: number; wavelength: number; hills: number; corridor: number; offset: number };
   };
   readout: string;
 }
@@ -206,6 +213,9 @@ export class EditPanels {
     weatherCbs: Map<string, HTMLInputElement>;
     tp: Map<string, HTMLInputElement>;
     spawnSlider: HTMLInputElement;
+    // S17 (D1/D2): terrain model toggle + field knob rows.
+    tpModeSel: HTMLSelectElement;
+    tpField: Map<string, HTMLInputElement>;
   } | null = null;
   // S10 (Editor panel): the map dropdown — built-ins + registered customs.
   private mapSelEl: HTMLSelectElement | null = null;
@@ -887,9 +897,30 @@ export class EditPanels {
     // ── TERRAIN ──
     const tpBody = this.bodyEl('map', 'terrain');
     const tp = new Map<string, HTMLInputElement>();
+    // S17 (D1/D2): model toggle + preset packs + field knob rows.
+    const tpField = new Map<string, HTMLInputElement>();
     let spawnSlider: HTMLInputElement;
+    let tpModeSel: HTMLSelectElement;
     if (tpBody) {
       tpBody.innerHTML = `
+        <div class="edit-item-row"><span>Terrain model</span>
+          <select data-tp-mode title="Strip: ribbon extrusion along the spline. Field: world-space height field (D1).">
+            <option value="strip">Strip</option>
+            <option value="field">Field</option>
+          </select>
+        </div>
+        <div class="edit-item-row edit-tp-presets"><span>Preset</span>
+          <button data-tp-preset="flat" title="Dead-flat field">Flat</button>
+          <button data-tp-preset="city" title="Gentle urban undulation">City</button>
+          <button data-tp-preset="hills" title="Rolling hills">Hills</button>
+          <button data-tp-preset="mountains" title="Big relief">Mtn</button>
+          <button data-tp-preset="alpine" title="Peak country">Alpine</button>
+        </div>
+        <div class="edit-item-row" data-tp-fieldrow><span>Field amp</span><input type="range" data-tp-field="amp" min="0" max="2" step="0.05"></div>
+        <div class="edit-item-row" data-tp-fieldrow><span>Wavelength</span><input type="range" data-tp-field="wavelength" min="60" max="600" step="10"></div>
+        <div class="edit-item-row" data-tp-fieldrow><span>Hills</span><input type="range" data-tp-field="hills" min="0" max="12" step="1"></div>
+        <div class="edit-item-row" data-tp-fieldrow><span>Corridor R</span><input type="range" data-tp-field="corridor" min="8" max="60" step="1"></div>
+        <div class="edit-item-row" data-tp-fieldrow><span>Blend ext</span><input type="range" data-tp-field="offset" min="0" max="60" step="1"></div>
         <div class="edit-item-row"><span>Terrain amp</span><input type="range" data-tp="terrainAmp" min="0" max="2" step="0.05"></div>
         <div class="edit-item-row"><span>Elev amp</span><input type="range" data-tp="elevAmp" min="0" max="12" step="0.1"></div>
         <div class="edit-item-row"><span>Bank K</span><input type="range" data-tp="bankK" min="0" max="40" step="1"></div>
@@ -897,7 +928,7 @@ export class EditPanels {
         <div class="edit-item-row"><span>Terrain width</span><input type="range" data-tp="terrainHalfWidth" min="40" max="160" step="5"></div>
         <div class="edit-item-row"><span>Seed</span><input type="range" data-tp="seed" min="0" max="99999" step="1"></div>
         <div class="edit-item-row"><span>Spawn idx</span><input type="range" data-tp="spawnIndex" min="0" max="100" step="1"></div>
-        <div class="edit-item-note">Knobs apply on release — each patch rebuilds the world (§3.4 "terrain editor lite"). Max bank shows degrees; the def stores radians.</div>`;
+        <div class="edit-item-note">Knobs apply on release — each patch rebuilds the world (§3.4 "terrain editor lite"). Max bank shows degrees; the def stores radians. The model toggle + field knobs/presets drive the S17 field sampler (field mode only); the strip knobs patch the track def.</div>`;
       for (const el of tpBody.querySelectorAll('[data-tp]')) {
         tp.set((el as HTMLElement).getAttribute('data-tp')!, el as HTMLInputElement);
       }
@@ -905,14 +936,29 @@ export class EditPanels {
       for (const [key, el] of tp) {
         el.addEventListener('change', () => h.onTrackPatch(tpPatch(key, Number(el.value))));
       }
+      // S17 wiring: model select + preset buttons + field knob rows.
+      tpModeSel = tpBody.querySelector('[data-tp-mode]') as HTMLSelectElement;
+      tpModeSel.addEventListener('change', () => h.onTerrainMode(tpModeSel.value));
+      for (const btn of tpBody.querySelectorAll('[data-tp-preset]')) {
+        btn.addEventListener('click', () => {
+          h.onTerrainPreset((btn as HTMLElement).getAttribute('data-tp-preset')!);
+        });
+      }
+      for (const el of tpBody.querySelectorAll('[data-tp-field]')) {
+        tpField.set((el as HTMLElement).getAttribute('data-tp-field')!, el as HTMLInputElement);
+      }
+      for (const [key, el] of tpField) {
+        el.addEventListener('change', () => h.onTerrainKnob(key, Number(el.value)));
+      }
     } else {
       spawnSlider = document.createElement('input');
+      tpModeSel = document.createElement('select');
     }
 
     this.mapEls = {
       readout, name: nameEl, title: titleEl, subtitle: subtitleEl, gfx,
       typeAll, typeCity, typeRural, trafficEnabled, density, variation,
-      modeCbs, weatherCbs, tp, spawnSlider,
+      modeCbs, weatherCbs, tp, spawnSlider, tpModeSel, tpField,
     };
   }
 
@@ -950,6 +996,13 @@ export class EditPanels {
       seed: t.seed, spawnIndex: t.spawnIndex,
     };
     for (const [key, el] of els.tp) el.value = String(vals[key] ?? 0);
+    // S17 (D1/D2): model + field knobs mirror the doc; the field rows are
+    // disabled while the strip model is active (they only read in field).
+    els.tpModeSel.value = t.mode === 'field' ? 'field' : 'strip';
+    for (const [key, el] of els.tpField) {
+      el.value = String(t.fieldKnobs[key as keyof typeof t.fieldKnobs] ?? 0);
+      el.disabled = t.mode !== 'field';
+    }
   }
 }
 
