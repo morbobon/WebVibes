@@ -371,29 +371,29 @@ Parked (D8): hybrid spline↔modular; procedural crossings. Not before S21 lands
 
 ## 4. Definition of done
 
-- [ ] Every item class editable: place / select / move / rotate / scale /
+- [x] Every item class editable: place / select / move / rotate / scale /
       delete, with a per-item collider toggle (S13, S16).
-- [ ] Auto-dressing (trees, rocks, props, signs, rails, buildings) selectable
+- [x] Auto-dressing (trees, rocks, props, signs, rails, buildings) selectable
       and overridable per instance; edits persist in the doc (S15, S16).
-- [ ] Two terrain models with knobs + presets + sculpt brush; per-map choice
+- [x] Two terrain models with knobs + presets + sculpt brush; per-map choice
       (S17, S18).
-- [ ] Road-to-ground grading and viaducts with pillars per the reference
+- [x] Road-to-ground grading and viaducts with pillars per the reference
       photos; always-generate rule (S19).
-- [ ] Road generator with the full knob set incl. elevation; node editor with
+- [x] Road generator with the full knob set incl. elevation; node editor with
       terrain/end snaps; kit-segment placement with verified joints (S20, S21).
-- [ ] Editor = race = title: every edit above visible in races and title
+- [x] Editor = race = title: every edit above visible in races and title
       (S14 backbone; re-asserted per step).
-- [ ] Scene parts toggleable individually in the editor (terrain, road,
+- [x] Scene parts toggleable individually in the editor (terrain, road,
       scenery per type, backdrop, traffic); view-range slider shows the whole
       map in one frame (S22).
-- [ ] Neutral light in the time-of-day list and the edit-mode default (S23).
-- [ ] Terrain texture layers: add/select/remove/edit with opacity, elevation
+- [x] Neutral light in the time-of-day list and the edit-mode default (S23).
+- [x] Terrain texture layers: add/select/remove/edit with opacity, elevation
       band, variation, blend distance and optional mask (S24).
-- [ ] Wheel rotates the selected item around world Y (S16).
-- [ ] Editor column on the left; MAP split into MAP / TERRAIN / TRACK /
+- [x] Wheel rotates the selected item around world Y (S16).
+- [x] Editor column on the left; MAP split into MAP / TERRAIN / TRACK /
       SCENERY / PROPERTIES per D16 (S27).
-- [ ] Every car fleet's wheels spin with distance travelled (S25).
-- [ ] Suites green at every commit; evidence committed; this doc's boxes
+- [x] Every car fleet's wheels spin with distance travelled (S25).
+- [x] Suites green at every commit; evidence committed; this doc's boxes
       ticked with per-item references at the end.
 
 ## 5. Shipped fix — the moving ground-level noise layer (2026-12-16)
