@@ -19,6 +19,10 @@ import {
   elevationStats as elevationStatsOf, genTrackDef, spineHash,
   type GeneratorKnobs,
 } from './world/roadGenerator'; // S20 (D7): parametric road generator
+import { NodeEditor } from './edit/nodeEditor'; // S21 (D7): spline node handles
+import {
+  kitPlace as kitPlaceChain, kitPlaceProbe, kitPlaceRoot, kitPlaceVisible,
+} from './edit/kitPlace'; // S21 (D7): kit-segment placement chain
 import {
   sculptDecode, sculptEncode, sculptMapForBBox, sculptPaint as sculptPaintGrid,
   type SculptMap, type SculptMode,
@@ -1323,6 +1327,39 @@ async function boot(): Promise<void> {
     genKnobs = clampKnobs(p);
     applyGeneratorKnobs({});
   };
+  /** S21 (D7): loop toggle + endpoint merge — the doc's track carries the
+   *  closed flag (the generator's road.loop mirrors it when present, so the
+   *  two sources never disagree); closing rides TrackSpine's duplicated
+   *  seam sample (sample n ≡ 0), opening drops it. */
+  const applyLoop = (on: boolean): void => {
+    if (!editDoc || mode !== 'edit') return;
+    editDoc.track.closed = on;
+    if (editDoc.road) editDoc.road.loop = on;
+    rebuildWorld(docDefToTrack(editDoc.track), editDoc);
+    nodeEditor.refresh();
+    syncMapNow();
+  };
+  /** S21 (D7): smoothing button — one wrap-aware Laplacian pass over the
+   *  doc's control points (open spines pin their ends): curvature variance
+   *  drops or holds (the test's monotone-leg bound). */
+  const smoothNodes = (): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const pts = editDoc.track.points;
+    const n = pts.length;
+    if (n < 4) return;
+    const closed = editDoc.track.closed;
+    const out: [number, number][] = pts.map((p, i) => {
+      const ip = closed ? (i - 1 + n) % n : Math.max(0, i - 1);
+      const iq = closed ? (i + 1) % n : Math.min(n - 1, i + 1);
+      if (!closed && (i === 0 || i === n - 1)) return p;
+      return [
+        (pts[ip][0] + pts[i][0] * 2 + pts[iq][0]) / 4,
+        (pts[ip][1] + pts[i][1] * 2 + pts[iq][1]) / 4,
+      ] as [number, number];
+    });
+    editDoc.track.points = out;
+    applyTrackPoints();
+  };
 
   // ── S18 (D2): heightmap sculpt brush state ─────────────────────────────────
   // The live grid (extent = spine bbox + 256 m over 128×128 — cell ≈ 10 m on
@@ -1434,6 +1471,63 @@ async function boot(): Promise<void> {
     strokeEnd: sculptStrokeEnd,
     onDisarm: () => { syncMapNow(); }, // right-click disarm: the checkbox follows
   });
+
+  // ── S21 (D7): node editor + kit placement ─────────────────────────────────
+  /** The spine probe's previous snapshot (sampleShift leg). Kit placement
+   *  suppresses node grabs through nodeEditor.enabled (the chain IS the
+   *  interaction while it is open). */
+  let lastSpineProbe: { x: number; z: number }[] | null = null;
+
+  /** The S17 terrainHeights probe factored out, so the S21 snapNodeY hook
+   *  mirrors it exactly (nearest-sample lateral + the active model). */
+  const terrainHeightsAt = (pts: [number, number][]): number[] => {
+    const s = spine.samples;
+    const terr = (mode === 'edit' && editDoc)
+      ? editDoc.terrain
+      : getTerrainModel();
+    return pts.map(([x, z]) => {
+      let best = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < s.length; i++) {
+        const d = (s[i].x - x) * (s[i].x - x) + (s[i].z - z) * (s[i].z - z);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      const sm = s[best];
+      const lat = (x - sm.x) * sm.sx + (z - sm.z) * sm.sz;
+      return terr.mode === 'field'
+        ? fieldTerrainHeight(x, z, spine.def, lat, sm.bank, sm.elev)
+        : heightAt(x, z, spine.def, lat, sm.bank, sm.elev);
+    });
+  };
+
+  /** The node's handle height: the spine elev at the nearest sample. */
+  const nodeYOf = (x: number, z: number): number => {
+    const s = spine.samples;
+    let best = 0, bestD = Infinity;
+    for (let i = 0; i < s.length; i++) {
+      const d = (s[i].x - x) ** 2 + (s[i].z - z) ** 2;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return s[best].elev;
+  };
+  /** Drag commit / programmatic move: the doc's points ARE the spine —
+   *  re-derive the def, rebuild, refresh the handles (the §3.4 discipline). */
+  const applyTrackPoints = (): void => {
+    if (!editDoc || mode !== 'edit') return;
+    rebuildWorld(docDefToTrack(editDoc.track), editDoc);
+    nodeEditor.refresh();
+    syncMapNow();
+  };
+  const nodeEditor = new NodeEditor(kit.renderer.domElement, camera, {
+    getPoints: () => (editDoc ? editDoc.track.points : []),
+    getNodeY: (i) => {
+      const p = editDoc?.track.points[i];
+      return p ? nodeYOf(p[0], p[1]) : 0;
+    },
+    onDragCommit: () => { applyTrackPoints(); },
+  });
+  scene.add(nodeEditor.root);
+  scene.add(kitPlaceRoot());
 
   /** Meta strings (title/subtitle/name). Slug re-derivation + the duplicate
    *  check land with the S10/S11 registration path — here the doc simply
@@ -1697,6 +1791,12 @@ async function boot(): Promise<void> {
       });
       syncMapNow();               // S9: mirror the doc into the Map panel
       itemLayer.enter();          // S6: canvas listeners + root visibility ride the state
+      // S21 (D7): the node handles ride the edit state (the kit chain stays
+      // hidden until kit placement is entered).
+      nodeEditor.enabled = true;
+      nodeEditor.root.visible = true;
+      nodeEditor.refresh();
+      kitPlaceVisible(false);
       restoreView(false);         // S22 (D9/D10): layers + view range land at base
       editPanels.syncViewLayers();
       itemLayer.setItems(editDoc.items); // S4 resume: the doc's items rebuild the layer
@@ -1728,6 +1828,10 @@ async function boot(): Promise<void> {
       editorCam.controlMode = 'free'; // S8: drop freeDrive/follow state before the exit
       editorCam.exit(); // drop the edit listeners + any pointer lock
       itemLayer.exit(); // S6: drop the layer listeners, ghost + session items
+      // S21 (D7): the node handles + kit chain die with the session.
+      nodeEditor.enabled = false;
+      nodeEditor.root.visible = false;
+      kitPlaceVisible(false);
       editPanels.hide();
       pointerViz.setEnabled(false); // the diagnostic rides the edit state (F9 overrides)
       document.getElementById('hud')!.classList.remove('in-edit');
@@ -1853,6 +1957,7 @@ async function boot(): Promise<void> {
       vehicle.step(STEP, { throttle: 0, brake: 0, steer: 0, handbrake: false });
     }
     car.applyRenderPose(1);
+    nodeEditor.refresh(); // S21 (D7): the handles follow the spine
     setDocTitle();
     // S9: a world rebuild in edit mode swaps the spine under the edit fleet —
     // re-spawn it on the new spine (the fleet binds spine + groundCheck at
@@ -2544,25 +2649,7 @@ async function boot(): Promise<void> {
       terrainKnobRange: (): Record<keyof FieldKnobs, [number, number]> => ({ ...KNOB_RANGE }),
       setTerrainKnobs: (patch: Partial<FieldKnobs>): void => { applyTerrainKnobs(patch); },
       applyTerrainPreset: (name: string): void => { applyTerrainPreset(name); },
-      terrainHeights: (pts: [number, number][]): number[] => {
-        const s = spine.samples;
-        const terr = (mode === 'edit' && editDoc)
-          ? editDoc.terrain
-          : getTerrainModel();
-        return pts.map(([x, z]) => {
-          let best = 0;
-          let bestD = Infinity;
-          for (let i = 0; i < s.length; i++) {
-            const d = (s[i].x - x) * (s[i].x - x) + (s[i].z - z) * (s[i].z - z);
-            if (d < bestD) { bestD = d; best = i; }
-          }
-          const sm = s[best];
-          const lat = (x - sm.x) * sm.sx + (z - sm.z) * sm.sz;
-          return terr.mode === 'field'
-            ? fieldTerrainHeight(x, z, spine.def, lat, sm.bank, sm.elev)
-            : heightAt(x, z, spine.def, lat, sm.bank, sm.elev);
-        });
-      },
+      terrainHeights: (pts: [number, number][]): number[] => terrainHeightsAt(pts),
       /** S18 (D2): the heightmap sculpt brush — field mode only. The headless
        *  paint hook writes the grid + re-encodes the doc's PNG dataURL; the
        *  arm state gates the mouse stroke (TERRAIN checkbox + right-click). */
@@ -2646,6 +2733,73 @@ async function boot(): Promise<void> {
       elevationStats: (): { maxAbs: number; crests: number; rise: number } =>
         elevationStatsOf(spine.samples, spine.uniqueCount),
       spineHash: (): string => spineHash(spine.samples, spine.uniqueCount),
+      /** S21 (D7): node editor + kit placement. nodePosition carries the
+       *  handle height (nearest-sample elev); spineProbe reports the shift
+       *  against the PREVIOUS probe call (the drag leg's witness). */
+      nodeCount: (): number => (mode === 'edit' && editDoc) ? editDoc.track.points.length : 0,
+      nodePosition: (i: number): [number, number, number] => {
+        const p = (editDoc?.track.points ?? [])[i];
+        return p ? [p[0], nodeYOf(p[0], p[1]), p[1]] : [0, 0, 0];
+      },
+      moveNode: (i: number, x: number, z: number): void => {
+        if (!editDoc || mode !== 'edit') return;
+        const pts = editDoc.track.points;
+        if (i < 0 || i >= pts.length) return;
+        pts[i] = [x, z];
+        applyTrackPoints();
+      },
+      snapNodeY: (i: number): number => {
+        if (!editDoc || mode !== 'edit') return 0;
+        const p = editDoc.track.points[i];
+        if (!p) return 0;
+        return terrainHeightsAt([[p[0], p[1]]])[0];
+      },
+      spineProbe: () => {
+        const s = spine.samples;
+        const cur = s.map((sm) => ({ x: sm.x, z: sm.z }));
+        let sampleShift = 0;
+        if (lastSpineProbe) {
+          const n = Math.min(lastSpineProbe.length, cur.length);
+          for (let i = 0; i < n; i++) {
+            sampleShift = Math.max(sampleShift,
+              Math.hypot(cur[i].x - lastSpineProbe[i].x, cur[i].z - lastSpineProbe[i].z));
+          }
+        }
+        lastSpineProbe = cur;
+        const a = s[0], b = s[s.length - 1];
+        return {
+          closed: spine.def.closed,
+          seamDelta: Math.hypot(a.x - b.x, a.z - b.z),
+          uniqueCount: spine.uniqueCount,
+          samples: s.length,
+          sampleShift,
+        };
+      },
+      setLoop: (on: boolean): void => { applyLoop(on); },
+      mergeEndpoints: (): void => { applyLoop(true); },
+      smoothNodes: (): void => { smoothNodes(); },
+      enterKitPlacement: (): void => {
+        kitPlaceVisible(true);
+        nodeEditor.enabled = false;
+        nodeEditor.root.visible = false; // the chain is the interaction: hides the handles
+      },
+      exitKitPlacement: (): void => {
+        kitPlaceVisible(false);
+        nodeEditor.enabled = mode === 'edit';
+        nodeEditor.root.visible = mode === 'edit';
+      },
+      kitPlace: (kind: 'straight' | 'corner', k?: number): boolean => {
+        const ok = kitPlaceChain(kind, k ?? 0);
+        if (ok) {
+          // Sit the chain on the ground: the pieces stage at y=0 in kit-place
+          // space, so lift the root to the terrain height at the staging
+          // point (the world origin for v1) — otherwise the chain buries
+          // itself on any map whose ground is not at y=0.
+          kitPlaceRoot().position.y = terrainHeightsAt([[0, 0]])[0];
+        }
+        return ok;
+      },
+      kitPlaceProbe: () => kitPlaceProbe(),
       select: (id: string | null): void => { itemLayer.select(id); },
       getSelected: (): string | null => itemLayer.selected,
       cloneSelected: (): ItemRecord | null => {
