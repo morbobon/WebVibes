@@ -40,14 +40,18 @@
   /* An .off radio widget must not swallow clicks while invisible (edit mode
      hides the chrome; its click would write the save — R1-3 hazard). */
   #hud .radio.off { pointer-events: none; }
-  /* Edit mode (build S3): the two floating right-side panels — monospace/neon
+  /* Edit mode (build S3; S27 D16: the column moved LEFT, six panels) — monospace/neon
      house look, z-index 45 (above credits 40, below the pause overlay 60).
      All sections ship collapsed; .open reveals a section body. */
   .edit-panels {
-    position: fixed; right: 12px; top: 12px; z-index: 45;
+    position: fixed; left: 12px; top: 12px; z-index: 45;
     display: none; flex-direction: column; gap: 10px;
     width: 264px; pointer-events: none; /* gaps pass clicks through to the
       canvas (S3 review finding 2); the panels themselves re-enable it */
+    /* S27 (D16): six panels stack taller than a 720p viewport — the column
+      scrolls (wheel over a panel rides the scroll container; the root keeps
+      pointer-events:none so the gaps still pass clicks to the canvas). */
+    max-height: calc(100vh - 24px); overflow-y: auto;
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
   }
   .edit-panels.show { display: flex; }
@@ -55,6 +59,7 @@
     background: rgba(8, 10, 16, 0.88); border: 1px solid #2a3140;
     border-radius: 4px; padding: 8px 10px; color: #9aa4b5;
     pointer-events: auto;
+    flex: 0 0 auto; /* S27: the column scrolls; panels keep their height */
   }
   .edit-panel-title {
     color: #59ffc2; font-size: 11px; letter-spacing: 0.22em; margin-bottom: 4px;
@@ -77,10 +82,13 @@
     border-radius: 3px; font: inherit; font-size: 10px; cursor: pointer;
     margin-right: 6px;
   }
-  /* Edit-mode controls line (bottom-left, mirror of the race HUD hint slot).
+  /* Edit-mode controls line (S27 D16: bottom-RIGHT — the column owns the left).
      pointer-events none: the line never eats a canvas click. */
   .edit-controls-hint {
-    position: fixed; left: 26px; bottom: 22px;
+    position: fixed; right: 26px; bottom: 22px;
+    /* S27 (D16): wrap inside the right half — the line must stay clear of
+      center so the moved column and the hint never compete for the middle. */
+    max-width: 45vw; text-align: right;
     color: #9aa4b5; font-size: 11px; letter-spacing: 0.08em;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); pointer-events: none;
   }

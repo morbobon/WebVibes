@@ -25,7 +25,10 @@ try {
         return {
           titleInputs: document.querySelectorAll('[data-section="title"] input[type="text"]').length,
           gfxGroups: document.querySelectorAll('.edit-gfx-group').length,
-          gfxControls: document.querySelectorAll('[data-gfx]').length,
+          // S27 (D16): graphics keeps 11 controls; the Env slider moved to
+          // SCENERY/ENV MAP (same data-gfx key).
+          gfxControls: document.querySelectorAll('[data-panel="map"] [data-gfx]').length,
+          envControls: document.querySelectorAll('[data-panel="scenery"] [data-gfx]').length,
           resetBtn: !!q('[data-map-gfx-reset]'),
           modeCbs: document.querySelectorAll('[data-ms-mode]').length,
           weatherCbs: document.querySelectorAll('[data-ms-weather]').length,
@@ -39,8 +42,9 @@ try {
         };
       });
       assert(dom.titleInputs === 3, `TITLE: 3 textboxes (got ${dom.titleInputs})`);
-      assert(dom.gfxGroups === 3 && dom.gfxControls === 12 && dom.resetBtn,
+      assert(dom.gfxGroups === 3 && dom.gfxControls === 11 && dom.resetBtn,
         `GRAPHICS: ${dom.gfxGroups} groups / ${dom.gfxControls} controls / reset ${dom.resetBtn}`);
+      assert(dom.envControls === 1, `ENV MAP rides SCENERY with the Env control (got ${dom.envControls})`);
       assert(dom.modeCbs === 6 && dom.weatherCbs === 3 && dom.typeCbs === 3,
         `MAP SETTINGS: ${dom.modeCbs} modes / ${dom.weatherCbs} weather / ${dom.typeCbs} type cbs`);
       assert(dom.tpSliders === 7, `TERRAIN: 7 sliders (got ${dom.tpSliders})`);

@@ -235,7 +235,9 @@ async function boot(): Promise<void> {
     // §8: the catalog dropdown rebuilds when the ITEM section opens —
     // late-resolving banks simply show up on the next rebuild. S11: the
     // FILE section's slot list follows the same discipline.
-    if (panel === 'map' && name === 'item' && open) editPanels.refreshItemCatalog();
+    if (panel === 'scenery' && name === 'item' && open) editPanels.refreshItemCatalog();
+    // S27 (D16): the BACKDROP shortcut filters the same late-resolving bank.
+    if (panel === 'scenery' && name === 'backdrop' && open) editPanels.refreshBackdropCatalog();
     if (panel === 'editor' && name === 'file' && open) editPanels.refreshSlotList();
   };
   // ── S16 (D5): dressing delta writers — shared by the editor hooks, the
@@ -3101,6 +3103,22 @@ async function boot(): Promise<void> {
       }): void => {
         applyMapSettings(patch);
         syncMapNow();
+      },
+      /** S27 (D16): the read twin of setMapSettings — the session doc's
+        *  mapSettings block. The panel-restructure contract confirms a
+        *  section's control wrote the doc (sections are views over one doc). */
+      get mapSettings() {
+        const ms = editDoc?.mapSettings;
+        return {
+          traffic: {
+            enabled: ms?.traffic.enabled ?? false,
+            density: ms?.traffic.density ?? 1,
+            variation: ms?.traffic.variation ?? 1,
+            types: [...(ms?.traffic.types ?? [])],
+          },
+          modes: [...(ms?.modes ?? [])],
+          weather: [...(ms?.weather ?? [])],
+        };
       },
       /** S9 (§3.4): terrain-editor-lite knobs — clone the live def, patch,
        *  rebuild the world (the edit-fleet respawn rides rebuildWorld). */

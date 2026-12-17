@@ -128,7 +128,7 @@ try {
 
   // ── item layer, end to end with the real mouse ──
   const head = await page.evaluate(() => {
-    const el = document.querySelector('[data-panel="map"] [data-head="item"]');
+    const el = document.querySelector('[data-panel="scenery"] [data-head="item"]');
     const r = el.getBoundingClientRect();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   });

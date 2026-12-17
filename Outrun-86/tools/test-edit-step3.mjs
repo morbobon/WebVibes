@@ -28,7 +28,7 @@ try {
 
   // 1. In title: panels exist in the DOM but are hidden.
   const titleState = await page.evaluate(probe);
-  assert(titleState.panels.length === 2, 'two .edit-panel elements exist at boot');
+  assert(titleState.panels.length === 6, 'six .edit-panel elements exist at boot (S27 D16)');
   assert(titleState.wrapperDisplay === 'none', 'panels hidden in title (wrapper display:none)');
   assert(titleState.panels.every((p) => !p.visible), 'panels have zero box in title');
 
@@ -37,14 +37,16 @@ try {
   const entered = await waitFor(page, () => window.__outrun.mode === 'edit', 'enterEdit → edit');
   if (entered) {
     const st = await page.evaluate(probe);
-    assert(st.panels.length === 2 && st.panels.every((p) => p.visible), 'both panels shown in edit');
-    const rightSide = await page.evaluate(() =>
-      [...document.querySelectorAll('.edit-panel')].every((el) => el.getBoundingClientRect().left > window.innerWidth / 2));
-    assert(rightSide, 'panels sit on the right half of the viewport');
+    assert(st.panels.length === 6 && st.panels.every((p) => p.visible), 'all six panels shown in edit');
+    // S27 (D16): the column moved LEFT — every panel sits left of center.
+    const leftSide = await page.evaluate(() =>
+      [...document.querySelectorAll('.edit-panel')].every((el) => el.getBoundingClientRect().left < window.innerWidth / 2));
+    assert(leftSide, 'panels sit on the left half of the viewport');
     // 3. All sections start collapsed (no .open, bodies not rendered).
-    // 10 = the S22 VIEW section + the S20 ROAD section + the S24 TEXTURES
-    // section (file + view + settings on the editor panel, seven on the map).
-    assert(st.sections.length === 10, `10 sections scaffolded (got ${st.sections.length})`);
+    // 13 = D16's six panels: editor file/view/settings + map title/
+    // map-settings/graphics + terrain terrain/textures + track track +
+    // scenery item/backdrop/envmap + properties props.
+    assert(st.sections.length === 13, `13 sections scaffolded (got ${st.sections.length})`);
     assert(st.sections.every((s) => !s.open && !s.bodyVisible), 'all sections collapsed by default');
 
     // 4. Header clicks toggle a section open/closed (editor:file, map:graphics).

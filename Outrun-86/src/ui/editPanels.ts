@@ -17,7 +17,10 @@ import type { GeneratorKnobs } from '../world/roadGenerator'; // S20 (D7): ROAD 
 import { textureCatalog, type TextureLayer } from '../world/terrainLayers'; // S24 (D13): TEXTURES section
 import { MODES } from '../modes/registry';
 
-export type EditPanelId = 'editor' | 'map';
+/** S27 (D16): six panels — the editor column plus the MAP split into
+ *  MAP / TERRAIN / TRACK / SCENERY / PROPERTIES. */
+export type EditPanelId =
+  'editor' | 'map' | 'terrain' | 'track' | 'scenery' | 'properties';
 
 /** What main.ts must supply for the ITEM section (S6). */
 export interface ItemPanelHandlers {
@@ -179,14 +182,31 @@ const SECTIONS: Record<EditPanelId, Array<[string, string]>> = {
     ['view', 'VIEW'],
     ['settings', 'SETTINGS'],
   ],
+  // D16: MAP keeps Title + Configuration (the former "Map settings") +
+  // Graphics; the rest of the old MAP column moved out wholesale.
   map: [
     ['title', 'TITLE'],
-    ['item', 'ITEM'],
+    ['map-settings', 'CONFIGURATION'],
     ['graphics', 'GRAPHICS'],
-    ['map-settings', 'MAP SETTINGS'],
-    ['road', 'ROAD'],
+  ],
+  // D16: terrain model/knobs/sculpt + the S24 ground-texture layer list.
+  terrain: [
     ['terrain', 'TERRAIN'],
-    ['textures', 'TEXTURES'], // S24 (D13): the ground-texture layer list
+    ['textures', 'TEXTURES'],
+  ],
+  // D16: spline/modular placement, road elevation, loop, generator knobs.
+  track: [
+    ['track', 'TRACK'],
+  ],
+  // D16: item add controls + backdrop + environment map.
+  scenery: [
+    ['item', 'ITEM'],
+    ['backdrop', 'BACKDROP'],
+    ['envmap', 'ENV MAP'],
+  ],
+  // D16: per-selection transform controls + the dressing readout.
+  properties: [
+    ['props', 'PROPERTIES'],
   ],
 };
 
@@ -210,6 +230,10 @@ export class EditPanels {
   private hintTimer = 0;
   private itemHandlers: ItemPanelHandlers | null = null;
   private itemEls: ItemEls | null = null;
+  // S27 (D16): the PROPERTIES dressing readout (the compact bar's key).
+  private propsSelEl: HTMLElement | null = null;
+  // S27 (D16): the SCENERY/BACKDROP catalog shortcut (backdrop-filtered).
+  private backdropSelEl: HTMLSelectElement | null = null;
   private settingsEls: {
     modeSel: HTMLSelectElement;
     trafficCb: HTMLInputElement;
@@ -286,6 +310,12 @@ export class EditPanels {
             title="Switch the edited map (built-ins + registered customs)"></select>
         </div>`) +
       panel('map', 'MAP') +
+      // S27 (D16): the old MAP column splits — terrain, track, scenery and
+      // properties ride the same left column beneath MAP.
+      panel('terrain', 'TERRAIN') +
+      panel('track', 'TRACK') +
+      panel('scenery', 'SCENERY') +
+      panel('properties', 'PROPERTIES') +
       // Persistent controls line (operator 2026-12-16: mouse input felt dead
       // in edit mode — mouse-look hid behind the X key with no on-screen cue).
       // Fixed-position child: escapes the right column, rides the root's
@@ -446,6 +476,8 @@ export class EditPanels {
    *  for Restore (the key carries a removed delta). null hides the bar. */
   setDressingSelection(key: string | null, removed: boolean): void {
     this.dressingBarEl.hidden = key === null;
+    // S27 (D16): the PROPERTIES readout mirrors the bar's key.
+    if (this.propsSelEl) this.propsSelEl.textContent = key ?? '—';
     if (key === null) return;
     this.dressingKeyEl.textContent = key;
     this.dressingDeleteEl.hidden = removed;
@@ -478,10 +510,16 @@ export class EditPanels {
   //
   // The direction select is ADD-scoped per the plan's list: a placed item's
   // `normal` is edited through the transformItem hook in v1 UI terms.
+  // S27 (D16): the section splits across two panels — SCENERY/ITEM keeps the
+  // ADD controls (catalog, direction, autoplace, Add/Clone/Move), while the
+  // per-selection transform block (snap, collider, rot/scale sliders) moves
+  // to PROPERTIES/PROPERTIES. One handler object wires both; the element
+  // registry spans the two bodies exactly as before.
   wireItemSection(h: ItemPanelHandlers): void {
     this.itemHandlers = h;
-    const body = this.bodyEl('map', 'item');
-    if (!body) return;
+    const body = this.bodyEl('scenery', 'item');
+    const propsBody = this.bodyEl('properties', 'props');
+    if (!body || !propsBody) return;
     body.innerHTML = `
       <div class="edit-item-row">
         <select data-item-catalog title="Catalog (grouped by category)"></select>
@@ -506,7 +544,9 @@ export class EditPanels {
       <div class="edit-item-note">Click a placed item or a track tree/rock to
         select it — Clone/Move light up on item selection; a selected dressing
         instance shows the compact bar (Move / Delete / Restore), and the wheel
-        over any selection rotates it (Shift = 1° fine).</div>
+        over any selection rotates it (Shift = 1° fine). The transform
+        controls live in the PROPERTIES panel.</div>`;
+    propsBody.innerHTML = `
       <div class="edit-item-row">
         <label><input type="checkbox" data-item-snap checked> Snap to terrain</label>
         <!-- S13 (D4): per-item physics-body override. The checkbox shows the
@@ -516,12 +556,17 @@ export class EditPanels {
       </div>
       <div class="edit-item-grid" data-item-rot></div>
       <div class="edit-item-grid" data-item-scale></div>
-      <div class="edit-item-note">No adjustable settings for v1 items (§3.7).</div>`;
+      <div class="edit-item-row"><span>Dressing</span><span data-props-sel>—</span></div>
+      <div class="edit-item-note">Rotation/scale of the current selection; the
+        per-axis checkboxes quantise to the 15° grid. The readout names the
+        selected dressing instance — the compact bar carries its Move / Delete
+        / Restore. No adjustable settings for v1 items (§3.7).</div>`;
 
-    const q = <T extends HTMLElement>(sel: string): T => body.querySelector(sel) as T;
+    const q = <T extends HTMLElement>(sel: string): T =>
+      (body.querySelector(sel) ?? propsBody.querySelector(sel)) as T;
     const AXES = ['X', 'Y', 'Z'];
-    const rotBox = q<HTMLElement>('[data-item-rot]');
-    const scaleBox = q<HTMLElement>('[data-item-scale]');
+    const rotBox = propsBody.querySelector<HTMLElement>('[data-item-rot]')!;
+    const scaleBox = propsBody.querySelector<HTMLElement>('[data-item-scale]')!;
     AXES.forEach((axis, i) => {
       rotBox.insertAdjacentHTML('beforeend', `
         <span>${axis}</span>
@@ -547,6 +592,7 @@ export class EditPanels {
       scaleInputs: AXES.map((_, i) => q(`[data-item-scale="${i}"]`)),
     };
     this.itemEls = els;
+    this.propsSelEl = propsBody.querySelector('[data-props-sel]');
 
     els.addBtn.addEventListener('click',
       () => h.onAdd(els.catalogSel.value, els.normalSel.value, els.autoplace.checked));
@@ -600,6 +646,25 @@ export class EditPanels {
       sel.appendChild(g);
     }
     if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  }
+
+  /** S27 (D16): repopulate the BACKDROP shortcut — the catalog filtered to
+   *  backdrop entries. Same §8 discipline as refreshItemCatalog (banks
+   *  resolve late; main re-invokes this when the section opens). */
+  refreshBackdropCatalog(): void {
+    const sel = this.backdropSelEl;
+    if (!sel || !this.itemHandlers) return;
+    const prev = sel.value;
+    sel.innerHTML = '';
+    const entries = this.itemHandlers.catalogEntries()
+      .filter((e) => e.id.includes('backdrop'));
+    for (const e of entries) {
+      const o = document.createElement('option');
+      o.value = e.id;
+      o.textContent = e.label;
+      sel.appendChild(o);
+    }
+    if (prev && entries.some((e) => e.id === prev)) sel.value = prev;
   }
 
   /** Sync the selection-driven controls (null = nothing selected: Clone/Move
@@ -818,7 +883,6 @@ export class EditPanels {
           <summary>Lighting</summary>
           <div class="edit-item-row"><span>Sun</span><input type="range" data-gfx="sunIntensity" min="0" max="3" step="0.05"></div>
           <div class="edit-item-row"><span>Ambient</span><input type="range" data-gfx="hemiIntensity" min="0" max="3" step="0.05"></div>
-          <div class="edit-item-row"><span>Env</span><input type="range" data-gfx="envIntensity" min="0" max="3" step="0.05"></div>
         </details>
         <details class="edit-gfx-group" open>
           <summary>Effects</summary>
@@ -842,15 +906,57 @@ export class EditPanels {
       for (const el of gfxBody.querySelectorAll('[data-gfx]')) {
         gfx.set((el as HTMLElement).getAttribute('data-gfx')!, el as HTMLInputElement);
       }
-      for (const [key, el] of gfx) {
-        if (el.type === 'checkbox') {
-          el.addEventListener('change', () => h.onGraphics({ [key]: el.checked }));
-        } else {
-          el.addEventListener('input', () => h.onGraphics({ [key]: Number(el.value) }));
-        }
-      }
       (gfxBody.querySelector('[data-map-gfx-reset]') as HTMLButtonElement)
         .addEventListener('click', () => h.onResetGraphics());
+    }
+
+    // ── SCENERY / ENV MAP (S27 D16): the environment intensity rides here —
+    // the map's IBL strength, not a post/lighting knob. The data-gfx key is
+    // unchanged, so the doc key + the graphics reset keep working.
+    const envBody = this.bodyEl('scenery', 'envmap');
+    if (envBody) {
+      envBody.innerHTML = `
+        <div class="edit-item-row"><span>Env</span><input type="range" data-gfx="envIntensity" min="0" max="3" step="0.05"></div>
+        <div class="edit-item-note">Environment-map intensity — the scene's IBL
+          strength. Mood switches re-bake the map itself (§3.16); this scales
+          what the bake contributes.</div>`;
+      const el = envBody.querySelector('[data-gfx]') as HTMLInputElement | null;
+      if (el) gfx.set(el.getAttribute('data-gfx')!, el);
+    }
+
+    // ── SCENERY / BACKDROP (S27 D16): a catalog shortcut for the placeable
+    // backdrop entries (city:backdrop_*). The Add button routes through the
+    // ITEM section's onAdd — autoplace off, so it arms click-to-place.
+    const bdBody = this.bodyEl('scenery', 'backdrop');
+    if (bdBody) {
+      bdBody.innerHTML = `
+        <div class="edit-item-row">
+          <select data-bd-catalog title="Backdrop entries from the item catalog"></select>
+        </div>
+        <div class="edit-item-row">
+          <button data-bd-add title="Arm click-to-place for the selected backdrop">Add backdrop</button>
+        </div>
+        <div class="edit-item-note">The city's backdrop buildings through the
+          item catalog — pick one, then click in the world to place it (the
+          full catalog + autoplace live in the ITEM section above).</div>`;
+      this.backdropSelEl = bdBody.querySelector('[data-bd-catalog]');
+      (bdBody.querySelector('[data-bd-add]') as HTMLButtonElement)
+        .addEventListener('click', () => {
+          // The item section's handlers (wireItemSection stores them); the
+          // click lands long after both wirings, so the ref is always live.
+          if (this.backdropSelEl && this.itemHandlers) {
+            this.itemHandlers.onAdd(this.backdropSelEl.value, 'default', false);
+          }
+        });
+      this.refreshBackdropCatalog();
+    }
+
+    for (const [key, el] of gfx) {
+      if (el.type === 'checkbox') {
+        el.addEventListener('change', () => h.onGraphics({ [key]: el.checked }));
+      } else {
+        el.addEventListener('input', () => h.onGraphics({ [key]: Number(el.value) }));
+      }
     }
 
     // ── MAP SETTINGS ──
@@ -930,8 +1036,8 @@ export class EditPanels {
       typeRural = document.createElement('input');
     }
 
-    // ── TERRAIN ──
-    const tpBody = this.bodyEl('map', 'terrain');
+    // ── TERRAIN (S27 D16: rides the TERRAIN panel) ──
+    const tpBody = this.bodyEl('terrain', 'terrain');
     const tp = new Map<string, HTMLInputElement>();
     // S17 (D1/D2): model toggle + preset packs + field knob rows.
     const tpField = new Map<string, HTMLInputElement>();
@@ -1018,8 +1124,8 @@ export class EditPanels {
       sculptCb = document.createElement('input');
     }
 
-    // ── TEXTURES (S24 D13): the ground-texture layer list ──
-    const texBody = this.bodyEl('map', 'textures');
+    // ── TEXTURES (S24 D13): the ground-texture layer list (S27: TERRAIN panel) ──
+    const texBody = this.bodyEl('terrain', 'textures');
     if (texBody) {
       texBody.innerHTML = `
         <div data-tex-list></div>
@@ -1075,8 +1181,9 @@ export class EditPanels {
       this.rebuildTexRows([]);
     }
 
-    // ── ROAD (S20 D7): the generator's knobs + presets + generate ──
-    const rdBody = this.bodyEl('map', 'road');
+    // ── TRACK (S20 D7): the generator's knobs + presets + generate
+    //    (S27 D16: the ROAD section rides the TRACK panel) ──
+    const rdBody = this.bodyEl('track', 'track');
     const rd = new Map<string, HTMLInputElement | HTMLSelectElement>();
     let rdLoop: HTMLInputElement;
     if (rdBody) {
