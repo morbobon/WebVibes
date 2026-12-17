@@ -71,6 +71,9 @@ export class ItemLayer {
 
   /** Selection changed (null = deselected). main.ts syncs the panel. */
   onSelectionChange: ((id: string | null) => void) | null = null;
+  /** Operator 2026-12-17: a canvas click that missed items AND dressing —
+   *  main's world-pick router takes it (kit / road / terrain selection). */
+  onEmptyPick: ((e: PointerEvent) => void) | null = null;
   /** Any record/scene mutation (add/remove/transform/clone/commit/setItems). */
   onChange: (() => void) | null = null;
   /** S16 (D5): dressing selection changed (null = deselected) — main.ts
@@ -107,6 +110,11 @@ export class ItemLayer {
 
   // Ghost-move state (§3.11).
   private state: GhostState = 'idle';
+  /** Operator 2026-12-17: origin of a pending empty-canvas world pick —
+   *  pointerdown records it; pointerup fires main's router only for a
+   *  stationary press (4 px = editorCam's click/drag line), so a drag-look
+   *  never changes the selection or opens panels mid-drag. */
+  private worldPickAt: { x: number; y: number } | null = null;
   private ghostId: string | null = null;
   /** S16 (D5): which selection the ghost drags — dressing ghosts ride the
    *  same state machine (commit/cancel paths shared). */
@@ -144,6 +152,9 @@ export class ItemLayer {
   }
 
   get selected(): string | null { return this.selectedId; }
+  /** Operator 2026-12-17: the dressing pick (main clears the world selection
+   *  when the click lands on scatter instead of a kit/road/terrain kind). */
+  get dressingSelected(): string | null { return this.dressingSel; }
   get ghostState(): GhostState { return this.state; }
   get placing(): string | null { return this.placingCatalog; }
   /** Listener-attach observable (EditorCam pattern — S2 review finding 1). */
@@ -201,6 +212,8 @@ export class ItemLayer {
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     this.canvas.removeEventListener('wheel', this.onWheel); // S16 (D12)
+    window.removeEventListener('pointerup', this.onWorldPickUp); // operator 2026-12-17
+    this.worldPickAt = null;
     this.discardGhost();
     this.placingCatalog = null;
     this.dressingSel = null; // S16: dressing selection dies with the state
@@ -762,6 +775,29 @@ export class ItemLayer {
     if (hitItem !== null) { this.select(hitItem); return; } // select() clears dressing
     this.select(null); // miss → deselect both (§3.10)
     this.selectDressing(this.pickDressing(e)); // S16: second ray pass over scatter
+    // Operator 2026-12-17: a press that misses items AND dressing may hand the
+    // event to main's world-pick router (kit pieces / road / terrain) — but
+    // DEFERRED to pointerup: a drag-look that STARTS on empty canvas must not
+    // fire the router (it would open panels mid-drag and shift the columns
+    // under the next click). The 4 px line is editorCam's click/drag split.
+    if (!this.dressingSel) {
+      this.worldPickAt = { x: e.clientX, y: e.clientY };
+      window.removeEventListener('pointerup', this.onWorldPickUp);
+      window.addEventListener('pointerup', this.onWorldPickUp);
+    }
+  };
+
+  /** Operator 2026-12-17: the deferred world-pick fire — a stationary press
+   *  only (≤ 4 px of travel); drag-look, state changes and detach silently
+   *  drop the pending pick. */
+  private readonly onWorldPickUp = (e: PointerEvent): void => {
+    const at = this.worldPickAt;
+    this.worldPickAt = null;
+    if (!at) return;
+    if (!this.attachedFlag || !this.gate()) return;
+    if (this.state !== 'idle' || this.placingCatalog) return;
+    if (Math.hypot(e.clientX - at.x, e.clientY - at.y) > 4) return;
+    this.onEmptyPick?.(e);
   };
 
   /** S16 (D5): second ray pass — the scatter InstancedMeshes (children of the

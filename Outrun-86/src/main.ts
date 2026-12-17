@@ -222,6 +222,9 @@ async function boot(): Promise<void> {
   const kitDocLayer = new KitDocLayer(scene);
   const syncItemPanel = (): void => {
     const rec = itemLayer.getSelectedRecord();
+    // Operator 2026-12-17: an item pick takes over the world selection and
+    // activates its panel — the clicked kind IS the live edit target.
+    if (rec) { clearWorldSel(); editPanels.openSection('properties', 'props'); }
     // S13 (D4): the checkbox shows the EFFECTIVE state — the record's
     // override flag resolved against the catalog default (the panel never
     // imports the catalog; main resolves, the panel renders).
@@ -233,8 +236,15 @@ async function boot(): Promise<void> {
   itemLayer.onSelectionChange = syncItemPanel;
   itemLayer.onChange = syncItemPanel;
   // S16 (D5/D12): dressing selection syncs the compact bar; wheel-rotate and
-  // ghost-commit ride the shared delta writers.
-  itemLayer.onDressingChange = () => syncDressingBar();
+  // ghost-commit ride the shared delta writers. Operator 2026-12-17: a
+  // dressing pick also takes over the world selection.
+  itemLayer.onDressingChange = () => {
+    if (itemLayer.dressingSelected) clearWorldSel();
+    syncDressingBar();
+  };
+  // Operator 2026-12-17: a canvas click that missed items + dressing routes
+  // to the world pick (kit piece / road ribbon / terrain).
+  itemLayer.onEmptyPick = (e) => { routeWorldPick(e); };
   itemLayer.onDressingRotate = (key, delta) => writeDressingRotate(key, delta);
   itemLayer.onDressingMoveCommit = (key, pos) => writeDressingMove(key, pos);
   editPanels.onSectionToggle = (panel, name, open) => {
@@ -1450,6 +1460,93 @@ async function boot(): Promise<void> {
     applyAddKitPiece(kind, k, s.x, s.z, yawDeg);
   };
 
+  // ── Operator 2026-12-17: click-to-select world kinds ─────────────────────
+  // itemLayer owns the item + dressing picks; a canvas click that misses both
+  // hands itself to this router (itemLayer.onEmptyPick): the NEAREST hit over
+  // kit pieces / road ribbon / terrain becomes the active selection and its
+  // panel opens — "click anything, it becomes active and editable". The kit
+  // pick is wheel-rotatable (yaw) and Delete-removable; the road pick rides
+  // the node editor's drag; the terrain pick rides the TERRAIN knobs.
+  let selectedKit = -1;      // index into editDoc.kitPieces (-1 = none)
+  let selectedRoad = false;
+  let selectedTerrain = false;
+  const worldRay = new THREE.Raycaster();
+  const worldNdc = new THREE.Vector2();
+
+  const clearWorldSel = (): void => {
+    if (selectedKit < 0 && !selectedRoad && !selectedTerrain) return;
+    selectedKit = -1;
+    selectedRoad = false;
+    selectedTerrain = false;
+    syncMapNow();
+  };
+
+  const setWorldSel = (kind: 'kit' | 'road' | 'terrain', kitIdx = -1): void => {
+    selectedKit = kind === 'kit' ? kitIdx : -1;
+    selectedRoad = kind === 'road';
+    selectedTerrain = kind === 'terrain';
+    // The picked kind's panel activates (its controls become the live edit).
+    if (kind === 'kit' || kind === 'road') editPanels.openSection('track', 'track');
+    if (kind === 'terrain') editPanels.openSection('terrain', 'terrain');
+    syncMapNow();
+  };
+
+  const routeWorldPick = (e: PointerEvent): void => {
+    if (mode !== 'edit' || !editDoc) return;
+    if (document.pointerLockElement) return; // mouse-look owns the pointer (§3.2)
+    const r = kit.renderer.domElement.getBoundingClientRect();
+    worldNdc.set(
+      ((e.clientX - r.left) / r.width) * 2 - 1,
+      -((e.clientY - r.top) / r.height) * 2 + 1,
+    );
+    worldRay.setFromCamera(worldNdc, camera);
+    const targets: THREE.Object3D[] = [...kitDocLayer.root.children];
+    // EVERY road chunk is a pick target — getObjectByName resolves only the
+    // FIRST ribbon, so road clicks on other chunks fell through to the
+    // terrain bed underneath (step29's per-candidate dump proved it).
+    // Hidden roots are skipped: the raycaster ignores .visible, and kit-road
+    // maps stand their ribbon down (the kit network draws the surface).
+    targets.push(...layerRoots(scene, 'road-ribbon').filter((r) => r.visible));
+    targets.push(...layerRoots(scene, 'terrain'));
+    const hits = worldRay.intersectObjects(targets, true);
+    if (hits.length === 0) return; // sky: the selection stands
+    // Kit piece first (they sit above the road/terrain beds): walk the hit up
+    // to its kit-doc child; crosses ride after the pieces in the root.
+    let node: THREE.Object3D | null = hits[0].object;
+    let kitChild: THREE.Object3D | null = null;
+    while (node) {
+      if (node.parent === kitDocLayer.root) { kitChild = node; break; }
+      node = node.parent;
+    }
+    if (kitChild) {
+      const idx = kitDocLayer.root.children.indexOf(kitChild);
+      if (idx >= 0 && idx < kitDocLayer.probe().pieces) { setWorldSel('kit', idx); return; }
+    }
+    node = hits[0].object;
+    while (node) {
+      if (node.name === 'road-ribbon') { setWorldSel('road'); return; }
+      if (node.userData.viewTag === 'terrain') { setWorldSel('terrain'); return; }
+      node = node.parent;
+    }
+  };
+
+  // Operator 2026-12-17: the wheel rotates the picked kit piece (5°/notch,
+  // Shift = 1° fine — the itemLayer D12 discipline). Items/dressing keep
+  // itemLayer's own wheel path (it preventDefaults first when it owns the
+  // selection); nothing selected = the wheel scrolls as before.
+  kit.renderer.domElement.addEventListener('wheel', (e: WheelEvent) => {
+    if (mode !== 'edit' || selectedKit < 0) return;
+    if (document.pointerLockElement) return;
+    const list = editDoc?.kitPieces;
+    const p = list?.[selectedKit];
+    if (!p) { selectedKit = -1; syncMapNow(); return; }
+    e.preventDefault();
+    const step = e.shiftKey ? 1 : 5;
+    p.yawDeg = (p.yawDeg + (e.deltaY < 0 ? step : -step) + 360) % 360;
+    applyKitDoc(editDoc);
+    syncMapNow();
+  }, { passive: false });
+
   // ── S18 (D2): heightmap sculpt brush state ─────────────────────────────────
   // The live grid (extent = spine bbox + 256 m over 128×128 — cell ≈ 10 m on
   // the city); the doc's terrain.sculpt PNG dataURL is the persistence layer —
@@ -1779,8 +1876,13 @@ async function boot(): Promise<void> {
       road: { ...genKnobs },
       // S24 (D13): the TEXTURES section mirrors the doc's layer list.
       textureLayers: editDoc.textureLayers ?? [],
-      // D8: the TRACK section's hybrid readout mirrors the doc's census.
-      kit: { pieces: editDoc.kitPieces?.length ?? 0, crosses: editDoc.crossings?.length ?? 0 },
+      // D8: the TRACK section's hybrid readout mirrors the doc's census +
+      // the world pick (operator 2026-12-17).
+      kit: {
+        pieces: editDoc.kitPieces?.length ?? 0,
+        crosses: editDoc.crossings?.length ?? 0,
+        sel: selectedKit,
+      },
       readout: `${(spine.length / 1000).toFixed(2)} km · ${def.points.length} pts · ${spine.samples.length} samples`,
     });
   };
@@ -2013,13 +2115,15 @@ async function boot(): Promise<void> {
       editPanels.syncViewLayers();
       itemLayer.setItems(editDoc.items); // S4 resume: the doc's items rebuild the layer
       applyKitDoc(editDoc);         // D8: the resumed doc's hybrid layer rebuilds
-      pointerViz.setEnabled(true); // diagnostic: the mouse registers visibly (§F9)
+      // Operator 2026-12-17: the pointer diagnostic stays OFF by default —
+      // F9 still toggles it on for the "does my mouse register?" check.
+      pointerViz.setEnabled(false);
       document.getElementById('hud')!.classList.add('in-edit'); // EDIT button steps left of the panels
       editRingHint = vehicle.sampleIndex;
       mode = 'edit';
     });
   };
-  const exitEdit = (): void => {
+  const exitEdit = (then?: () => void): void => {
     // Symmetric re-entry guard (review finding 1): mode stays 'edit' for the
     // whole 450 ms dip, so a mashed F2/Escape would re-run exitEdit and the
     // dip's busy-skip would fire titleToMenu unmasked + twice.
@@ -2050,9 +2154,26 @@ async function boot(): Promise<void> {
       editPanels.hide();
       pointerViz.setEnabled(false); // the diagnostic rides the edit state (F9 overrides)
       document.getElementById('hud')!.classList.remove('in-edit');
-      titleToMenu();
+      // Operator 2026-12-17: the play path hops straight into the race (then);
+      // the default path re-enters title + attract fleet.
+      if (then) then(); else titleToMenu();
     }); // re-enters title + attract fleet
   };
+
+  /** Operator 2026-12-17: the EDITOR panel's PLAY TRACK — the edited map goes
+   *  live as a quick race: register + save (the race world renders the saved
+   *  doc — D6), swap the spine onto the registered id, then leave edit
+   *  straight into the race (no title hop). */
+  const playTrack = (): void => {
+    if (mode !== 'edit' || !editDoc) return;
+    const id = `${CUSTOM_PREFIX}${editDoc.meta.slug}`;
+    registerDocMap(editDoc); // idempotent per id (TRACKS + title list + dropdown)
+    if (spine.def.id !== id) loadTrack(id, true);
+    saveCurrentMap(); // the slot write = what the race world applies (D6)
+    clearWorldSel();
+    exitEdit(() => { runMode('quickRace'); });
+  };
+  editPanels.wirePlayTrack(() => { playTrack(); });
 
   window.addEventListener('keydown', (e) => {
     if (credits.isOpen) return; // Week 13: the credits overlay owns the keyboard
@@ -2074,6 +2195,13 @@ async function boot(): Promise<void> {
       } else if (!e.repeat && (e.code === 'Delete' || e.code === 'Backspace')) {
         const id = itemLayer.selected;
         if (id) itemLayer.remove(id);
+        // Operator 2026-12-17: Delete also removes the picked kit piece.
+        else if (selectedKit >= 0 && editDoc?.kitPieces) {
+          editDoc.kitPieces.splice(selectedKit, 1);
+          selectedKit = -1;
+          applyKitDoc(editDoc);
+          syncMapNow();
+        }
       }
       return;
     }
@@ -3211,6 +3339,12 @@ async function boot(): Promise<void> {
       },
       /** D8 (hybrid spline↔modular): the doc's placed kit pieces (copies). */
       kitPieces: (): KitPiece[] => (editDoc?.kitPieces ?? []).map((p) => ({ ...p })),
+      /** Operator 2026-12-17: the world-pick router's state — the active kit
+       *  piece index (-1 = none) plus the road/terrain flags. The click tests
+       *  assert picks with it; the TRACK readout mirrors the kit index. */
+      worldSel: (): { kit: number; road: boolean; terrain: boolean } => ({
+        kit: selectedKit, road: selectedRoad, terrain: selectedTerrain,
+      }),
       /** D8 (hybrid): place a modular kit piece — the TRACK panel row and
         *  this hook share the single applier (applyAddKitPiece). */
       addKitPiece: (
@@ -3261,6 +3395,22 @@ async function boot(): Promise<void> {
     /** D8: the hybrid doc layer's census — pieces + crosses rendered and the
       *  root's visibility (the doc-conditional D6 rule). */
     kitDoc: () => kitDocLayer.probe(),
+    /** Operator 2026-12-17 dev hook: world → canvas client coords, so the
+      *  click-router tests aim real mouse clicks at world features. null when
+      *  the point sits behind the camera. */
+    worldToScreen(x: number, y: number, z: number): [number, number] | null {
+      // step12's discipline: force the matrices fresh so a just-set camera
+      // pose projects without waiting for the next rendered frame.
+      camera.updateMatrixWorld();
+      camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+      const v = new THREE.Vector3(x, y, z).project(camera);
+      if (v.z > 1) return null;
+      const r = kit.renderer.domElement.getBoundingClientRect();
+      return [
+        r.left + ((v.x + 1) / 2) * r.width,
+        r.top + ((1 - v.y) / 2) * r.height,
+      ];
+    },
     /** Phase 14 evidence hook: reflection state (effective strength, gate, spine y range). */
     reflectInfo(): { strength: number; gate: number; range: number; ssr: number } {
       return { strength: +reflectStrength.toFixed(2), gate: reflectGate, range: +reflectRange.toFixed(2), ssr: ssrStrength };

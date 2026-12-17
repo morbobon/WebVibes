@@ -38,10 +38,18 @@ try {
   if (entered) {
     const st = await page.evaluate(probe);
     assert(st.panels.length === 6 && st.panels.every((p) => p.visible), 'all six panels shown in edit');
-    // S27 (D16): the column moved LEFT — every panel sits left of center.
-    const leftSide = await page.evaluate(() =>
-      [...document.querySelectorAll('.edit-panel')].every((el) => el.getBoundingClientRect().left < window.innerWidth / 2));
-    assert(leftSide, 'panels sit on the left half of the viewport');
+    // Operator 2026-12-17: TWO columns — EDITOR+MAP sit left of center,
+    // TERRAIN/TRACK/SCENERY/PROPERTIES sit right of center.
+    const sides = await page.evaluate(() => {
+      const half = window.innerWidth / 2;
+      const rect = (id) => document.querySelector(`[data-panel="${id}"]`).getBoundingClientRect();
+      return {
+        left: ['editor', 'map'].every((id) => rect(id).right <= half + 1),
+        right: ['terrain', 'track', 'scenery', 'properties'].every((id) => rect(id).left >= half - 1),
+      };
+    });
+    assert(sides.left, 'EDITOR + MAP sit on the left half of the viewport');
+    assert(sides.right, 'TERRAIN/TRACK/SCENERY/PROPERTIES sit on the right half');
     // 3. All sections start collapsed (no .open, bodies not rendered).
     // 13 = D16's six panels: editor file/view/settings + map title/
     // map-settings/graphics + terrain terrain/textures + track track +

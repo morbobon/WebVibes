@@ -11,7 +11,8 @@
 //               move/down/up counters, pointer-lock state (locked cursors
 //               hide the OS pointer and hand the mouse to mouse-look), and
 //               the drag-look state from editorCam.
-// F9 toggles; main.ts also enables it on enterEdit / disables on exitEdit.
+// F9 toggles; main.ts forces it OFF on enterEdit / exitEdit (operator
+// 2026-12-17: the diagnostic is opt-in, never on by default).
 // Inline styles on purpose (fade.ts pattern): a diagnostic must not require
 // a CSS edit to exist.
 export class PointerViz {

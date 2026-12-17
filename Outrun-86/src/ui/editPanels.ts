@@ -162,8 +162,9 @@ export interface MapView {
   road: GeneratorKnobs;
   /** S24 (D13): the TEXTURES section mirrors the doc's layer list. */
   textureLayers: TextureLayer[];
-  /** D8: the TRACK section's hybrid readout — the doc's kit/cross census. */
-  kit: { pieces: number; crosses: number };
+  /** D8: the TRACK section's hybrid readout — the doc's kit/cross census
+   *  plus the picked kit piece's index (-1 = none). */
+  kit: { pieces: number; crosses: number; sel: number };
   readout: string;
 }
 
@@ -312,19 +313,26 @@ export class EditPanels {
     // S10 (§3.5 / build-plan review finding 1): the map dropdown rides ABOVE
     // the Editor panel's sections — the "maps chosen freely" control.
     this.root.innerHTML =
+      // Operator 2026-12-17: two columns — EDITOR + MAP on the LEFT,
+      // TERRAIN / TRACK / SCENERY / PROPERTIES on the RIGHT.
+      `<div class="edit-col" data-col="left">` +
       panel('editor', 'EDITOR', `
         <div class="edit-map-row">
           <span class="edit-map-label">MAP</span>
           <select class="edit-map-select" data-map-select
             title="Switch the edited map (built-ins + registered customs)"></select>
+        </div>
+        <div class="edit-map-row">
+          <button data-play-track title="Save the session doc and race the track as it stands">▶ PLAY TRACK</button>
         </div>`) +
       panel('map', 'MAP') +
-      // S27 (D16): the old MAP column splits — terrain, track, scenery and
-      // properties ride the same left column beneath MAP.
+      `</div>` +
+      `<div class="edit-col" data-col="right">` +
       panel('terrain', 'TERRAIN') +
       panel('track', 'TRACK') +
       panel('scenery', 'SCENERY') +
       panel('properties', 'PROPERTIES') +
+      `</div>` +
       // Persistent controls line (operator 2026-12-16: mouse input felt dead
       // in edit mode — mouse-look hid behind the X key with no on-screen cue).
       // Fixed-position child: escapes the right column, rides the root's
@@ -386,11 +394,31 @@ export class EditPanels {
   }
   get visible(): boolean { return this.root.classList.contains('show'); }
 
+  /** Operator 2026-12-17: open one section by panel + name (the world-pick
+   *  router activates the picked kind's panel). Idempotent; the head-click
+   *  toggle discipline and the onSectionToggle notification ride with it. */
+  openSection(panel: EditPanelId, name: string): void {
+    const head = this.root.querySelector(
+      `[data-panel="${panel}"] [data-head="${name}"]`,
+    ) as HTMLElement | null;
+    const sec = head?.closest('.edit-section');
+    if (sec && !sec.classList.contains('open')) {
+      sec.classList.add('open');
+      this.onSectionToggle?.(panel, name, true);
+    }
+  }
+
   // ── Map dropdown (build plan S10; plan §3.5 "maps chosen freely") ─────────
   // Options = main's provider list (built-in menu tracks + registered
   // customs). Rebuilt on show() (§8 discipline — the catalog dropdown's
   // twin) and on every syncMapSelect; a programmatic .value write fires no
   // events, so the panel and main never ping-pong.
+
+  /** Operator 2026-12-17: bind the EDITOR panel's PLAY TRACK button. */
+  wirePlayTrack(onPlay: () => void): void {
+    this.root.querySelector('[data-play-track]')
+      ?.addEventListener('click', onPlay);
+  }
 
   /** Wire the dropdown: provider = the id list, onSelect = main's selectMap. */
   wireMapSelect(provider: () => string[], onSelect: (id: string) => void): void {
@@ -1354,8 +1382,9 @@ export class EditPanels {
         el.value = String(v);
       }
     }
-    // D8: the hybrid readout mirrors the doc's kit/cross census.
-    els.d8Readout.textContent = `${view.kit.pieces} kit · ${view.kit.crosses} cross`;
+    // D8: the hybrid readout mirrors the doc's kit/cross census + the pick.
+    els.d8Readout.textContent = `${view.kit.pieces} kit · ${view.kit.crosses} cross` +
+      (view.kit.sel >= 0 ? ` · sel #${view.kit.sel}` : '');
     // S24 (D13): the TEXTURES rows mirror the doc's layer list (the builder
     // is null when the section body was absent — the census fallback).
     this.rebuildTexRows?.(view.textureLayers);

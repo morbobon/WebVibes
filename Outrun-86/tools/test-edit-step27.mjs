@@ -3,7 +3,8 @@
 // Contracts (plan §S27 / D16):
 //   1. panel census = 6 (MAP / TERRAIN / TRACK / SCENERY / PROPERTIES +
 //      EDITOR) with the D16 section lists;
-//   2. the column sits LEFT of center; the controls hint mirrors bottom-RIGHT;
+//   2. TWO columns (operator 2026-12-17): EDITOR+MAP left of center, the rest
+//      right of center; the controls legend sits bottom-CENTER;
 //   3. real-mouse clicks reach the moved controls (S12 discipline): add an
 //      item from SCENERY, transform it from PROPERTIES, toggle a map setting
 //      from MAP/Configuration, touch a TERRAIN knob;
@@ -52,14 +53,22 @@ try {
         `panel ${id} sections = ${want.join('/')} (got ${got.join('/') || 'none'})`);
     }
 
-    // ── 2. Geometry: column left, hint right. ─────────────────────────────
+    // ── 2. Geometry: two columns (left: editor+map, right: the rest),
+    //       legend bottom-center. ──────────────────────────────────────────
     const geo = await page.evaluate(() => {
-      const root = document.querySelector('.edit-panels').getBoundingClientRect();
+      const half = window.innerWidth / 2;
+      const rect = (id) => document.querySelector(`[data-panel="${id}"]`).getBoundingClientRect();
       const hint = document.querySelector('.edit-controls-hint').getBoundingClientRect();
-      return { rootLeft: root.left, half: window.innerWidth / 2, hintLeft: hint.left };
+      return {
+        half,
+        left: ['editor', 'map'].every((id) => rect(id).right <= half + 1),
+        right: ['terrain', 'track', 'scenery', 'properties'].every((id) => rect(id).left >= half - 1),
+        hintSpansCenter: hint.left < half && hint.left + hint.width > half,
+      };
     });
-    assert(geo.rootLeft < geo.half, `editor column sits left of center (rootLeft ${geo.rootLeft.toFixed(0)})`);
-    assert(geo.hintLeft > geo.half, `controls hint mirrors bottom-right (hintLeft ${geo.hintLeft.toFixed(0)})`);
+    assert(geo.left, 'EDITOR + MAP column sits left of center');
+    assert(geo.right, 'TERRAIN/TRACK/SCENERY/PROPERTIES column sits right of center');
+    assert(geo.hintSpansCenter, `controls legend sits bottom-center (half ${geo.half})`);
 
     // ── 3a. SCENERY: Add arms placement; canvas click places. ─────────────
     await page.evaluate(() => {

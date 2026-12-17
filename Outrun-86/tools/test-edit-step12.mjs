@@ -127,8 +127,12 @@ try {
     'a movement-free click does not turn the view');
 
   // ── item layer, end to end with the real mouse ──
+  // (Operator 2026-12-17: the world-pick router can leave a section open from
+  // an earlier canvas click, so the column may be scrolled — every coordinate
+  // click scrolls its target into view first, exactly what a user does.)
   const head = await page.evaluate(() => {
     const el = document.querySelector('[data-panel="scenery"] [data-head="item"]');
+    el.scrollIntoView({ block: 'nearest' });
     const r = el.getBoundingClientRect();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   });
@@ -140,6 +144,7 @@ try {
     const ap = document.querySelector('[data-item-autoplace]');
     if (ap) ap.checked = false; // manual path: the canvas click places
     const btn = document.querySelector('[data-item-add]');
+    btn.scrollIntoView({ block: 'nearest' });
     const r = btn.getBoundingClientRect();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   });
