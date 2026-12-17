@@ -30,6 +30,10 @@ export interface ItemPanelHandlers {
     /** S13 (D4): physics-body override for the selection. */
     collider?: boolean;
   }): void;
+  /** S16 (D5): compact dressing-bar actions on the selected scatter key. */
+  onDressingMove(): void;
+  onDressingDelete(): void;
+  onDressingRestore(): void;
 }
 
 /** The selection view the panel needs — structural subset of ItemRecord.
@@ -164,6 +168,12 @@ export class EditPanels {
 
   private readonly root: HTMLDivElement;
   private readonly hintEl: HTMLDivElement;
+  // S16 (D5): compact dressing bar (root-level fixed children).
+  private readonly dressingBarEl: HTMLDivElement;
+  private readonly dressingKeyEl: HTMLSpanElement;
+  private readonly dressingMoveEl: HTMLButtonElement;
+  private readonly dressingDeleteEl: HTMLButtonElement;
+  private readonly dressingRestoreEl: HTMLButtonElement;
   private hintTimer = 0;
   private itemHandlers: ItemPanelHandlers | null = null;
   private itemEls: ItemEls | null = null;
@@ -234,11 +244,24 @@ export class EditPanels {
       // in edit mode — mouse-look hid behind the X key with no on-screen cue).
       // Fixed-position child: escapes the right column, rides the root's
       // display:none/show gate so it only exists in edit mode.
-      `<div class="edit-controls-hint">WASD fly · X mouse look · drag LMB/RMB look · click pick/place · RMB cancel</div>` +
+      `<div class="edit-controls-hint">WASD fly · X mouse look · drag LMB/RMB look · click pick/place · RMB cancel · wheel rotates selection</div>` +
+      // S16 (D5): compact dressing bar (Move / Delete / Restore) — fixed
+      // child like the hint line: rides the root's edit-mode gate.
+      `<div class="edit-dressing-bar" data-dressing-bar hidden>` +
+        `<span data-dressing-key></span>` +
+        `<button data-dressing-move title="Drag the dressing with the ghost">Move</button>` +
+        `<button data-dressing-delete title="Write a removed delta over the scatter">Delete</button>` +
+        `<button data-dressing-restore title="Clear the delta over this key">Restore</button>` +
+      `</div>` +
       `<div class="edit-hint" data-hint></div>`;
     document.body.appendChild(this.root);
     this.hintEl = this.root.querySelector('[data-hint]') as HTMLDivElement;
     this.mapSelEl = this.root.querySelector('[data-map-select]') as HTMLSelectElement;
+    this.dressingBarEl = this.root.querySelector('[data-dressing-bar]') as HTMLDivElement;
+    this.dressingKeyEl = this.root.querySelector('[data-dressing-key]') as HTMLSpanElement;
+    this.dressingMoveEl = this.root.querySelector('[data-dressing-move]') as HTMLButtonElement;
+    this.dressingDeleteEl = this.root.querySelector('[data-dressing-delete]') as HTMLButtonElement;
+    this.dressingRestoreEl = this.root.querySelector('[data-dressing-restore]') as HTMLButtonElement;
 
     // Section headers toggle their section's .open class (collapsed by default).
     this.root.addEventListener('click', (e) => {
@@ -373,6 +396,16 @@ export class EditPanels {
   }
 
   /** Transient hint popup (S6 clone hint, S7 "no space found", …). */
+  /** S16 (D5): show/hide the compact dressing bar. `removed` swaps Delete
+   *  for Restore (the key carries a removed delta). null hides the bar. */
+  setDressingSelection(key: string | null, removed: boolean): void {
+    this.dressingBarEl.hidden = key === null;
+    if (key === null) return;
+    this.dressingKeyEl.textContent = key;
+    this.dressingDeleteEl.hidden = removed;
+    this.dressingRestoreEl.hidden = !removed;
+  }
+
   showHint(msg: string): void {
     this.hintEl.textContent = msg;
     this.hintEl.classList.add('show');
@@ -424,9 +457,10 @@ export class EditPanels {
       </div>
       <!-- Operator 2026-12-16: clicking the visible scenery and getting
            nothing read as a broken editor — say what is selectable. -->
-      <div class="edit-item-note">Click a placed item in the world to select it —
-        Clone/Move light up on selection. Track dressing (scenery) is not an
-        item yet: it lives in the track, not in the map doc.</div>
+      <div class="edit-item-note">Click a placed item or a track tree/rock to
+        select it — Clone/Move light up on item selection; a selected dressing
+        instance shows the compact bar (Move / Delete / Restore), and the wheel
+        over any selection rotates it (Shift = 1° fine).</div>
       <div class="edit-item-row">
         <label><input type="checkbox" data-item-snap checked> Snap to terrain</label>
         <!-- S13 (D4): per-item physics-body override. The checkbox shows the
@@ -473,6 +507,11 @@ export class EditPanels {
     els.autoplace.addEventListener('change', () => this.syncAddLabel());
     els.cloneBtn.addEventListener('click', () => h.onClone());
     els.moveBtn.addEventListener('click', () => h.onMove());
+    // S16 (D5): the compact bar rides the root, but its handlers come from
+    // the same panel wiring object.
+    this.dressingMoveEl.addEventListener('click', () => h.onDressingMove());
+    this.dressingDeleteEl.addEventListener('click', () => h.onDressingDelete());
+    this.dressingRestoreEl.addEventListener('click', () => h.onDressingRestore());
     els.snapCb.addEventListener('change', () => h.onTransform({ snapTerrain: els.snapCb.checked }));
     els.colliderCb.addEventListener('change', () => h.onTransform({ collider: els.colliderCb.checked }));
     els.rotInputs.forEach((sl, i) => sl.addEventListener('input', () => {

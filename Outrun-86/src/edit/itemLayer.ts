@@ -28,6 +28,7 @@ import type { PhysicsWorld } from '../physics/world';
 import type { CatalogTemplate, ItemCatalog } from './itemCatalog';
 import type { ItemNormal, ItemRecord } from './mapDoc';
 import { ItemColliderSync, type ColliderItemView } from './itemColliders';
+import { dressingGhostSource, dressingKeyOf } from '../world/dressing'; // S16 (D5)
 
 const r2 = (v: number): number => Math.round(v * 100) / 100; // §3.12 write-time rounding
 const RAD = Math.PI / 180;
@@ -72,6 +73,14 @@ export class ItemLayer {
   onSelectionChange: ((id: string | null) => void) | null = null;
   /** Any record/scene mutation (add/remove/transform/clone/commit/setItems). */
   onChange: (() => void) | null = null;
+  /** S16 (D5): dressing selection changed (null = deselected) — main.ts
+   *  syncs the compact bar. */
+  onDressingChange: ((key: string | null) => void) | null = null;
+  /** S16 (D12): wheel-rotate step for the selected dressing (rad, world Y) —
+   *  main.ts writes the delta over the scatter. */
+  onDressingRotate: ((key: string, deltaRad: number) => void) | null = null;
+  /** S16 (D5): ghost-move commit for the selected dressing (world position). */
+  onDressingMoveCommit: ((key: string, pos: [number, number, number]) => void) | null = null;
 
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
@@ -85,6 +94,9 @@ export class ItemLayer {
   private readonly order: string[] = [];
   private nextId = 1;
   private selectedId: string | null = null;
+  /** S16 (D5): the selected dressing key — mutually exclusive with the item
+   *  selection; the compact bar and the D12 wheel-rotate read it. */
+  private dressingSel: string | null = null;
   private attachedFlag = false;
   private hint = 0; // spine window hint for seating (moving-window discipline)
   /** S13 (D4): static Rapier bodies for the placed items. Attached once via
@@ -96,6 +108,9 @@ export class ItemLayer {
   // Ghost-move state (§3.11).
   private state: GhostState = 'idle';
   private ghostId: string | null = null;
+  /** S16 (D5): which selection the ghost drags — dressing ghosts ride the
+   *  same state machine (commit/cancel paths shared). */
+  private ghostKind: 'item' | 'dressing' = 'item';
   private ghostObj: THREE.Object3D | null = null;
   private readonly ghostPos = new THREE.Vector3();
 
@@ -176,6 +191,7 @@ export class ItemLayer {
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('contextmenu', this.onContextMenu);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false }); // S16 (D12)
   }
 
   exit(): void {
@@ -184,8 +200,11 @@ export class ItemLayer {
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.canvas.removeEventListener('wheel', this.onWheel); // S16 (D12)
     this.discardGhost();
     this.placingCatalog = null;
+    this.dressingSel = null; // S16: dressing selection dies with the state
+    this.onDressingChange?.(null); // the bar hides with it
     this.select(null);
     this.clearItems(); // session items die with the state (same rule as editDoc)
     this.root.visible = false;
@@ -381,8 +400,24 @@ export class ItemLayer {
     if (id !== null && !this.entries.has(id)) throw new Error(`unknown item: ${id}`);
     if (this.selectedId === id) return;
     this.selectedId = id;
+    // S16 (D5): item and dressing selection are mutually exclusive.
+    if (id !== null && this.dressingSel !== null) {
+      this.dressingSel = null;
+      this.onDressingChange?.(null);
+    }
     this.onSelectionChange?.(id);
   }
+
+  /** S16 (D5): dressing selection (key from the scatter registry). Mutually
+   *  exclusive with the item selection; null deselects. */
+  selectDressing(key: string | null): void {
+    if (this.dressingSel === key) return;
+    this.dressingSel = key;
+    if (key !== null && this.selectedId !== null) this.select(null);
+    this.onDressingChange?.(key);
+  }
+
+  getSelectedDressing(): string | null { return this.dressingSel; }
 
   /** §3.9 rejection sampler: golden-angle candidate ring at
    *  footprintA + footprintB + 2 m, expanding spiral while every candidate
@@ -519,6 +554,7 @@ export class ItemLayer {
     g.scale.copy(e.obj.scale);
     this.ghostObj = g;
     this.ghostId = e.rec.id;
+    this.ghostKind = 'item';
     this.state = 'moving';
     this.scene.add(g); // NOT root: root.children stays the item set (leak probe)
     // The test seam: with `pos`, the ghost jumps there immediately — in BOTH
@@ -527,8 +563,54 @@ export class ItemLayer {
     return true;
   }
 
+  /** S16 (D5): drag the selected dressing instance with the ghost — a plain
+   *  mesh clone of the instance geometry at the instance's world transform
+   *  (chunk groups carry no transform, so instance matrices are world). The
+   *  commit writes a moved delta through main's doc writer. */
+  moveDressingSelected(): boolean {
+    if (!this.dressingSel) return false;
+    if (this.state === 'moving' && this.ghostKind === 'dressing') {
+      this.ghostTo(this.ghostPos.x, this.ghostPos.z);
+      return true;
+    }
+    const src = dressingGhostSource(this.dressingSel);
+    if (!src) return false;
+    this.discardGhost();
+    const fix = (mat: THREE.Material): THREE.Material => {
+      const gm = mat.clone();
+      gm.transparent = true;
+      gm.opacity = GHOST_OPACITY;
+      return gm;
+    };
+    const g = new THREE.Mesh(
+      src.geometry,
+      Array.isArray(src.material) ? src.material.map(fix) : fix(src.material),
+    );
+    g.name = 'ghost';
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    src.matrix.decompose(pos, quat, scale);
+    g.position.copy(pos);
+    g.quaternion.copy(quat);
+    g.scale.copy(scale);
+    this.ghostObj = g;
+    this.ghostId = this.dressingSel;
+    this.ghostKind = 'dressing';
+    this.ghostPos.copy(pos);
+    this.state = 'moving';
+    this.scene.add(g); // NOT root: root.children stays the item set (leak probe)
+    return true;
+  }
+
   private ghostTo(x: number, z: number): void {
     if (!this.ghostObj || !this.ghostId) return;
+    if (this.ghostKind === 'dressing') {
+      // horizontal drag at the instance's own seated height
+      this.ghostPos.set(r2(x), this.ghostPos.y, r2(z));
+      this.ghostObj.position.copy(this.ghostPos);
+      return;
+    }
     const e = this.entries.get(this.ghostId);
     if (!e) return;
     // Snap-terrain items ride the seated surface; free items keep their y
@@ -541,6 +623,14 @@ export class ItemLayer {
   /** Left-click commit (§3.11): the original moves to the ghost pos. */
   commitMove(): void {
     if (this.state !== 'moving' || !this.ghostId) return;
+    if (this.ghostKind === 'dressing') {
+      // S16 (D5): the ghost pos becomes a moved delta over the scatter.
+      const key = this.ghostId;
+      const pos: [number, number, number] = [this.ghostPos.x, this.ghostPos.y, this.ghostPos.z];
+      this.discardGhost();
+      this.onDressingMoveCommit?.(key, pos);
+      return;
+    }
     const e = this.entries.get(this.ghostId);
     if (e) {
       e.rec.position = [this.ghostPos.x, this.ghostPos.y, this.ghostPos.z];
@@ -668,8 +758,31 @@ export class ItemLayer {
       return;
     }
     if (this.state === 'moving') { this.commitMove(); return; } // left-click commits
-    this.select(this.pickItem(e)); // miss → deselect (§3.10)
+    const hitItem = this.pickItem(e);
+    if (hitItem !== null) { this.select(hitItem); return; } // select() clears dressing
+    this.select(null); // miss → deselect both (§3.10)
+    this.selectDressing(this.pickDressing(e)); // S16: second ray pass over scatter
   };
+
+  /** S16 (D5): second ray pass — the scatter InstancedMeshes (children of the
+   *  'vegetation' groups). Removed instances carry degenerate matrices, so
+   *  the ray cannot hit them: deleted dressing stays deleted. */
+  private pickDressing(e: PointerEvent): string | null {
+    if (!this.rayAt(e)) return null;
+    const meshes: THREE.InstancedMesh[] = [];
+    this.scene.traverse((o) => {
+      if (o.name !== 'vegetation') return;
+      for (const c of o.children) if (c instanceof THREE.InstancedMesh) meshes.push(c);
+    });
+    if (meshes.length === 0) return null;
+    const hits = this.ray.intersectObjects(meshes, false);
+    for (const h of hits) {
+      if (h.instanceId === undefined || h.instanceId === null) continue;
+      const key = dressingKeyOf(h.object as THREE.InstancedMesh, h.instanceId);
+      if (key) return key;
+    }
+    return null;
+  }
 
   private readonly onPointerMove = (e: PointerEvent): void => {
     if (!this.attachedFlag || this.state !== 'moving') return;
@@ -686,4 +799,28 @@ export class ItemLayer {
       this.disarmPlace();
     }
   };
+
+  /** S16 (D12): wheel over the canvas with a selection rotates it around
+   *  world Y — 5°/notch, Shift = 1° fine. Items rotate through transform()
+   *  (degrees); dressing routes through main's delta writer (radians). */
+  private readonly onWheel = (e: WheelEvent): void => {
+    if (!this.attachedFlag || !this.gate()) return;
+    if (this.state === 'moving') return; // ghost drag owns the pointer
+    const deg = (e.deltaY < 0 ? WHEEL_STEP_DEG : -WHEEL_STEP_DEG) * (e.shiftKey ? WHEEL_FINE_DEG / WHEEL_STEP_DEG : 1);
+    if (this.selectedId) {
+      const rec = this.entries.get(this.selectedId)!.rec;
+      this.transform(this.selectedId, {
+        rotation: [rec.rotation[0], rec.rotation[1] + deg, rec.rotation[2]],
+      });
+    } else if (this.dressingSel) {
+      this.onDressingRotate?.(this.dressingSel, deg * Math.PI / 180);
+    } else {
+      return; // nothing selected: the wheel keeps scrolling
+    }
+    e.preventDefault();
+  };
 }
+
+// D12 wheel-rotate steps (degrees per notch).
+const WHEEL_STEP_DEG = 5;
+const WHEEL_FINE_DEG = 1;

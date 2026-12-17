@@ -84,6 +84,17 @@
     color: #9aa4b5; font-size: 11px; letter-spacing: 0.08em;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); pointer-events: none;
   }
+  /* S16 (D5): compact dressing bar — floats over the canvas bottom-center
+     while a scatter instance is selected (a bar: pointer-events auto). */
+  .edit-dressing-bar {
+    position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%);
+    display: flex; gap: 6px; align-items: center;
+    color: #9aa4b5; font-size: 11px; letter-spacing: 0.06em;
+    background: rgba(8, 10, 16, 0.92); border: 1px solid #2a3140;
+    border-radius: 4px; padding: 5px 10px; pointer-events: auto;
+  }
+  .edit-dressing-bar[hidden] { display: none; }
+  .edit-dressing-bar span { color: #59ffc2; }
   .edit-section { border-top: 1px solid #1c2230; }
   .edit-section-head {
     cursor: pointer; padding: 5px 2px; font-size: 11px; letter-spacing: 0.16em;

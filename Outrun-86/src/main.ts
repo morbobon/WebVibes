@@ -19,7 +19,7 @@ import { buildRoadSignsChunk, loadRoadSigns } from './world/roadSigns';
 import { buildVegetationChunk, updateWind } from './world/vegetation'; // phase 18 ×~44 scatter + wind
 import {
   applyDressingDeltas, dressingCensus, dressingKeys, dressingPosition, dressingPositionHash,
-  emptyDressingEdits, registerChunkKeys, unregisterChunk, type DressingEdits,
+  dressingRotY, emptyDressingEdits, registerChunkKeys, unregisterChunk, type DressingEdits,
 } from './world/dressing'; // S15 (D5): dressing override layer
 import { updateOcean } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
@@ -198,12 +198,57 @@ async function boot(): Promise<void> {
   };
   itemLayer.onSelectionChange = syncItemPanel;
   itemLayer.onChange = syncItemPanel;
+  // S16 (D5/D12): dressing selection syncs the compact bar; wheel-rotate and
+  // ghost-commit ride the shared delta writers.
+  itemLayer.onDressingChange = () => syncDressingBar();
+  itemLayer.onDressingRotate = (key, delta) => writeDressingRotate(key, delta);
+  itemLayer.onDressingMoveCommit = (key, pos) => writeDressingMove(key, pos);
   editPanels.onSectionToggle = (panel, name, open) => {
     // §8: the catalog dropdown rebuilds when the ITEM section opens —
     // late-resolving banks simply show up on the next rebuild. S11: the
     // FILE section's slot list follows the same discipline.
     if (panel === 'map' && name === 'item' && open) editPanels.refreshItemCatalog();
     if (panel === 'editor' && name === 'file' && open) editPanels.refreshSlotList();
+  };
+  // ── S16 (D5): dressing delta writers — shared by the editor hooks, the
+  // compact bar and the layer callbacks. Every write re-applies the deltas
+  // (idempotent global rewrite) and resyncs the bar's Delete/Restore face.
+  const syncDressingBar = (): void => {
+    const key = itemLayer.getSelectedDressing();
+    const removed = key !== null
+      ? (editDoc?.dressingEdits.removed.includes(key) ?? false)
+      : false;
+    editPanels.setDressingSelection(key, removed);
+  };
+  const writeDressingRemove = (key: string): void => {
+    if (!editDoc) return;
+    const ed = editDoc.dressingEdits;
+    if (!ed.removed.includes(key)) ed.removed.push(key);
+    applyDressingDeltas(ed);
+    syncDressingBar();
+  };
+  const writeDressingRestore = (key: string): void => {
+    if (!editDoc) return;
+    const ed = editDoc.dressingEdits;
+    ed.removed = ed.removed.filter((k) => k !== key);
+    ed.moved = ed.moved.filter((m) => m.key !== key);
+    applyDressingDeltas(ed);
+    syncDressingBar();
+  };
+  const writeDressingMove = (key: string, pos: [number, number, number]): void => {
+    if (!editDoc) return;
+    const ed = editDoc.dressingEdits;
+    const mv = ed.moved.find((m) => m.key === key);
+    if (mv) mv.position = pos; else ed.moved.push({ key, position: pos });
+    applyDressingDeltas(ed);
+  };
+  const writeDressingRotate = (key: string, deltaRad: number): void => {
+    if (!editDoc) return;
+    const ed = editDoc.dressingEdits;
+    const mv = ed.moved.find((m) => m.key === key);
+    const cur = mv?.rotY ?? 0;
+    if (mv) mv.rotY = cur + deltaRad; else ed.moved.push({ key, rotY: deltaRad });
+    applyDressingDeltas(ed);
   };
   editPanels.wireItemSection({
     catalogEntries: () =>
@@ -233,6 +278,21 @@ async function boot(): Promise<void> {
     onTransform: (patch) => {
       const id = itemLayer.selected;
       if (id) itemLayer.transform(id, patch);
+    },
+    // S16 (D5): compact bar actions on the selected dressing key.
+    onDressingMove: () => {
+      if (!itemLayer.moveDressingSelected()) {
+        editPanels.showHint('Select a dressing instance to move');
+      }
+    },
+    onDressingDelete: () => {
+      const k = itemLayer.getSelectedDressing();
+      if (k) writeDressingRemove(k);
+      else editPanels.showHint('Select a dressing instance to delete');
+    },
+    onDressingRestore: () => {
+      const k = itemLayer.getSelectedDressing();
+      if (k) writeDressingRestore(k);
     },
   });
   // Edit mode (S8): the SETTINGS section — every handler is a session-only
@@ -2200,25 +2260,18 @@ async function boot(): Promise<void> {
       dressingKeys: (): string[] => dressingKeys(),
       dressingPosition: (key: string): [number, number, number] | null => dressingPosition(key),
       dressingPositionHash: (): string => dressingPositionHash(),
-      removeDressing: (key: string): void => {
-        if (!editDoc) return;
-        const ed = editDoc.dressingEdits;
-        if (!ed.removed.includes(key)) ed.removed.push(key);
-        applyDressingDeltas(ed);
-      },
-      restoreDressing: (key: string): void => {
-        if (!editDoc) return;
-        const ed = editDoc.dressingEdits;
-        ed.removed = ed.removed.filter((k) => k !== key);
-        ed.moved = ed.moved.filter((m) => m.key !== key);
-        applyDressingDeltas(ed);
-      },
-      moveDressing: (key: string, pos: [number, number, number]): void => {
-        if (!editDoc) return;
-        const ed = editDoc.dressingEdits;
-        const mv = ed.moved.find((m) => m.key === key);
-        if (mv) mv.position = pos; else ed.moved.push({ key, position: pos });
-        applyDressingDeltas(ed);
+      removeDressing: (key: string): void => { writeDressingRemove(key); },
+      restoreDressing: (key: string): void => { writeDressingRestore(key); },
+      moveDressing: (key: string, pos: [number, number, number]): void => { writeDressingMove(key, pos); },
+      /** S16 (D5/D12): dressing selection + wheel-rotate readout. */
+      selectDressing: (key: string | null): void => { itemLayer.selectDressing(key); },
+      selectedDressingKey: (): string | null => itemLayer.getSelectedDressing(),
+      dressingRotY: (key: string): number | null => dressingRotY(key),
+      /** S16 (D12): the doc's rotY override for a key (rad, 0 when unset) —
+       *  the exact per-notch wheel-rotate readout for headless tests. */
+      dressingRotOverride: (key: string): number => {
+        const mv = editDoc?.dressingEdits.moved.find((m) => m.key === key);
+        return mv?.rotY ?? 0;
       },
       select: (id: string | null): void => { itemLayer.select(id); },
       getSelected: (): string | null => itemLayer.selected,

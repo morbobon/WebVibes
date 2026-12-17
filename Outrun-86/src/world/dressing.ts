@@ -91,6 +91,27 @@ export function dressingCensus(): number {
   return n;
 }
 
+/** Reverse lookup: the key registered for one instance of one mesh
+ *  (the S16 dressing pick maps a ray hit back to its key). null = unkeyed. */
+export function dressingKeyOf(mesh: THREE.InstancedMesh, iid: number): string | null {
+  for (const [key, e] of registry) {
+    if (e.mesh === mesh && e.iid === iid) return key;
+  }
+  return null;
+}
+
+/** Ghost source for a live key: the instance's SHARED geometry + material
+ *  (the ghost clones the materials, never the geometry — §3.11 rule) and the
+ *  current world matrix (chunk groups carry no transform, so instance
+ *  matrices are world). null = unknown or removed. */
+export function dressingGhostSource(
+  key: string,
+): { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[]; matrix: THREE.Matrix4 } | null {
+  const e = registry.get(key);
+  if (!e || !isLive(e)) return null;
+  return { geometry: e.mesh.geometry, material: e.mesh.material, matrix: e.cur.clone() };
+}
+
 /** Effective world position of a key; null when unknown or removed. */
 export function dressingPosition(key: string): [number, number, number] | null {
   const e = registry.get(key);
