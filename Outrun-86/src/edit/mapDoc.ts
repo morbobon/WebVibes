@@ -28,6 +28,9 @@ import {
 import {
   parseTextureLayers, type TextureLayer,
 } from '../world/terrainLayers'; // S24 (D13): the ground-texture layer list
+import {
+  parseRoadLayers, type RoadLayer,
+} from '../world/roadLayers'; // S26 (D14): the road-texture layer list (arc-length bands)
 
 export const MAP_FORMAT = 'outrun86.map';
 export const MAP_VERSION = 1;
@@ -117,6 +120,11 @@ export interface MapDoc {
     *  key when the list is empty, and parse maps a missing/garbage list to
     *  absent). Every record is normalizeLayer-shaped (fixed key order). */
   textureLayers?: TextureLayer[];
+  /** S26 (D14): the road-texture layer list — the terrain-layer kit's road
+   *  analogue, but the band axis is the ARC LENGTH along the spine (metres of
+   *  track), not height. Same omit-when-empty discipline: absent/empty = no
+   *  road layers (pre-S26 docs round-trip byte-stable). */
+  roadLayers?: RoadLayer[];
   /** S20 (D7): the road generator's knobs — present = the spine came from
    *  the generator (the track block carries the generated def's points).
    *  Absent = the built-in track def untouched (pre-S20 docs round-trip). */
@@ -338,6 +346,10 @@ export function serialize(doc: MapDoc): string {
     // byte-stable. Absent/empty = pre-S24 docs round-trip clean.
     ...(doc.textureLayers && doc.textureLayers.length
       ? { textureLayers: doc.textureLayers } : {}),
+    // S26 (D14): same omit-when-empty discipline; records are already
+    // normalizeRoadLayer-shaped, so the key order is canonical.
+    ...(doc.roadLayers && doc.roadLayers.length
+      ? { roadLayers: doc.roadLayers } : {}),
     // S20 (D7): the generator knobs serialize through clampKnobs — a fixed
     // key order + clamped values, so save→load is byte-stable.
     ...(doc.road ? { road: clampKnobs(doc.road) } : {}),
@@ -562,6 +574,7 @@ export function parse(json: string, takenSlugs: Set<string>): ParseResult {
     dressingEdits: parseDressingEdits(raw.dressingEdits),
     terrain: parseTerrain(raw.terrain),
     textureLayers: parseTextureLayers(raw.textureLayers),
+    roadLayers: parseRoadLayers(raw.roadLayers),
     road: parseRoad(raw.road),
     kitPieces: parseKitPieces(raw.kitPieces),
     crossings: parseCrossings(raw.crossings),

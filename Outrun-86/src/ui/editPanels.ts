@@ -15,6 +15,7 @@ import { loadSlots, type ItemRecord, type PillarStyle, type ViaductDeckStyle } f
 import { VIEW_LAYERS } from '../edit/viewLayers'; // S22 (D9): the registry drives the VIEW section
 import type { GeneratorKnobs } from '../world/roadGenerator'; // S20 (D7): ROAD section knobs
 import { textureCatalog, type TextureLayer } from '../world/terrainLayers'; // S24 (D13): TEXTURES section
+import { roadCatalog, type RoadLayer } from '../world/roadLayers'; // S26 (D14): ROAD TEXTURES section
 import { MODES } from '../modes/registry';
 
 /** S27 (D16): six panels — the editor column plus the MAP split into
@@ -141,6 +142,11 @@ export interface MapPanelHandlers {
   onTextureAdd(): void;
   onTextureLayerChange(i: number, key: string, value: string | number): void;
   onTextureRemove(i: number): void;
+  /** S26 (D14): the ROAD TEXTURES section — same discipline as the ground
+   *  layers, but the bands are arc-length metres along the spine. */
+  onRoadLayerAdd(): void;
+  onRoadLayerChange(i: number, key: string, value: string | number): void;
+  onRoadLayerRemove(i: number): void;
 }
 
 /** State the Map panel mirrors from main (enterEdit sync + post-rebuild).
@@ -175,6 +181,8 @@ export interface MapView {
   road: GeneratorKnobs;
   /** S24 (D13): the TEXTURES section mirrors the doc's layer list. */
   textureLayers: TextureLayer[];
+  /** S26 (D14): the ROAD TEXTURES section mirrors the doc's road layers. */
+  roadLayers: RoadLayer[];
   /** D8: the TRACK section's hybrid readout — the doc's kit/cross census
    *  plus the picked kit piece's index (-1 = none). */
   kit: { pieces: number; crosses: number; sel: number };
@@ -215,8 +223,12 @@ const SECTIONS: Record<EditPanelId, Array<[string, string]>> = {
     ['textures', 'TEXTURES'],
   ],
   // D16: spline/modular placement, road elevation, loop, generator knobs.
+  // S26 (D14): the road-texture layer list rides the TRACK panel (the band
+  // axis is the track's arc length — the rows belong with the road, not the
+  // terrain's height-band kit).
   track: [
     ['track', 'TRACK'],
+    ['roads', 'ROAD TEXTURES'],
   ],
   // D16: item add controls + backdrop + environment map.
   scenery: [
@@ -307,6 +319,9 @@ export class EditPanels {
   // over the section body + the handlers; syncMap re-invokes it with the
   // doc's layer list (add/remove rebuild, control commits update in place).
   private rebuildTexRows: ((layers: TextureLayer[]) => void) | null = null;
+  /** S26 (D14): the ROAD TEXTURES row builder — wireMapSections closes over
+   *  the handlers; syncMap re-invokes it with the doc's road-layer list. */
+  private rebuildRoadRows: ((layers: RoadLayer[]) => void) | null = null;
   // S10 (Editor panel): the map dropdown — built-ins + registered customs.
   private mapSelEl: HTMLSelectElement | null = null;
   private mapSelProvider: (() => string[]) | null = null;
@@ -1246,6 +1261,61 @@ export class EditPanels {
       this.rebuildTexRows([]);
     }
 
+    // ── ROAD TEXTURES (S26 D14): the road-texture layer list — the terrain
+    //    kit's road analogue; the band axis is the ARC LENGTH along the
+    //    spine (metres of track), not height. ──
+    const roadBody = this.bodyEl('track', 'roads');
+    if (roadBody) {
+      roadBody.innerHTML = `
+        <div data-road-list></div>
+        <div class="edit-item-row"><span>Layers</span>
+          <button data-road-add title="Add a road-texture layer (blended by arc-length band)">Add</button>
+        </div>
+        <div class="edit-item-note">Each layer blends its road texture over the base strip between two arc-length positions (metres of track from the spine start — the same way the ground layers blend by height, but along the length of the track). Variation wobbles the band edges with noise; blend softens the fall-off outside the range; the layer's roughness rides along (packed normal/roughness scans contribute). Visual only — wheel friction still reads the generator's surface zones.</div>`;
+      const roadListEl = roadBody.querySelector('[data-road-list]') as HTMLElement;
+      (roadBody.querySelector('[data-road-add]') as HTMLButtonElement)
+        .addEventListener('click', () => h.onRoadLayerAdd());
+      const catalog = roadCatalog();
+      // Same no-feedback-loop contract as the ground rows: syncMap
+      // re-invokes the builder with the doc's list; programmatic writes
+      // fire no events.
+      this.rebuildRoadRows = (layers: RoadLayer[]): void => {
+        roadListEl.innerHTML = layers.map((l, i) => {
+          const opts = catalog.map((c) =>
+            `<option value="${c.id}"${c.id === l.texture ? ' selected' : ''}>${c.name}</option>`).join('');
+          return `
+          <div class="edit-tex-layer" data-road-layer="${i}">
+            <div class="edit-item-row"><span>Layer ${i + 1}</span>
+              <select data-road="texture">${opts}</select>
+            </div>
+            <div class="edit-item-row"><span>Opacity</span><input type="range" data-road="opacity" min="0" max="1" step="0.05" value="${l.opacity}"></div>
+            <div class="edit-item-row"><span>Start m</span><input type="number" data-road="sLow" step="1" value="${l.sLow}" title="Arc-length metres where the band starts (0 = the spine start)"></div>
+            <div class="edit-item-row"><span>End m</span><input type="number" data-road="sHigh" step="1" value="${l.sHigh}" title="Arc-length metres where the band ends"></div>
+            <div class="edit-item-row"><span>Variation</span><input type="range" data-road="variation" min="0" max="1" step="0.05" value="${l.variation}" title="Smooth-noise wobble on the band edges, as a fraction of the band width"></div>
+            <div class="edit-item-row"><span>Blend m</span><input type="range" data-road="blend" min="0" max="50" step="0.5" value="${l.blend}" title="How softly the opacity falls to zero outside the band"></div>
+            <div class="edit-item-row"><span></span>
+              <button data-road-remove title="Remove this layer">Remove</button>
+            </div>
+          </div>`;
+        }).join('');
+        for (const row of roadListEl.querySelectorAll('[data-road-layer]')) {
+          const i = Number((row as HTMLElement).getAttribute('data-road-layer'));
+          for (const el of row.querySelectorAll('[data-road]')) {
+            const key = (el as HTMLElement).getAttribute('data-road')!;
+            const ctrl = el as HTMLInputElement | HTMLSelectElement;
+            ctrl.addEventListener('change', () => {
+              const v = ctrl instanceof HTMLSelectElement ? ctrl.value : Number(ctrl.value);
+              if (typeof v === 'number' && !Number.isFinite(v)) return; // empty/NaN: keep the current value
+              h.onRoadLayerChange(i, key, v);
+            });
+          }
+          (row.querySelector('[data-road-remove]') as HTMLButtonElement)
+            .addEventListener('click', () => h.onRoadLayerRemove(i));
+        }
+      };
+      this.rebuildRoadRows([]);
+    }
+
     // ── TRACK (S20 D7): the generator's knobs + presets + generate
     //    (S27 D16: the ROAD section rides the TRACK panel) ──
     const rdBody = this.bodyEl('track', 'track');
@@ -1457,6 +1527,8 @@ export class EditPanels {
     // S24 (D13): the TEXTURES rows mirror the doc's layer list (the builder
     // is null when the section body was absent — the census fallback).
     this.rebuildTexRows?.(view.textureLayers);
+    // S26 (D14): the ROAD TEXTURES rows mirror the doc's road layers.
+    this.rebuildRoadRows?.(view.roadLayers);
   }
 }
 

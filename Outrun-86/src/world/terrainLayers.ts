@@ -170,10 +170,13 @@ const s2l = (v: number): number =>
 const l2s = (v: number): number =>
   v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
 
-function buildTexture(entry: TextureCatalogEntry, idx: number): THREE.CanvasTexture {
+/** The house mottle albedo (linear tint × blotch+grain window, sRGB-encoded
+ *  for storage). Shared with the road-layer catalogue (S26) — one recipe. */
+export function buildMottle(
+  r: number, g: number, b: number, seed: number,
+): THREE.CanvasTexture {
   const size = 256;
   const inv = 1 / size;
-  const seed = 0x5442 + idx * 7919; // "TB" tag + per-entry stride
   const nA = valueNoise2D(seed, 64);
   const nB = valueNoise2D(seed + 101, 64);
   const c = document.createElement('canvas');
@@ -184,7 +187,7 @@ function buildTexture(entry: TextureCatalogEntry, idx: number): THREE.CanvasText
   // Linear tint × the house mottle window (same blotch+grain recipe as
   // makeGroundTexture: ≈ [0.85, 1.0]), sRGB-encoded for storage — the sampler
   // decodes back to linear, so the shader mixes in linear albedo.
-  const tl = s2l(entry.r), tg = s2l(entry.g), tb = s2l(entry.b);
+  const tl = s2l(r), tg = s2l(g), tb = s2l(b);
   for (let y = 0; y < size; y++) {
     const v = y * inv;
     for (let x = 0; x < size; x++) {
@@ -205,6 +208,10 @@ function buildTexture(entry: TextureCatalogEntry, idx: number): THREE.CanvasText
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.userData.shared = true; // chunk teardown never disposes it
   return tex;
+}
+
+function buildTexture(entry: TextureCatalogEntry, idx: number): THREE.CanvasTexture {
+  return buildMottle(entry.r, entry.g, entry.b, 0x5442 + idx * 7919); // "TB" tag + stride
 }
 
 /** Shared scanned-map loader: TextureLoader fills asynchronously; on a
@@ -276,8 +283,9 @@ export function layerMapsLoaded(id: string): { albedo: boolean; normal: boolean;
 // ── shared uniform holder (the vegetation.ts idiom) ─────────────────────────
 
 /** White 2×2 for the unused array slots — the shader's loop breaks before
- *  sampling them, but three still binds the whole array. */
-const whiteTex = (() => {
+ *  sampling them, but three still binds the whole array. Shared with the
+ *  road-layer catalogue (S26). */
+export const whiteTex = (() => {
   const t = new THREE.DataTexture(
     new Uint8Array([255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]),
     2, 2,

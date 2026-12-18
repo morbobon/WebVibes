@@ -70,6 +70,11 @@ import {
   applyLayers, defaultLayer, layerMapsLoaded, layerUniforms, normalizeLayer,
   textureCatalog as groundTextureCatalog, TEX_LAYER_MAX, type TextureLayer,
 } from './world/terrainLayers'; // S24 (D13): ground-texture layers
+import {
+  applyRoadLayers, defaultRoadLayer, normalizeRoadLayer, setRoadLayerScale,
+  roadCatalog, roadLayerMapsLoaded, roadLayerUniforms,
+  ROAD_LAYER_MAX, type RoadLayer,
+} from './world/roadLayers'; // S26 (D14): road-texture layers (arc-length bands)
 import { ChaseCam } from './render/cameraRig';
 import { Loop, STEP } from './core/loop';
 import { Input } from './core/input';
@@ -419,6 +424,12 @@ async function boot(): Promise<void> {
       applySetTextureLayer(i, { [key]: value } as Partial<TextureLayer>);
     },
     onTextureRemove: (i) => { applyRemoveTextureLayer(i); },
+    // S26 (D14): the ROAD TEXTURES section — add / per-control commit / remove.
+    onRoadLayerAdd: () => { applyAddRoadLayer(defaultRoadLayer()); },
+    onRoadLayerChange: (i, key, value) => {
+      applySetRoadLayer(i, { [key]: value } as Partial<RoadLayer>);
+    },
+    onRoadLayerRemove: (i) => { applyRemoveRoadLayer(i); },
   });
   // S11: the FILE section — every action routes through main's appliers
   // (single source; the closures bind names declared below, event-time only).
@@ -445,6 +456,10 @@ async function boot(): Promise<void> {
   // Phase 24: the title screen is a view of CITY at sunset (operator) — boot
   // builds the city world first; W/S still cycles every stage track.
   let spine = new TrackSpine(TRACKS.city);
+  // S26 (D14): the boot spine's road-layer scale — the uniform holder's
+  // defaults are generic, so mirror the live spine from frame 1 (the same
+  // discipline rebuildWorld follows; boot builds the ring inline).
+  setRoadLayerScale(spine.length, spine.def.roadWidth);
   // S15 (D5): the dressing deltas the live scatter renders — set by
   // applyWorldDoc (title/race) and enterEdit (session), rewritten into the
   // instance matrices by applyDressingDeltas on every chunk build + edit.
@@ -1752,8 +1767,43 @@ async function boot(): Promise<void> {
     syncMapNow();
   };
 
+  // ── S26 (D14): road texture layers ────────────────────────────────────────
+  /** The doc's road-layer list → the shared shader uniforms. Same discipline
+   *  as the terrain layers: every mutation path and every mode boundary
+   *  routes through here, so the uniforms can never drift from the doc
+   *  (enter/exit mirror it; title/race read the base strip). The band axis
+   *  is the ARC LENGTH along the spine (metres of track), not height. */
+  const mirrorRoadLayerUniforms = (): void => {
+    applyRoadLayers((mode === 'edit' && editDoc) ? editDoc.roadLayers ?? [] : []);
+  };
+  const applyAddRoadLayer = (raw: Partial<RoadLayer>): number => {
+    if (!editDoc || mode !== 'edit') return -1;
+    const layers = editDoc.roadLayers ?? (editDoc.roadLayers = []);
+    if (layers.length >= ROAD_LAYER_MAX) return -1;
+    layers.push(normalizeRoadLayer(raw));
+    applyRoadLayers(layers);
+    syncMapNow();
+    return layers.length - 1;
+  };
+  const applySetRoadLayer = (i: number, patch: Partial<RoadLayer>): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const layers = editDoc.roadLayers ?? [];
+    if (i < 0 || i >= layers.length) return;
+    layers[i] = normalizeRoadLayer({ ...layers[i], ...patch });
+    applyRoadLayers(layers);
+    syncMapNow();
+  };
+  const applyRemoveRoadLayer = (i: number): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const layers = editDoc.roadLayers;
+    if (!layers || i < 0 || i >= layers.length) return;
+    layers.splice(i, 1);
+    applyRoadLayers(layers);
+    syncMapNow();
+  };
+
   /** The S24 diffuse probe: aim a temporary camera straight down at the
-   *  point, hide the occluder layers, drop terrain shadow-receive for the
+   *  point, hide the occluder layers, drop every shadow-receive for the
    *  read (streaming casters make a shadowed read flip — see below), render
    *  the normal composer chain and read the pixel back IN THE SAME TASK —
    *  the drawing buffer is only
@@ -1801,10 +1851,14 @@ async function boot(): Promise<void> {
     // with zero doc edits; sun.castShadow = false froze it). receiveShadow
     // is a UNIFORM (WebGLRenderer uploads it per draw, no program variant),
     // so flipping it is free and the read becomes albedo, not albedo ×
-    // whatever shadow happened to be streaming over the point.
+    // whatever shadow happened to be streaming over the point. S26 (D14):
+    // the drop covers EVERY receiver, not just the terrain-tagged meshes —
+    // the road ribbon rides its own view tag, and the S30 road-layer probe
+    // measured the same streaming flip on it (0.810 ↔ 0.629 lum on an
+    // identical snow state; the far-band read landed at base × 0.38).
     const shadowOff: THREE.Object3D[] = [];
     scene.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh && o.userData.viewTag === 'terrain' && o.receiveShadow) {
+      if ((o as THREE.Mesh).isMesh && o.receiveShadow) {
         shadowOff.push(o);
         o.receiveShadow = false;
       }
@@ -1915,6 +1969,8 @@ async function boot(): Promise<void> {
       road: { ...genKnobs },
       // S24 (D13): the TEXTURES section mirrors the doc's layer list.
       textureLayers: editDoc.textureLayers ?? [],
+      // S26 (D14): the ROAD TEXTURES section mirrors the doc's road layers.
+      roadLayers: editDoc.roadLayers ?? [],
       // D8: the TRACK section's hybrid readout mirrors the doc's census +
       // the world pick (operator 2026-12-17).
       kit: {
@@ -2008,6 +2064,7 @@ async function boot(): Promise<void> {
     if (!res.ok) return { ok: false, error: res.error };
     editDoc = res.doc;
     mirrorLayerUniforms(); // S24 (D13): the loaded doc's layers ride the shaders
+    mirrorRoadLayerUniforms(); // S26 (D14): ditto for the road layers
     lastSaveDoc = null; // the undo snapshot belongs to the PREVIOUS doc —
     // loading replaces the session doc, so Revert has nothing to restore
     // until the next save (S11 review MINOR 2: without this, save A →
@@ -2079,6 +2136,7 @@ async function boot(): Promise<void> {
     if (!lastSaveDoc) { editPanels.showHint('Nothing to revert — save first'); return; }
     editDoc = structuredClone(lastSaveDoc);
     mirrorLayerUniforms(); // S24: the restored doc's layers ride the shaders (drift fix)
+    mirrorRoadLayerUniforms(); // S26 (D14): ditto (drift fix)
     itemLayer.setItems(editDoc.items);
     applyKitDoc(editDoc); // D8: undo restores the hybrid blocks too
     syncMapNow();
@@ -2090,6 +2148,7 @@ async function boot(): Promise<void> {
   const newMapDoc = (): void => {
     editDoc = starterMapDoc('new map');
     mirrorLayerUniforms(); // S24: the starter carries no layers — clear the uniforms (drift fix)
+    mirrorRoadLayerUniforms(); // S26 (D14): ditto (the starter carries no road layers)
     lastSaveDoc = null; // a fresh session doc has no undo state
     itemLayer.setItems(editDoc.items); // []
     applyKitDoc(editDoc); // D8: a fresh doc carries no hybrid blocks
@@ -2129,6 +2188,7 @@ async function boot(): Promise<void> {
       setViaductGap(editDoc.terrain.groundGap ?? 0);
       mirrorViaductOptions(); // S26: the doc's deck/pillar variations ride too
       mirrorLayerUniforms();      // S24 (D13): the doc's layers ride the shaders
+      mirrorRoadLayerUniforms();  // S26 (D14): the doc's road layers ride too
       // S20 (D7): the doc's generator knobs mirror into the session state —
       // entry reuses the live spine (no rebuild, the S17 resumed-session
       // discipline); the first ROAD write rebuilds from them.
@@ -2176,6 +2236,7 @@ async function boot(): Promise<void> {
     editDoc = null; // S4: the session doc dies with the state (slots persist)
     applyKitDoc(null); // D8: the session's hybrid layer clears before the dip
     mirrorLayerUniforms();      // S24 (D13): title/race read the base tint
+    mirrorRoadLayerUniforms();  // S26 (D14): title/race read the base strip
     // S18 (D2): the brush dies with the session — disarm, drop the grid +
     // overlay, and invalidate any in-flight decode (the slot keeps the PNG).
     sculptInput.setArmed(false);
@@ -2311,6 +2372,11 @@ async function boot(): Promise<void> {
     ring.disposeAll();
     traffic?.dispose(); traffic = null;
     spine = new TrackSpine(def);
+    // S26 (D14): the road-layer scale follows the spine — metres of arc per
+    // ribbon-v unit + the ribbon width. The uniform holder is global; every
+    // road program reads the new values on its next compile (the
+    // setTerrainModel/setGradingGap pattern above).
+    setRoadLayerScale(spine.length, def.roadWidth);
     // S18 (D2): the grid's extent follows the spine — when the track moved,
     // re-derive it from the doc's PNG (seq-guarded; same-def rebuilds never
     // hit this, and the quantisation round-trip is a fixed point).
@@ -2417,6 +2483,7 @@ async function boot(): Promise<void> {
     if (mode === 'edit') {
       editDoc = docForTrackId(id); // S11: the shared resume tier (own slot > registry > fresh)
       mirrorLayerUniforms(); // S24: the resumed doc's layers ride the shaders (drift fix)
+      mirrorRoadLayerUniforms(); // S26 (D14): ditto (drift fix)
       itemLayer.setItems(editDoc.items);
       applyKitDoc(editDoc); // D8: the resumed map's hybrid layer rebuilds
       syncMapNow();
@@ -3056,6 +3123,33 @@ async function boot(): Promise<void> {
         *  mutation AND swap path (load/enter/exit/select/revert/new) re-mirrors
         *  it, so this must always equal textureLayers().length in edit. */
       texUniformCount: (): number => layerUniforms.count.value,
+      /** S26 (D14): road texture layers — the doc list (copies), the mutation
+        *  trio (add returns the new index, -1 when refused), the catalogue,
+        *  and the shared-uniform readouts (drift guard + wiring legs). */
+      roadLayers: (): RoadLayer[] =>
+        (mode === 'edit' && editDoc) ? editDoc.roadLayers?.map((l) => ({ ...l })) ?? [] : [],
+      addRoadLayer: (raw: Partial<RoadLayer>): number => applyAddRoadLayer(raw),
+      setRoadLayer: (i: number, patch: Partial<RoadLayer>): void => {
+        applySetRoadLayer(i, patch);
+      },
+      removeRoadLayer: (i: number): void => { applyRemoveRoadLayer(i); },
+      roadCatalog: () => roadCatalog(),
+      /** S26: has a catalogue entry's albedo (+ packed NR) settled? */
+      roadMapLoaded: (id: string) => roadLayerMapsLoaded(id),
+      /** Drift guard readout: the LIVE road-layer uniform count (mirrors on
+        *  every doc mutation AND swap path — same contract as texUniformCount). */
+      roadUniformCount: (): number => roadLayerUniforms.count.value,
+      /** The full road-layer uniform readout: per-layer a/b vec4s (a: opacity,
+        *  sLow, sHigh, variation — b: blend, 0, nflip, 0) + the spine scale
+        *  (sPerV = metres of arc per ribbon-v unit, width, tileM). */
+      roadUniforms: () => ({
+        count: roadLayerUniforms.count.value,
+        a: roadLayerUniforms.a.value.map((v) => v.toArray()),
+        b: roadLayerUniforms.b.value.map((v) => v.toArray()),
+        sPerV: roadLayerUniforms.sPerV.value,
+        width: roadLayerUniforms.width.value,
+        tileM: roadLayerUniforms.tileM.value,
+      }),
       /** The S24 diffuse probe: the display-referred pixel at a world point
         *  (the rig re-aims, hides occluders, renders + reads back, restores).
         *  Plural: a batch of points, one readback rig pass each. */

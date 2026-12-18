@@ -23,7 +23,7 @@ const SECTIONS = {
   editor: ['file', 'view', 'settings'],
   map: ['title', 'map-settings', 'graphics'],
   terrain: ['terrain', 'textures'],
-  track: ['track'],
+  track: ['track', 'roads'], // S26 (D14): the road-texture layer list
   scenery: ['item', 'backdrop', 'envmap'],
   properties: ['props'],
 };

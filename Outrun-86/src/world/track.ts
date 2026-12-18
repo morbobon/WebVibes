@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { SurfaceId, TrackDef } from './trackDef';
 import { makeTileableNormalMap } from '../render/normals';
 import { buildViaductChunk } from './viaduct'; // S19 (D3): road-to-ground geometry
+import { roadLayerUniforms, ROAD_LAYER_MAX } from './roadLayers'; // S26: road texture layers
 
 export interface SpineSample {
   x: number; z: number;      // spline point
@@ -653,6 +654,100 @@ function getPuddleMask(): THREE.CanvasTexture {
   puddleMask.userData.shared = true; // module singleton: chunk teardown never owns it
   return puddleMask;
 }
+/** S26: the road-layer shader injection — links the shared uniform holder
+ *  (roadLayers.ts) into EVERY road material and grows the per-layer blend
+ *  blocks (the terrain.ts idiom, unrolled with literal indices because GLSL
+ *  sampler arrays only accept constant expressions). The band axis is the
+ *  ARC LENGTH (uv.y × uRoadSPerV = metres of track), not height: the ribbon
+ *  UV already spans the tile phase over the whole spine, so no custom
+ *  attribute is needed. Roughness rides the packed NR tiles' alpha; the
+ *  base strip's normalMap keeps the relief (a layer TBN frame would fight
+ *  the banked bake). Physics is untouched — wheel friction still reads the
+ *  surface ZONES (def.surfaces). */
+function injectRoadLayerShader(
+  shader: { vertexShader: string; fragmentShader: string; uniforms: Record<string, { value: unknown }> },
+): void {
+  const U = roadLayerUniforms;
+  shader.uniforms.uRoadLayerCount = U.count;
+  shader.uniforms.uRoadLayerAlbedo = U.albedo;
+  shader.uniforms.uRoadLayerNR = U.nr;
+  shader.uniforms.uRoadLayerA = U.a;
+  shader.uniforms.uRoadLayerB = U.b;
+  shader.uniforms.uRoadSPerV = U.sPerV;
+  shader.uniforms.uRoadWidthM = U.width;
+  shader.uniforms.uRoadTileM = U.tileM;
+
+  // Vertex: the ribbon UVs carry the arc length + the lateral metres.
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>
+uniform float uRoadSPerV;
+uniform float uRoadWidthM;
+varying float vRoadS;
+varying float vRoadU;`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+vRoadS = uv.y * uRoadSPerV;
+vRoadU = uv.x * uRoadWidthM;`);
+
+  // The unrolled per-layer blocks: band weight on vRoadS (wobble + soft
+  // edges, the terrain recipe), albedo mix into diffuseColor, roughness
+  // accumulate for the roughnessmap hook below.
+  const blocks: string[] = [];
+  for (let li = 0; li < ROAD_LAYER_MAX; li++) {
+    blocks.push(`
+  if (uRoadLayerCount > ${li}) {
+    vec4 A = uRoadLayerA[${li}];
+    float wob = (rlNoise(vec2(vRoadS / 12.0 + ${(li * 7.31).toFixed(2)}, ${(li * 3.17).toFixed(2)})) - 0.5)
+              * 2.0 * A.w * (A.z - A.y);
+    float lo = A.y + wob;
+    float hi = A.z + wob;
+    float bl = uRoadLayerB[${li}].x;
+    float e = bl > 0.001
+      ? smoothstep(lo - bl, lo, vRoadS) * (1.0 - smoothstep(hi, hi + bl, vRoadS))
+      : step(lo, vRoadS) * step(vRoadS, hi);
+    float w = clamp(A.x * e, 0.0, 1.0);
+    if (w > 0.001) {
+      vec2 luv = vec2(vRoadU, vRoadS) / uRoadTileM;
+      diffuseColor.rgb = mix(diffuseColor.rgb, texture2D(uRoadLayerAlbedo[${li}], luv).rgb, w);
+      gRoadRL += texture2D(uRoadLayerNR[${li}], luv).a * w;
+      gRoadRW += w;
+    }
+  }`);
+  }
+
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+varying float vRoadS;
+varying float vRoadU;
+uniform int uRoadLayerCount;
+uniform sampler2D uRoadLayerAlbedo[${ROAD_LAYER_MAX}];
+uniform sampler2D uRoadLayerNR[${ROAD_LAYER_MAX}];
+uniform vec4 uRoadLayerA[${ROAD_LAYER_MAX}];
+uniform vec4 uRoadLayerB[${ROAD_LAYER_MAX}];
+uniform float uRoadTileM;
+float gRoadRL;
+float gRoadRW;
+float rlHash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float rlNoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = rlHash(i); float b = rlHash(i + vec2(1.0, 0.0));
+  float c = rlHash(i + vec2(0.0, 1.0)); float d = rlHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}`)
+    .replace('#include <map_fragment>', `#include <map_fragment>
+gRoadRL = 0.0;
+gRoadRW = 0.0;
+${blocks.join('')}`)
+    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+if (gRoadRW > 0.001) {
+  roughnessFactor = mix(roughnessFactor, gRoadRL / gRoadRW, clamp(gRoadRW, 0.0, 1.0));
+}`);
+}
+
 function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMaterial {
   // gen in the key: a bake that landed before the photo set settled re-bakes
   // once after (the strip carries the photo base now).
@@ -801,6 +896,20 @@ vec2 reflectBump(vec2 wp) {
       #include <tonemapping_fragment>`);
       };
     }
+    // S26: the road texture layers ride EVERY road material. The wet kit's
+    // onBeforeCompile (assigned above, if any) runs first; the injection
+    // composes on top. Composition is anchor-safe in EITHER order because
+    // every replacement keeps its `#include <...>` line as a prefix, so the
+    // second pass still matches: the layer roughness mix lands between the
+    // include and the puddle damp (puddles then scale the layer roughness —
+    // slush read), the layer albedo block sits in map_fragment (which the
+    // wet kit never touches), and the identifier sets are disjoint
+    // (rlHash/rlNoise/vRoadS/vRoadU/uRoad* vs rHash/rNoise/vWPos/tReflect).
+    const prevCompile = m.onBeforeCompile;
+    m.onBeforeCompile = (shader, renderer) => {
+      prevCompile?.call(m, shader, renderer);
+      injectRoadLayerShader(shader);
+    };
     m.userData.shared = true;
     surfaceMats.set(key, m);
   }
