@@ -109,6 +109,9 @@ import {
 } from './game/save';
 import { EngineSynth } from './audio/engine';
 import { ENGINE_PROFILES, heroProfileId } from './audio/engineProfiles'; // S26g2: the voice table
+import { HonkSynth } from './audio/honk'; // S26g3: the traffic horn
+import { TrafficBed } from './audio/trafficBed'; // S26g3: the shared civvy wash
+import { AmbienceSynth, autoAmbience, type AmbienceType } from './audio/ambience'; // S26g3: the beds
 import { SirenSynth } from './audio/siren';
 import { Chiptune } from './audio/chiptune';
 import { SONG_IDS } from './audio/songs';
@@ -881,6 +884,29 @@ async function boot(): Promise<void> {
   let engine: EngineSynth | null = null;
   let siren: SirenSynth | null = null;
   let mix: AudioMix | null = null; // Week 11: shared bus → master → limiter
+  // S26g3: the traffic bed + honks + ambience ride the same graph.
+  let honk: HonkSynth | null = null;
+  let trafficBed: TrafficBed | null = null;
+  let ambience: AmbienceSynth | null = null;
+  let honkScan = 0;   // trigger scans run (test readback)
+  let bedUpdates = 0; // bed feeds run (test readback)
+  let nextHonkAt = 0; // ctx-seconds cooldown gate (one horn per burst)
+
+  /** S26g3: which ambience bed is live — the explicit pick, or the track's
+   *  auto-resolution ('auto' follows the spine id). */
+  const resolveAmbience = (): AmbienceType | null => {
+    const a = saveData.settings.ambience;
+    return a === 'auto' ? autoAmbience(spine.def.id) : a;
+  };
+
+  /** S26g3: push the settings into the ambience synth (track loads, the
+   *  SOUND panel rows, the test contract). No synth yet → the pick waits,
+   *  same contract as applySong. */
+  const applyAmbience = (): void => {
+    ambience?.setBed(resolveAmbience());
+    ambience?.setLevel(saveData.settings.ambienceLevel);
+  };
+
   const ensureAudio = (): void => {
     if (audioCtx) return;
     audioCtx = new AudioContext();
@@ -897,6 +923,16 @@ async function boot(): Promise<void> {
     // old gate started the music only inside the easter egg).
     chiptune.setVariant(saveData.c64 ? 'c64' : 'synthwave');
     mix.setVolumes(saveData.settings.master, saveData.settings.music, saveData.settings.sfx);
+    // S26g3: the horn + the civvy wash + the ambience beds boot with the
+    // graph (the gesture gate is the autoplay policy — all three resume here).
+    honk = new HonkSynth(audioCtx, mix.sfxOut);
+    honk.resume();
+    trafficBed = new TrafficBed(audioCtx, mix.sfxOut);
+    trafficBed.resume();
+    ambience = new AmbienceSynth(audioCtx, mix.ambienceOut);
+    ambience.setBed(resolveAmbience());
+    ambience.setLevel(saveData.settings.ambienceLevel);
+    ambience.resume();
     if (saveData.settings.musicOn) chiptune.start();
   };
 
@@ -1233,6 +1269,7 @@ async function boot(): Promise<void> {
     teardownModes();
     engine?.stop();
     siren?.stop();
+    trafficBed?.stop(); // S26g3: the wash silences with the race
     mode = 'title';
     hud.setGameplay(false);
     hud.setChrome(true);
@@ -1263,6 +1300,8 @@ async function boot(): Promise<void> {
       applySong();
       // S26g1: the music-bed gate rides the same contract.
       if (patch.musicOn !== undefined) applyMusicGate();
+      // S26g3: the ambience rows ride the same contract.
+      if (patch.ambience !== undefined || patch.ambienceLevel !== undefined) applyAmbience();
       // CAR row batch: a car pick swaps the mount + syncs the title row.
       // S26g2: the mount swap re-voices the engine synth too.
       if (patch.car !== undefined) {
@@ -2269,7 +2308,7 @@ async function boot(): Promise<void> {
       editPending = false;
       teardownModes();                       // race state dies on entry (§3.17)
       paused = false; pauseMenu.hide();
-      engine?.stop(); siren?.stop();
+      engine?.stop(); siren?.stop(); trafficBed?.stop(); // S26g3: the editor is silent
       titleTraffic?.dispose(); titleTraffic = null; // the edit fleet replaces it
       title.exit();                          // hide the title overlay
       hud.setGameplay(false);
@@ -2506,6 +2545,7 @@ async function boot(): Promise<void> {
     // with the kit instances; every other track detaches the group.
     attachKitRoads(scene, def);
     applyWeather(def.id);
+    applyAmbience(); // S26g3: the bed follows the new spine ('auto' resolves)
     ring.setCarIndex(vehicle.sampleIndex);
     for (let k = 0; k < 12; k++) ring.update();
     for (let i = 0; i < 90; i++) {
@@ -2977,6 +3017,48 @@ async function boot(): Promise<void> {
           dir?.nearestDist ?? 999,
           dir?.approachRate ?? 0,
         );
+      }
+
+      // S26g3 — traffic bed + honk trigger: the fleet's proximity feeds the
+      // shared civvy wash (level = nearest car × crowd, pitch = their
+      // average speed); a same-way civvy hard-braking within 18 m earns a
+      // horn (cooldown + random gate — a stuck queue never machine-guns).
+      if (mode === 'drive' && traffic && trafficBed) {
+        const civvies = traffic.civiliansView;
+        let nearest = Infinity;
+        let near = 0;
+        let sumSpeed = 0;
+        for (const c of civvies) {
+          const ds = c.s - trafficPlayer.arc;
+          const dl = c.lateral - trafficPlayer.lateral;
+          const d = Math.hypot(ds, dl * 1.4);
+          if (d < nearest) nearest = d;
+          if (d < 60) { near++; sumSpeed += Math.abs(c.speed); }
+        }
+        if (saveData.settings.trafficOn) {
+          bedUpdates++;
+          const level = near > 0
+            ? Math.min(1, Math.max(0, 1.15 - nearest / 34)) * Math.min(1, near / 5)
+            : 0;
+          trafficBed.update(level, near > 0 ? sumSpeed / near / 42 : 0);
+        } else {
+          trafficBed.update(0, 0); // the toggle silences the wash
+        }
+        if (saveData.settings.honksOn && honk && audioCtx) {
+          honkScan++;
+          const now = audioCtx.currentTime;
+          if (now >= nextHonkAt && Math.random() < 0.4) {
+            for (const c of civvies) {
+              if (!c.brake || c.dir !== 1) continue; // same-way only
+              const ds = c.s - trafficPlayer.arc;
+              if (ds < -4 || ds > 18) continue;      // the next 18 m
+              if (Math.abs(c.lateral - trafficPlayer.lateral) > 3.5) continue;
+              const level = Math.min(1, Math.max(0.25, 1 - Math.max(0, ds) / 18));
+              if (honk.blast(level)) nextHonkAt = now + 2.5 + Math.random() * 3.5;
+              break; // one horn per scan — the fleet's chorus is the bed's job
+            }
+          }
+        }
       }
 
       ring.update();
@@ -3691,6 +3773,8 @@ async function boot(): Promise<void> {
       vehicle.setHandling(saveData.settings.handling);
       // S26g1: the music-bed gate rides the same contract.
       if (patch.musicOn !== undefined) applyMusicGate();
+      // S26g3: the ambience rows ride the same contract.
+      if (patch.ambience !== undefined || patch.ambienceLevel !== undefined) applyAmbience();
       // CAR row batch (pause-menu parity — S26g2: the mount swap re-voices
       // the engine synth too).
       if (patch.car !== undefined) {
@@ -3730,7 +3814,21 @@ async function boot(): Promise<void> {
       heroProfile: engine
         ? engine.debugProfile().id
         : heroProfileId(saveData.settings.car),
+      // S26g3: the traffic bed / honks / ambience surface.
+      honksOn: saveData.settings.honksOn,
+      trafficOn: saveData.settings.trafficOn,
+      ambienceType: saveData.settings.ambience,
+      ambienceLevel: saveData.settings.ambienceLevel,
+      bedCreated: trafficBed !== null,
+      ambienceBed: ambience?.getBed() ?? null,
+      honkBlasts: honk?.blastCount ?? 0,
+      bedUpdates,
+      honkScan,
     }),
+    /** S26g3: the ambience resolver (pure — the test leg maps track ids). */
+    ambienceResolve: (trackId: string): string => autoAmbience(trackId),
+    /** S26g3: a dev horn blast through the live synth (test leg 3). */
+    debugHonk: (level: number): void => { honk?.blast(level); },
     /** S26d: car reflection variant surface — stats read the LIVE carFill
      *  registry (map assignment + env response per material). */
     carRefl: () => carFillStats(),

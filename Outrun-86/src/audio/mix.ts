@@ -13,6 +13,7 @@ export class AudioMix {
   private readonly ctx: AudioContext;
   private readonly sfxBus: GainNode;
   private readonly musicBus: GainNode;
+  private readonly ambienceBus: GainNode;
   private readonly master: GainNode;
   /** Last written values, so identical slider sets never re-touch params. */
   private appliedMaster = -1;
@@ -40,6 +41,12 @@ export class AudioMix {
     this.musicBus = ctx.createGain();
     this.musicBus.gain.value = 0.7;
     this.musicBus.connect(this.master);
+
+    // S26g3: the ambience bed's bus — fixed gain (the AmbienceSynth owns
+    // its own level knob, settings.ambienceLevel); setVolumes is unchanged.
+    this.ambienceBus = ctx.createGain();
+    this.ambienceBus.gain.value = 0.85;
+    this.ambienceBus.connect(this.master);
   }
 
   /** Connect target for the sfx synths (engine, siren). */
@@ -55,6 +62,8 @@ export class AudioMix {
   }
   /** Connect target for the music bed (chiptune). */
   get musicOut(): AudioNode { return this.musicBus; }
+  /** Connect target for the ambience beds (S26g3). */
+  get ambienceOut(): AudioNode { return this.ambienceBus; }
 
   /** Write the three slider values (0..1); identical sets are no-ops. */
   setVolumes(master: number, music: number, sfx: number): void {

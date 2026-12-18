@@ -167,6 +167,10 @@ export interface CivvySnap {
   lateral: number;    // signed lateral offset (m)
   speed: number;      // m/s, signed forward
   dir: 1 | -1;        // +1 rides with the player's flow, −1 opposes
+  // S26g3: the brake-light state rides the same structural view (the
+  // Civilian record already carries it — zero copies) so main's honk
+  // trigger can read "a same-way civvy is braking" without a second pass.
+  brake: boolean;
 }
 
 // Shared assets — one set, module-level, flagged so chunk/scene teardown never

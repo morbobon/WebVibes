@@ -8,6 +8,7 @@ import type { HeroCarId } from '../cars/heroModel';
 import type { HandlingId } from '../physics/vehicle';
 import type { CarReflectionVariant } from '../cars/carFill';
 import type { SongId } from '../audio/songs'; // S26g1: the widened registry
+import type { AmbienceType } from '../audio/ambience'; // S26g3: the bed types
 
 const SAVE_KEY = 'outrun86:save:v1';
 
@@ -66,6 +67,15 @@ export interface SettingsSave {
    *  the FIRST user gesture (title included); the c64 easter egg now only
    *  swaps the TIMBRE variant, it no longer gates the music itself. */
   musicOn: boolean;
+  /** S26g3: the shared civvy-engine wash (traffic bed) + the horn trigger.
+   *  Both default on — "the road is busy" is the operator's ask. */
+  trafficOn: boolean;
+  honksOn: boolean;
+  /** S26g3: ambience bed type — 'auto' follows the track (city → city bed,
+   *  bay → beach, inland → countryside); an explicit pick overrides. */
+  ambience: 'auto' | AmbienceType;
+  /** Ambience bed level 0..1 (the synth's own knob — the mix bus is fixed). */
+  ambienceLevel: number;
   /** CAR row batch: the mounted hero car (operator default: the Porsche
    *  GT3RS; the Audi R8 is the alternative). Paint swatches repaint the
    *  Audi only — the Porsche keeps its factory livery. */
@@ -102,6 +112,8 @@ export const DEFAULT_SETTINGS: SettingsSave = {
   // S26g1: the bed is on by default — "defaulting to the outrun theme" is
   // the operator's ask, and a fresh save equals "what the game plays".
   musicOn: true,
+  // S26g3: traffic + honks default on; ambience follows the track at 0.5.
+  trafficOn: true, honksOn: true, ambience: 'auto', ambienceLevel: 0.5,
   // S26d: 'live' = the 2026-12-14 probe behaviour — a fresh save equals
   // "what the game already does".
   reflections: 'live',
@@ -160,6 +172,13 @@ export function loadSave(): SaveData {
         song: s?.song === 'mss' || s?.song === 'neonPulse' || s?.song === 'coastCruise'
           ? s.song : 'theme86',
         musicOn: s?.musicOn !== false, // default ON (S26g1)
+        trafficOn: s?.trafficOn !== false, // default ON (S26g3)
+        honksOn: s?.honksOn !== false, // default ON (S26g3)
+        ambience: s?.ambience === 'city' || s?.ambience === 'countryside'
+          || s?.ambience === 'beach' || s?.ambience === 'night'
+          ? s.ambience : 'auto',
+        ambienceLevel: typeof s?.ambienceLevel === 'number'
+          && Number.isFinite(s.ambienceLevel) ? clamp01(s.ambienceLevel) : 0.5,
         car: s?.car === 'audi' ? 'audi' : 'porsche',
         handling: s?.handling === 'simulation' ? 'simulation' : 'arcade',
         gfx: parseGfx(s?.gfx),
