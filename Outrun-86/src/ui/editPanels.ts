@@ -16,12 +16,17 @@ import { VIEW_LAYERS } from '../edit/viewLayers'; // S22 (D9): the registry driv
 import type { GeneratorKnobs } from '../world/roadGenerator'; // S20 (D7): ROAD section knobs
 import { textureCatalog, type TextureLayer } from '../world/terrainLayers'; // S24 (D13): TEXTURES section
 import { roadCatalog, type RoadLayer } from '../world/roadLayers'; // S26 (D14): ROAD TEXTURES section
+import { SONGS, SONG_IDS } from '../audio/songs'; // S26g4: SOUND section song row
+import { AMBIENCE_TYPES } from '../audio/ambience'; // S26g4: SOUND section ambience row
+import type { SettingsSave } from '../game/save'; // S26g4: SOUND section patch type
+import type { SoundPanelHooks } from './soundPanel'; // S26g4: the shared hooks contract
 import { MODES } from '../modes/registry';
 
 /** S27 (D16): six panels — the editor column plus the MAP split into
- *  MAP / TERRAIN / TRACK / SCENERY / PROPERTIES. */
+ *  MAP / TERRAIN / TRACK / SCENERY / PROPERTIES. S26g4 adds SOUND (the
+ *  edit-mode half of the sound settings — the main-menu modal is soundPanel). */
 export type EditPanelId =
-  'editor' | 'map' | 'terrain' | 'track' | 'scenery' | 'properties';
+  'editor' | 'map' | 'terrain' | 'track' | 'scenery' | 'properties' | 'sound';
 
 /** What main.ts must supply for the ITEM section (S6). */
 export interface ItemPanelHandlers {
@@ -240,6 +245,14 @@ const SECTIONS: Record<EditPanelId, Array<[string, string]>> = {
   properties: [
     ['props', 'PROPERTIES'],
   ],
+  // S26g4: the sound settings — the same four sections the main-menu
+  // SOUND modal carries (GLOBAL / MUSIC / EFFECTS / AMBIENCE).
+  sound: [
+    ['global', 'GLOBAL'],
+    ['music', 'MUSIC'],
+    ['effects', 'EFFECTS'],
+    ['ambience', 'AMBIENCE'],
+  ],
 };
 
 const HINT_MS = 2200; // transient hint lifetime
@@ -367,6 +380,7 @@ export class EditPanels {
       panel('track', 'TRACK') +
       panel('scenery', 'SCENERY') +
       panel('properties', 'PROPERTIES') +
+      panel('sound', 'SOUND') + // S26g4: the sound settings column
       `</div>` +
       // Persistent controls line (operator 2026-12-16: mouse input felt dead
       // in edit mode — mouse-look hid behind the X key with no on-screen cue).
@@ -892,6 +906,134 @@ export class EditPanels {
     els.trafficCb.checked = view.trafficVisible;
     els.moodSel.value = view.mood;
     els.viewRange.value = String(view.viewRange);
+  }
+
+  // ── SOUND section (S26g4: the operator's "proper sounds (with its own UI
+  // panel in edit mode)") — GLOBAL / MUSIC / EFFECTS / AMBIENCE over the
+  // meta-save's sound block, the edit-mode half of the sound settings (the
+  // main-menu modal is soundPanel.ts; both ride the same hooks contract). ──
+  private soundHandlers: SoundPanelHooks | null = null;
+  private soundEls: {
+    master: HTMLInputElement; music: HTMLInputElement; sfx: HTMLInputElement;
+    ambienceLevel: HTMLInputElement; musicOn: HTMLInputElement;
+    trafficOn: HTMLInputElement; honksOn: HTMLInputElement;
+    song: HTMLSelectElement; timbre: HTMLSelectElement; ambience: HTMLSelectElement;
+  } | null = null;
+
+  wireSoundSection(h: SoundPanelHooks): void {
+    this.soundHandlers = h;
+    const g = this.bodyEl('sound', 'global');
+    if (g) g.innerHTML = `
+      <div class="edit-item-row">
+        <span>Master</span>
+        <input type="range" data-snd-ed="master" min="0" max="1" step="0.01">
+      </div>`;
+    const m = this.bodyEl('sound', 'music');
+    if (m) m.innerHTML = `
+      <div class="edit-item-row">
+        <label><input type="checkbox" data-snd-ed="musicOn"> Music</label>
+      </div>
+      <div class="edit-item-row">
+        <span>Music level</span>
+        <input type="range" data-snd-ed="music" min="0" max="1" step="0.01">
+      </div>
+      <div class="edit-item-row">
+        <label>Song
+          <select data-snd-ed="song">${SONG_IDS.map((id) =>
+            `<option value="${id}">${SONGS[id].title.toUpperCase()}</option>`).join('')}</select>
+        </label>
+      </div>
+      <div class="edit-item-row">
+        <label>Timbre
+          <select data-snd-ed="timbre">
+            <option value="synthwave">Synthwave</option>
+            <option value="c64">C64</option>
+          </select>
+        </label>
+      </div>`;
+    const e = this.bodyEl('sound', 'effects');
+    if (e) e.innerHTML = `
+      <div class="edit-item-row">
+        <span>Effects level</span>
+        <input type="range" data-snd-ed="sfx" min="0" max="1" step="0.01">
+      </div>
+      <div class="edit-item-row">
+        <label><input type="checkbox" data-snd-ed="trafficOn"> Traffic bed</label>
+      </div>
+      <div class="edit-item-row">
+        <label><input type="checkbox" data-snd-ed="honksOn"> Honks</label>
+      </div>`;
+    const a = this.bodyEl('sound', 'ambience');
+    if (a) a.innerHTML = `
+      <div class="edit-item-row">
+        <label>Bed type
+          <select data-snd-ed="ambience">
+            <option value="auto">Auto (follows track)</option>
+            ${AMBIENCE_TYPES.map((t) =>
+              `<option value="${t}">${t[0].toUpperCase()}${t.slice(1)}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <div class="edit-item-row">
+        <span>Ambience level</span>
+        <input type="range" data-snd-ed="ambienceLevel" min="0" max="1" step="0.01">
+      </div>`;
+
+    const q = <T extends HTMLElement>(sel: string): T =>
+      this.root.querySelector(sel) as T;
+    const els: NonNullable<typeof this.soundEls> = {
+      master: q('[data-snd-ed="master"]'),
+      music: q('[data-snd-ed="music"]'),
+      sfx: q('[data-snd-ed="sfx"]'),
+      ambienceLevel: q('[data-snd-ed="ambienceLevel"]'),
+      musicOn: q('[data-snd-ed="musicOn"]'),
+      trafficOn: q('[data-snd-ed="trafficOn"]'),
+      honksOn: q('[data-snd-ed="honksOn"]'),
+      song: q('[data-snd-ed="song"]'),
+      timbre: q('[data-snd-ed="timbre"]'),
+      ambience: q('[data-snd-ed="ambience"]'),
+    };
+    this.soundEls = els;
+
+    for (const key of ['master', 'music', 'sfx', 'ambienceLevel'] as const) {
+      els[key].addEventListener('input', () => {
+        h.setSettings({ [key]: Number(els[key].value) } as Partial<SettingsSave>);
+      });
+    }
+    for (const key of ['musicOn', 'trafficOn', 'honksOn'] as const) {
+      els[key].addEventListener('change', () => {
+        h.setSettings({ [key]: els[key].checked } as Partial<SettingsSave>);
+      });
+    }
+    els.song.addEventListener('change', () => {
+      h.setSettings({ song: els.song.value as SettingsSave['song'] });
+    });
+    els.timbre.addEventListener('change', () => h.setC64(els.timbre.value === 'c64'));
+    els.ambience.addEventListener('change', () => {
+      const v = els.ambience.value;
+      h.setSettings({
+        ambience: v === 'auto' || (AMBIENCE_TYPES as readonly string[]).includes(v)
+          ? v as SettingsSave['ambience'] : 'auto',
+      });
+    });
+  }
+
+  /** enterEdit sync: mirror the saved sound settings into the controls. */
+  syncSound(): void {
+    const els = this.soundEls;
+    const h = this.soundHandlers;
+    if (!els || !h) return;
+    const s = h.getSettings();
+    els.master.value = String(s.master);
+    els.music.value = String(s.music);
+    els.sfx.value = String(s.sfx);
+    els.ambienceLevel.value = String(s.ambienceLevel);
+    els.musicOn.checked = s.musicOn;
+    els.trafficOn.checked = s.trafficOn;
+    els.honksOn.checked = s.honksOn;
+    els.song.value = s.song;
+    els.timbre.value = h.getC64() ? 'c64' : 'synthwave';
+    els.ambience.value = s.ambience;
   }
 
   // ── Map panel sections (build plan S9; plan §3.4/§3.12/§3.13/§3.14/§3.19) ──

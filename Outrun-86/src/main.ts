@@ -121,6 +121,7 @@ import { EditPanels } from './ui/editPanels';
 import { PointerViz } from './dev/pointerViz';
 import { Credits } from './ui/credits';
 import { GfxPanel } from './ui/gfxPanel'; // S26 (D16): the main-menu graphics panel
+import { SoundPanel } from './ui/soundPanel'; // S26g4: the main-menu sound panel
 import { TouchControls } from './ui/touchControls';
 import { PixelGauges } from './ui/pixelGauges';
 import { createCRTPass } from './render/post/crtPass';
@@ -2358,6 +2359,7 @@ async function boot(): Promise<void> {
       kitPlaceVisible(false);
       restoreView(false);         // S22 (D9/D10): layers + view range land at base
       editPanels.syncViewLayers();
+      editPanels.syncSound();     // S26g4: the SOUND column mirrors the save
       itemLayer.setItems(editDoc.items); // S4 resume: the doc's items rebuild the layer
       applyKitDoc(editDoc);         // D8: the resumed doc's hybrid layer rebuilds
       // Operator 2026-12-17: the pointer diagnostic stays OFF by default —
@@ -2659,12 +2661,31 @@ async function boot(): Promise<void> {
       applyGlobalGfx();
     },
   });
+  // S26g4: the main-menu SOUND panel — GLOBAL / MUSIC / EFFECTS / AMBIENCE
+  // over the meta-save's sound block; the c64 easter egg's audio half rides
+  // the TIMBRE row (SaveData.c64 lives outside SettingsSave). The edit-mode
+  // half is editPanels' SOUND column — the same hooks object wires both.
+  const soundHooks = {
+    getSettings: () => saveData.settings,
+    setSettings: (patch: Partial<SettingsSave>): void => {
+      saveData = patchSave({ settings: { ...saveData.settings, ...patch } });
+      applyAudioSettings();
+      applySong();
+      if (patch.musicOn !== undefined) applyMusicGate();
+      if (patch.ambience !== undefined || patch.ambienceLevel !== undefined) applyAmbience();
+    },
+    getC64: () => saveData.c64,
+    setC64: (on: boolean): void => setC64(on),
+  };
+  const soundPanel = new SoundPanel(soundHooks);
+  editPanels.wireSoundSection(soundHooks);
   const title = new TitleScreen(scene, camera, startMode, (id) => {
     // W/S + the attract cycler both land here: cover the world rebuild with
     // a fade (a no-op swap — same track — skips the dip).
     if (TRACKS[id]?.id === spine.def.id) return;
     fade.dip(() => loadTrack(id));
-  }, () => { void credits.open(); }, () => { void gfxPanel.open(); });
+  }, () => { void credits.open(); }, () => { void gfxPanel.open(); },
+  () => { void soundPanel.open(); }); // S26g4: the SOUND · V link
   // Menu fold ↔ screensaver (attract) is a screen change too: dip through it.
   title.onScreenDip = () => fade.dip();
   // Phase 24: the attract camera rides the title fleet — pick a random civvy,
@@ -2705,10 +2726,11 @@ async function boot(): Promise<void> {
   // The title ignores input while the pause menu OR credits covers it (qlex
   // audit #3: Enter would otherwise launch a race behind the open menu).
   const syncTitleBlocked = (): void => {
-    title.blocked = paused || credits.isOpen || gfxPanel.isOpen;
+    title.blocked = paused || credits.isOpen || gfxPanel.isOpen || soundPanel.isOpen;
   };
   credits.setOpenListener(() => syncTitleBlocked());
   gfxPanel.setOpenListener(() => syncTitleBlocked()); // S26 (D16)
+  soundPanel.setOpenListener(() => syncTitleBlocked()); // S26g4
 
   // Single-build hosting: probe the derived relay endpoint once and hide
   // MULTIPLAYER where it doesn't answer (see relayUrl() in net/client.ts).
