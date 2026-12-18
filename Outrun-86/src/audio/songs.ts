@@ -24,12 +24,16 @@
 //     sustained pads in the B section (renderer voice depends on the variant).
 
 import { MSS_SECTIONS } from './mss-data';
+// S26g1: the extra registry's arrangements live in their own module (its
+// header documents the pair); the type-only import there keeps the runtime
+// graph one-directional (songs → songs-extra, never back).
+import { NEON_PULSE, COAST_CRUISE } from './songs-extra';
 
 /** Width of the step grid, in 16th notes per bar. All songs use 16. */
 export const STEPS_PER_BAR = 16;
 
 /** Unique song identifiers. Add new ids here when registering a new song. */
-export type SongId = 'theme86' | 'mss';
+export type SongId = 'theme86' | 'mss' | 'neonPulse' | 'coastCruise';
 
 /** Chord names used by the arrangement helpers below (A-minor family). */
 export type ChordName = 'Am' | 'F' | 'C' | 'G';
@@ -471,7 +475,13 @@ const MSS: SongData = {
 export const SONGS: Record<SongId, SongData> = {
   theme86: THEME86,
   mss: MSS,
+  // S26g1: the operator asked for "a variety of proper chiptunes, defaulting
+  // to the outrun theme" — theme86 (the O//86 theme) stays the default pick;
+  // these two widen the bed.
+  neonPulse: NEON_PULSE,
+  coastCruise: COAST_CRUISE,
 };
 
 /** Ordered song list for UI cycling (song picker row, hotkey, save storage). */
-export const SONG_IDS: readonly SongId[] = ['theme86', 'mss'];
+export const SONG_IDS: readonly SongId[] =
+  ['theme86', 'mss', 'neonPulse', 'coastCruise'];

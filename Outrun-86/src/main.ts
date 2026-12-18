@@ -801,7 +801,9 @@ async function boot(): Promise<void> {
     kit.setSynth(on);           // CRT pass appended after OutputPass (§3.8 #1)
     hud.setPixelGauges(on);     // pixel cluster swaps in for the vector gauges
     hud.setRadio(on);
-    if (chiptune) { if (on) chiptune.start(); else chiptune.stop(); }
+    // S26g1: c64 is TIMBRE ONLY now — the bed's on/off lives in
+    // settings.musicOn (the bed starts on the first gesture, c64 or not).
+    chiptune?.setVariant(on ? 'c64' : 'synthwave');
   };
   const hud = new Hud(document.getElementById('hud')!, () => setC64(!saveData.c64),
     () => { if (mode === 'edit') exitEdit(); else enterEdit(); });
@@ -887,9 +889,33 @@ async function boot(): Promise<void> {
     // §3.8 #3: music bed under the engine, ducked by engine level.
     chiptune = new Chiptune(audioCtx, mix.musicOut);
     chiptune.setSong(saveData.settings.song); // phase 18: persisted song choice
+    // S26g1: the bed is first-class — c64 only picks the TIMBRE now (the
+    // old gate started the music only inside the easter egg).
+    chiptune.setVariant(saveData.c64 ? 'c64' : 'synthwave');
     mix.setVolumes(saveData.settings.master, saveData.settings.music, saveData.settings.sfx);
-    if (saveData.c64) chiptune.start();
+    if (saveData.settings.musicOn) chiptune.start();
   };
+
+  /** S26g1: the music-bed gate shared by every settings path (pause menu,
+   *  SOUND panel, __outrun.setSettings) — on = boot the graph if needed and
+   *  start the bed; off = stop it. start()/stop() are idempotent. */
+  const applyMusicGate = (): void => {
+    if (saveData.settings.musicOn) { ensureAudio(); chiptune?.start(); }
+    else chiptune?.stop();
+  };
+
+  // S26g1: music is first-class — the FIRST user gesture (title included)
+  // boots the graph and, with musicOn (the default), starts the bed. No
+  // easter egg required any more; the listeners remove themselves so the
+  // gesture path runs exactly once.
+  const audioGesture = (): void => {
+    window.removeEventListener('pointerdown', audioGesture);
+    window.removeEventListener('keydown', audioGesture);
+    ensureAudio();
+    if (audioCtx?.state === 'suspended') void audioCtx.resume();
+  };
+  window.addEventListener('pointerdown', audioGesture);
+  window.addEventListener('keydown', audioGesture);
 
   /** Week 11 settings UI hook: push the meta-save mix sliders into the bus. */
   const applyAudioSettings = (): void => {
@@ -1224,6 +1250,8 @@ async function boot(): Promise<void> {
       applyAudioSettings();
       applyAccessibility();
       applySong();
+      // S26g1: the music-bed gate rides the same contract.
+      if (patch.musicOn !== undefined) applyMusicGate();
       // CAR row batch: a car pick swaps the mount + syncs the title row.
       if (patch.car !== undefined) { car.setCar(patch.car); title.setCarIndex(patch.car); }
       // Handling row: swap the vehicle profile live (applies next sim step).
@@ -3647,12 +3675,33 @@ async function boot(): Promise<void> {
       applyAudioSettings();
       applyAccessibility();
       vehicle.setHandling(saveData.settings.handling);
+      // S26g1: the music-bed gate rides the same contract.
+      if (patch.musicOn !== undefined) applyMusicGate();
       // S26d: the reflection row rides the same contract (pause-menu parity).
       if (patch.reflections !== undefined) {
         setCarReflectionVariant(saveData.settings.reflections);
         if (probeWanted()) reflectProbe?.invalidate();
       }
     },
+    /** S26g1: the music-bed surface — state() reads the LIVE chiptune
+     *  scheduler (running/song/variant/step/behind); musicDebug().starve()
+     *  pushes the scheduler clock into the past so step34 can prove the
+     *  resync guard drops the backlog instead of bursting it (the old
+     *  machine-gun "very high speed" bug). */
+    musicState: () => {
+      const st = chiptune?.debugState();
+      return {
+        running: st?.running ?? false,
+        musicOn: saveData.settings.musicOn,
+        song: saveData.settings.song,
+        variant: st?.variant ?? 'synthwave',
+        steps: st?.steps ?? 0,
+        behind: +(st?.behind ?? 0).toFixed(4),
+      };
+    },
+    musicDebug: () => ({
+      starve: (sec: number): void => { chiptune?.debugStarve(sec); },
+    }),
     /** S26d: car reflection variant surface — stats read the LIVE carFill
      *  registry (map assignment + env response per material). */
     carRefl: () => carFillStats(),

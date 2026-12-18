@@ -44,6 +44,12 @@ const LOOKAHEAD_S = 0.15; // schedule this far ahead of ctx.currentTime
 const TICK_MS = 25; // scheduler wake-up interval
 const BASE_GAIN = 0.25; // ~−8 dB under the engine synth
 const DUCK_DEPTH = 0.45; // extra attenuation at engine level 1
+// S26g1: how far the scheduler clock may lag ctx.currentTime before tick()
+// resyncs instead of catching up. A healthy tick never lags at all (the
+// loop exits with nextStepTime ≥ now + LOOKAHEAD), so any lag means a
+// starved interval; 0.1 s ≈ 3.5 steps at the slowest registry tempo —
+// ordinary jitter never reaches it, a starved scheduler always does.
+const RESYNC_TOLERANCE_S = 0.1;
 
 import { SONGS, midiToHz } from './songs';
 import type { NoteEvent, SongData, SongId } from './songs';
@@ -309,6 +315,34 @@ export class Chiptune {
   }
 
   /**
+   * S26g1: the scheduler state for the test surface — running flag, loaded
+   * song, variant, current step index, and the fell-behind amount (seconds
+   * nextStepTime lags ctx.currentTime; 0 while the clock leads). Pure
+   * readback; the starve leg (step34) drives debugStarve against it.
+   */
+  debugState(): {
+    running: boolean; songId: SongId; variant: ChiptuneVariant;
+    steps: number; behind: number;
+  } {
+    return {
+      running: this.running,
+      songId: this.songId,
+      variant: this.variant,
+      steps: this.stepIndex,
+      behind: Math.max(0, this.ctx.currentTime - this.nextStepTime),
+    };
+  }
+
+  /**
+   * S26g1 test hook: push the scheduler clock `sec` seconds into the past —
+   * simulates a starved setInterval. The resync guard in tick() must drop
+   * the backlog instead of bursting it (the old high-speed bug).
+   */
+  debugStarve(sec: number): void {
+    this.nextStepTime -= sec;
+  }
+
+  /**
    * BACKLOG #7: automated mix audit — the evidence stand-in for the human
    * ear-check. Read-only against the graph (no param writes): returns the
    * live duck constants, the last-written musicBus target, the per-channel
@@ -406,6 +440,16 @@ export class Chiptune {
   private tick = (): void => {
     const now = this.ctx.currentTime;
     const flat = this.flat;
+    // S26g1 — the fell-behind resync (operator: the current song "is broke
+    // an plays at very high speed"). A starved setInterval (background-tab
+    // throttle, a heavy frame spike) leaves nextStepTime in the PAST; the
+    // catch-up loop below would then fire every missed note at clamped
+    // (past) times at once — the machine-gun burst. The guard drops the
+    // backlog instead: the musical position (stepIndex) is kept, the clock
+    // jumps back to realtime, and the song resumes in tempo.
+    if (this.nextStepTime < now - RESYNC_TOLERANCE_S) {
+      this.nextStepTime = now + 0.05;
+    }
     while (this.nextStepTime < now + LOOKAHEAD_S) {
       this.scheduleStep(this.stepIndex, this.nextStepTime);
       this.stepIndex++;
