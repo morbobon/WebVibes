@@ -554,7 +554,10 @@ async function boot(): Promise<void> {
   // ── world: spine + chunk ring (TDD §4) ────────────────────────────────────
   // Phase 24: the title screen is a view of CITY at sunset (operator) — boot
   // builds the city world first; W/S still cycles every stage track.
-  let spine = new TrackSpine(TRACKS.city);
+  // Operator 2026-12-18: ?track=<id> deep-links a stage at boot (e.g. the
+  // minimal-texture testbed). Unknown/absent id falls back to city.
+  const bootTrackId = new URLSearchParams(window.location.search).get('track') ?? '';
+  let spine = new TrackSpine(TRACKS[bootTrackId] ?? TRACKS.city);
   // S26 (D14): the boot spine's road-layer scale — the uniform holder's
   // defaults are generic, so mirror the live spine from frame 1 (the same
   // discipline rebuildWorld follows; boot builds the ring inline).

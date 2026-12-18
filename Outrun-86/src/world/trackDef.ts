@@ -407,6 +407,36 @@ export const METROPOL: TrackDef = {
   surfaces: [],             // dry — the wet gimmick is gone with the old map
 };
 
+// Operator 2026-12-18 (5th "no textures on the terrain in production" report):
+// a deliberately MINIMAL stage — a flat rounded-rectangle loop with near-zero
+// relief — so a clean world (no saved slot, no terrain relief masking the
+// height bands) proves the biome ground-texture seeding reaches the shader.
+// Selectable from the TRACK / map dropdowns; deep-linkable via ?track=minimal.
+export const MINIMAL: TrackDef = {
+  id: 'minimal',
+  name: 'MINIMAL TESTBED',
+  seed: 1,
+  mood: 'day',
+  points: [
+    [0, 0], [220, 0], [320, 100], [320, 300], [220, 400], [0, 400], [-100, 300], [-100, 100],
+  ],
+  sampleSpacing: 2,
+  chunkLength: 256,
+  spawnIndex: 4,
+  closed: true,
+  lanes: 2,
+  roadWidth: 12,
+  terrainHalfWidth: 80,
+  corridorHalf: 8.5, // roadWidth/2 + 2.5
+  bankK: 10,
+  maxBank: (4 * Math.PI) / 180,
+  pinesPerChunk: 0,
+  rocksPerChunk: 0,
+  terrainAmp: 0.12, // near-flat: the ground texture, not relief, is the subject
+  elevAmp: 0.4,
+  surfaces: [{ t0: 0, t1: 1, surface: 'asphalt' }],
+};
+
 export const TRACKS: Record<string, TrackDef> = {
   mountains: MOUNTAINS,
   city: CITY_LIGHTS,
@@ -416,6 +446,7 @@ export const TRACKS: Record<string, TrackDef> = {
   nordic: NORDIC,
   desert: DESERT,
   drag: DRAG_STRIP,
+  minimal: MINIMAL,
 };
 
 // Edit mode (build S10; §3.12 / R1-5): the built-in ids snapshotted at module
