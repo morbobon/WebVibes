@@ -132,6 +132,25 @@ try {
     await sleep(600);
     await page.screenshot({ path: join(EVIDENCE, 's19-embankment.jpeg'), type: 'jpeg', quality: 85 });
     console.log('  shot evidence/editmode/s19-embankment.jpeg');
+
+    // ── 6. The TERRAIN panel's ground-gap slider drives the same writer. ──
+    // The viaduct was probe/doc-only until the knob landed: the slider is
+    // the user-facing path (release commit → applyGroundGap → rebuild).
+    const ui = await page.evaluate(async () => {
+      const el = document.querySelector('[data-tp-gap]');
+      if (!el) return { ok: false, gap: -1, count: -1 };
+      el.value = '1.4';
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 800)); // rebuild + census
+      return {
+        ok: true,
+        gap: window.__outrun.editor.groundGap(),
+        count: window.__outrun.editor.pillarCensus().count,
+      };
+    });
+    assert(ui.ok && Math.abs(ui.gap - 1.4) < 1e-6 && ui.count > 0,
+      `the panel slider writes the gap and raises pillars (gap ${ui.gap}, pillars ${ui.count})`);
+    await page.evaluate(() => window.__outrun.editor.setGroundGap(0)); // leave clean
   }
 
   assert(errors.length === 0, `no page/console errors (got ${errors.length})`);

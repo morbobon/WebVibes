@@ -43,6 +43,11 @@ export interface TextureLayer {
   blend: number;
   /** Optional alpha mask: patchy fbm noise, or hydrology (below datum only). */
   mask: TextureMask;
+  /** 0..1 — the noise mask's patch scale: 0 ≈ 3 m cells, 1 ≈ 30 m. */
+  maskScale: number;
+  /** 0..1 — the noise mask's alpha gain: 0 = all black (the layer is masked
+   *  out entirely), 1 = the full Perlin patchiness at full strength. */
+  maskOpacity: number;
 }
 
 /** Hard cap — the shader's uniform arrays are sized to this. */
@@ -56,6 +61,16 @@ export interface TextureCatalogEntry {
   r: number;
   g: number;
   b: number;
+  /** Optional real scanned albedo (public-relative path — the asphalt_02
+   *  precedent): layerTexture() loads the JPG instead of baking a
+   *  procedural mottle. 512² tile on the shader's 8 m lu grid. */
+  src?: string;
+  /** Optional real scanned normal, packed RGBA (RGB = tangent-space normal,
+   *  A = roughness — one sampler per layer keeps the fragment program under
+   *  MAX_TEXTURE_IMAGE_UNITS). NoColorSpace at runtime. */
+  nsrc?: string;
+  /** 1 = the normal file is DirectX-oriented: the shader flips its G. */
+  nflip?: 0 | 1;
 }
 
 // Tints as sRGB floats (the canvas bytes' own space); the texture build
@@ -66,6 +81,26 @@ const CATALOG: TextureCatalogEntry[] = [
   { id: 'ground:rock', name: 'Rock', r: 0.55, g: 0.53, b: 0.49 },
   { id: 'ground:snow', name: 'Snow', r: 0.92, g: 0.94, b: 0.96 },
   { id: 'ground:soil', name: 'Soil', r: 0.42, g: 0.32, b: 0.24 },
+  // Scanned materials (CC0 — Poly Haven / ambientCG; library records live
+  // under C:\git\Assets\materials\<folder>). Tiles baked from the 2k sets
+  // into public/textures/ground/: 512² albedo JPG + 512² packed RGBA PNG
+  // (RGB normal, A roughness — one sampler per layer).
+  // Tints are the mean sRGB color — the UI swatch and the S24 luminance
+  // pick. Procedural entries stay first: CATALOG[0] is the default layer.
+  { id: 'ground:gravelly_sand', name: 'Gravelly Sand', r: 0.59, g: 0.45, b: 0.31, src: 'textures/ground/gravelly_sand.jpg', nsrc: 'textures/ground/gravelly_sand_nr.png', nflip: 1 },
+  { id: 'ground:hexagonal_concrete_paving', name: 'Hex Concrete Paving', r: 0.69, g: 0.63, b: 0.54, src: 'textures/ground/hexagonal_concrete_paving.jpg', nsrc: 'textures/ground/hexagonal_concrete_paving_nr.png', nflip: 1 },
+  { id: 'ground:leafy_grass', name: 'Leafy Grass', r: 0.61, g: 0.53, b: 0.36, src: 'textures/ground/leafy_grass.jpg', nsrc: 'textures/ground/leafy_grass_nr.png', nflip: 1 },
+  { id: 'ground:red_sand', name: 'Red Sand', r: 0.52, g: 0.36, b: 0.28, src: 'textures/ground/red_sand.jpg', nsrc: 'textures/ground/red_sand_nr.png', nflip: 1 },
+  { id: 'ground:rock_boulder_dry', name: 'Dry Boulder Rock', r: 0.68, g: 0.63, b: 0.57, src: 'textures/ground/rock_boulder_dry.jpg', nsrc: 'textures/ground/rock_boulder_dry_nr.png', nflip: 1 },
+  { id: 'ground:shell_floor_01', name: 'Shell Floor', r: 0.59, g: 0.54, b: 0.47, src: 'textures/ground/shell_floor_01.jpg', nsrc: 'textures/ground/shell_floor_01_nr.png', nflip: 1 },
+  { id: 'ground:snow_02', name: 'Snow 02', r: 0.67, g: 0.67, b: 0.68, src: 'textures/ground/snow_02.jpg', nsrc: 'textures/ground/snow_02_nr.png', nflip: 1 },
+  { id: 'ground:grass004', name: 'Grass 004 (ambientCG)', r: 0.39, g: 0.44, b: 0.2, src: 'textures/ground/grass004.jpg', nsrc: 'textures/ground/grass004_nr.png' },
+  { id: 'ground:aerial_grass_rock', name: 'Aerial Grass Rock', r: 0.46, g: 0.4, b: 0.15, src: 'textures/ground/aerial_grass_rock.jpg', nsrc: 'textures/ground/aerial_grass_rock_nr.png', nflip: 1 },
+  { id: 'ground:aerial_rocks_02', name: 'Aerial Rocks 02', r: 0.45, g: 0.38, b: 0.21, src: 'textures/ground/aerial_rocks_02.jpg', nsrc: 'textures/ground/aerial_rocks_02_nr.png', nflip: 1 },
+  { id: 'ground:asphalt_02', name: 'Asphalt 02', r: 0.37, g: 0.37, b: 0.34, src: 'textures/ground/asphalt_02.jpg', nsrc: 'textures/ground/asphalt_02_nr.png' },
+  { id: 'ground:coast_sand_01', name: 'Coast Sand', r: 0.53, g: 0.47, b: 0.37, src: 'textures/ground/coast_sand_01.jpg', nsrc: 'textures/ground/coast_sand_01_nr.png', nflip: 1 },
+  { id: 'ground:damp_beach_sand', name: 'Damp Beach Sand', r: 0.44, g: 0.39, b: 0.31, src: 'textures/ground/damp_beach_sand.jpg', nsrc: 'textures/ground/damp_beach_sand_nr.png', nflip: 1 },
+  { id: 'ground:forest_floor', name: 'Forest Floor', r: 0.65, g: 0.52, b: 0.36, src: 'textures/ground/forest_floor.jpg', nsrc: 'textures/ground/forest_floor_nr.png', nflip: 1 },
 ];
 const CATALOG_IDS = new Set(CATALOG.map((e) => e.id));
 
@@ -107,6 +142,8 @@ export function normalizeLayer(raw: Partial<TextureLayer>): TextureLayer {
     variation: isNum(raw.variation) ? clamp(raw.variation, 0, 1) : 0,
     blend: isNum(raw.blend) ? clamp(raw.blend, 0, 50) : 2,
     mask,
+    maskScale: isNum(raw.maskScale) ? clamp(raw.maskScale, 0, 1) : 0.25,
+    maskOpacity: isNum(raw.maskOpacity) ? clamp(raw.maskOpacity, 0, 1) : 1,
   };
 }
 
@@ -127,7 +164,7 @@ export function parseTextureLayers(raw: unknown): TextureLayer[] | undefined {
 
 // ── catalogue textures (lazy, seeded, shared) ───────────────────────────────
 
-const texCache = new Map<string, THREE.CanvasTexture>();
+const texCache = new Map<string, THREE.Texture>(); // procedural, scanned, or placeholder
 const s2l = (v: number): number =>
   (v /= 1) <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
 const l2s = (v: number): number =>
@@ -170,15 +207,70 @@ function buildTexture(entry: TextureCatalogEntry, idx: number): THREE.CanvasText
   return tex;
 }
 
-/** The layer's albedo texture (built on first use, shared after). */
-export function layerTexture(id: string): THREE.Texture {
-  let tex = texCache.get(id);
-  if (!tex) {
-    const idx = CATALOG.findIndex((e) => e.id === id);
-    tex = buildTexture(CATALOG[idx >= 0 ? idx : 0], idx >= 0 ? idx : 0);
-    texCache.set(id, tex);
-  }
+/** Shared scanned-map loader: TextureLoader fills asynchronously; on a
+ *  failed fetch the no-throw rule kicks in — the cache and every uniform
+ *  slot still holding the dead object are swapped to the fallback (the
+ *  procedural mottle for albedo, the white placeholder for normal/rough),
+ *  so the shader never samples a texture that never arrived. */
+function loadScanned(
+  id: string, src: string, colorSpace: THREE.ColorSpace,
+  fallback: () => THREE.Texture,
+): THREE.Texture {
+  const tex = new THREE.TextureLoader().load(src, undefined, undefined, () => {
+    const fb = fallback();
+    texCache.set(id, fb);
+    const arrays = [layerUniforms.albedo.value, layerUniforms.normal.value];
+    for (const arr of arrays) {
+      for (let i = 0; i < arr.length; i++) if (arr[i] === tex) arr[i] = fb;
+    }
+  });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = colorSpace;
+  tex.anisotropy = 8;
+  tex.userData.shared = true; // chunk teardown never disposes it
   return tex;
+}
+
+/** The layer's albedo texture (built or loaded on first use, shared after). */
+export function layerTexture(id: string): THREE.Texture {
+  const hit = texCache.get(id);
+  if (hit) return hit;
+  const idx = Math.max(0, CATALOG.findIndex((e) => e.id === id));
+  const entry = CATALOG[idx];
+  const tex = entry.src
+    ? loadScanned(id, entry.src, THREE.SRGBColorSpace, () => buildTexture(entry, idx))
+    : buildTexture(entry, idx);
+  texCache.set(id, tex);
+  return tex;
+}
+
+/** The layer's scanned tangent-space normal (white placeholder when the
+ *  entry carries none — the loop guard never samples unused slots). */
+export function layerNormalTexture(id: string): THREE.Texture {
+  const key = `${id}|n`;
+  const hit = texCache.get(key);
+  if (hit) return hit;
+  const entry = CATALOG.find((e) => e.id === id);
+  const tex = entry?.nsrc
+    ? loadScanned(key, entry.nsrc, THREE.NoColorSpace, () => whiteTex)
+    : whiteTex;
+  texCache.set(key, tex);
+  return tex;
+}
+
+/** S25 leg-11 readout: has each of an entry's maps settled (image != null)?
+ *  Roughness rides the packed normal's alpha, so `rough` mirrors `normal`;
+ *  entries without a scanned map of a kind are trivially settled. */
+export function layerMapsLoaded(id: string): { albedo: boolean; normal: boolean; rough: boolean } {
+  const entry = CATALOG.find((e) => e.id === id);
+  if (!entry) return { albedo: false, normal: false, rough: false };
+  const settled = (key: string, src: string | undefined): boolean =>
+    !src ? true : !!texCache.get(key)?.image;
+  return {
+    albedo: settled(id, entry.src),
+    normal: settled(`${id}|n`, entry.nsrc),
+    rough: settled(`${id}|n`, entry.nsrc),
+  };
 }
 
 // ── shared uniform holder (the vegetation.ts idiom) ─────────────────────────
@@ -204,10 +296,16 @@ export const layerUniforms = {
   // THREE.Texture[] (not the white placeholder's DataTexture): applyLayers
   // writes CanvasTextures into the same slots.
   albedo: { value: Array.from({ length: TEX_LAYER_MAX }, (): THREE.Texture => whiteTex) },
+  /** The packed normal+rough per layer (white placeholder slots — the
+   *  shader's loop guard never samples unused ones). */
+  normal: { value: Array.from({ length: TEX_LAYER_MAX }, (): THREE.Texture => whiteTex) },
   /** x opacity · y bandLow · z bandHigh · w variation */
   a: { value: Array.from({ length: TEX_LAYER_MAX }, v4) },
-  /** x blend · y mask mode (0 none / 1 noise / 2 hydrology) · z,w spare */
+  /** x blend · y mask mode (0 none / 1 noise / 2 hydrology) ·
+   *  z normal G flip (1 = DirectX file) · w spare */
   b: { value: Array.from({ length: TEX_LAYER_MAX }, v4) },
+  /** x maskScale · y maskOpacity (the Perlin mask's two sliders) · z,w spare */
+  c: { value: Array.from({ length: TEX_LAYER_MAX }, v4) },
 };
 
 const MASK_MODE: Record<TextureMask, number> = { none: 0, noise: 1, hydrology: 2 };
@@ -218,13 +316,18 @@ export function applyLayers(layers: TextureLayer[]): void {
   const n = Math.min(layers.length, TEX_LAYER_MAX);
   for (let i = 0; i < TEX_LAYER_MAX; i++) {
     const l = i < n ? layers[i] : null;
+    const entry = l ? CATALOG.find((e) => e.id === l.texture) : null;
     layerUniforms.albedo.value[i] = l ? layerTexture(l.texture) : whiteTex;
+    layerUniforms.normal.value[i] = l ? layerNormalTexture(l.texture) : whiteTex;
     if (l) {
       layerUniforms.a.value[i].set(l.opacity, l.bandLow, l.bandHigh, l.variation);
-      layerUniforms.b.value[i].set(l.blend, MASK_MODE[l.mask], 0, 0);
+      layerUniforms.b.value[i].set(
+        l.blend, MASK_MODE[l.mask], entry?.nflip ?? 0, 0);
+      layerUniforms.c.value[i].set(l.maskScale, l.maskOpacity, 0, 0);
     } else {
       layerUniforms.a.value[i].set(0, 0, 0, 0);
       layerUniforms.b.value[i].set(0, 0, 0, 0);
+      layerUniforms.c.value[i].set(0, 0, 0, 0);
     }
   }
   layerUniforms.count.value = n;

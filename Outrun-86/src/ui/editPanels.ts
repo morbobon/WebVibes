@@ -118,6 +118,10 @@ export interface MapPanelHandlers {
   /** S18 (D2): the sculpt brush — arm toggle + radius/strength/mode rows. */
   onTerrainSculptArmed(on: boolean): void;
   onTerrainSculptBrush(patch: { radius?: number; strength?: number; mode?: string }): void;
+  /** S19 (D3): the ground-gap slider — the viaduct knob: above
+   *  GRADING_MAX_GAP the road rides a deck + pillars, at or below it the
+   *  ground grades an embankment up to the road. */
+  onGroundGap(v: number): void;
   /** S20 (D7): the ROAD section — knob commit (release), preset packs,
    *  explicit generate. */
   onGeneratorKnobs(patch: Partial<GeneratorKnobs>): void;
@@ -157,6 +161,8 @@ export interface MapView {
     sculptRadius: number;
     sculptStrength: number;
     sculptMode: string;
+    /** S19 (D3): the doc's ground gap — the viaduct knob's mirror. */
+    groundGap: number;
   };
   /** S20 (D7): the ROAD section mirrors the session's generator knobs. */
   road: GeneratorKnobs;
@@ -270,6 +276,8 @@ export class EditPanels {
     weatherCbs: Map<string, HTMLInputElement>;
     tp: Map<string, HTMLInputElement>;
     spawnSlider: HTMLInputElement;
+    /** S19 (D3): the ground-gap slider — the viaduct knob's mirror. */
+    gapSlider: HTMLInputElement;
     // S17 (D1/D2): terrain model toggle + field knob rows.
     tpModeSel: HTMLSelectElement;
     tpField: Map<string, HTMLInputElement>;
@@ -1082,6 +1090,7 @@ export class EditPanels {
     const sculptEls = new Map<string, HTMLInputElement | HTMLSelectElement>();
     let sculptCb: HTMLInputElement;
     let spawnSlider: HTMLInputElement;
+    let gapSlider: HTMLInputElement;
     let tpModeSel: HTMLSelectElement;
     if (tpBody) {
       tpBody.innerHTML = `
@@ -1120,9 +1129,10 @@ export class EditPanels {
         <div class="edit-item-row"><span>Bank K</span><input type="range" data-tp="bankK" min="0" max="40" step="1"></div>
         <div class="edit-item-row"><span>Max bank °</span><input type="range" data-tp="maxBankDeg" min="0" max="20" step="0.5"></div>
         <div class="edit-item-row"><span>Terrain width</span><input type="range" data-tp="terrainHalfWidth" min="40" max="160" step="5"></div>
+        <div class="edit-item-row"><span>Ground gap</span><input type="range" data-tp-gap min="0" max="4" step="0.1" title="Road height above the graded ground: at or below 0.5 m the ground grades an embankment up to the road; above it the road rides a viaduct — deck, parapets and pillars (S19)."></div>
         <div class="edit-item-row"><span>Seed</span><input type="range" data-tp="seed" min="0" max="99999" step="1"></div>
         <div class="edit-item-row"><span>Spawn idx</span><input type="range" data-tp="spawnIndex" min="0" max="100" step="1"></div>
-        <div class="edit-item-note">Knobs apply on release — each patch rebuilds the world (§3.4 "terrain editor lite"). Max bank shows degrees; the def stores radians. The model toggle + field knobs/presets drive the S17 field sampler (field mode only); the strip knobs patch the track def. The sculpt brush paints a grayscale heightmap delta over the field (S18, field mode only — arm, then left-drag; right-click disarms).</div>`;
+        <div class="edit-item-note">Knobs apply on release — each patch rebuilds the world (§3.4 "terrain editor lite"). Max bank shows degrees; the def stores radians. The model toggle + field knobs/presets drive the S17 field sampler (field mode only); the strip knobs patch the track def. The sculpt brush paints a grayscale heightmap delta over the field (S18, field mode only — arm, then left-drag; right-click disarms). Ground gap lifts the road over the graded ground: at or below 0.5 m the terrain grades an embankment; above it the road rides a viaduct — deck, parapets and pillars.</div>`;
       for (const el of tpBody.querySelectorAll('[data-tp]')) {
         tp.set((el as HTMLElement).getAttribute('data-tp')!, el as HTMLInputElement);
       }
@@ -1130,6 +1140,9 @@ export class EditPanels {
       for (const [key, el] of tp) {
         el.addEventListener('change', () => h.onTrackPatch(tpPatch(key, Number(el.value))));
       }
+      // S19 (D3): the viaduct knob — release commit, same discipline.
+      gapSlider = tpBody.querySelector('[data-tp-gap]') as HTMLInputElement;
+      gapSlider.addEventListener('change', () => h.onGroundGap(Number(gapSlider.value)));
       // S17 wiring: model select + preset buttons + field knob rows.
       tpModeSel = tpBody.querySelector('[data-tp-mode]') as HTMLSelectElement;
       tpModeSel.addEventListener('change', () => h.onTerrainMode(tpModeSel.value));
@@ -1157,6 +1170,7 @@ export class EditPanels {
       }
     } else {
       spawnSlider = document.createElement('input');
+      gapSlider = document.createElement('input');
       tpModeSel = document.createElement('select');
       sculptCb = document.createElement('input');
     }
@@ -1169,7 +1183,7 @@ export class EditPanels {
         <div class="edit-item-row"><span>Layers</span>
           <button data-tex-add title="Add a ground-texture layer (blended by elevation band)">Add</button>
         </div>
-        <div class="edit-item-note">Each layer blends its ground texture over the base tint between two heights above sea level (the road plane on strip maps). Variation wobbles the band edges with noise; blend softens the fall-off outside the range; the mask gates alpha — patchy noise, or hydrology (shows below sea level only: shore/wet ground).</div>`;
+        <div class="edit-item-note">Each layer blends its ground texture over the base tint between two heights above sea level (the road plane on strip maps). Variation wobbles the band edges with noise; blend softens the fall-off outside the range; the mask gates alpha — patchy noise, or hydrology (shows below sea level only: shore/wet ground). The noise mask carries two sliders: scale sets the patch size, opacity scales the mask's alpha (0 masks the layer out, 1 keeps the full patchiness).</div>`;
       const texListEl = texBody.querySelector('[data-tex-list]') as HTMLElement;
       (texBody.querySelector('[data-tex-add]') as HTMLButtonElement)
         .addEventListener('click', () => h.onTextureAdd());
@@ -1198,6 +1212,8 @@ export class EditPanels {
                 `<option value="${v}"${l.mask === v ? ' selected' : ''}>${label}</option>`).join('')}</select>
               <button data-tex-remove title="Remove this layer">Remove</button>
             </div>
+            <div class="edit-item-row"><span>Noise scale</span><input type="range" data-tex="maskScale" min="0" max="1" step="0.05" value="${l.maskScale}" title="The Perlin mask's patch size: 0 ≈ 3 m cells, 1 ≈ 30 m (Noise mask only)"></div>
+            <div class="edit-item-row"><span>Mask opacity</span><input type="range" data-tex="maskOpacity" min="0" max="1" step="0.05" value="${l.maskOpacity}" title="The Perlin mask's alpha gain: 0 = all black (the layer is masked out), 1 = the full patchiness (Noise mask only)"></div>
           </div>`;
         }).join('');
         for (const row of texListEl.querySelectorAll('[data-tex-layer]')) {
@@ -1311,7 +1327,7 @@ export class EditPanels {
     this.mapEls = {
       readout, name: nameEl, title: titleEl, subtitle: subtitleEl, gfx,
       typeAll, typeCity, typeRural, trafficEnabled, density, variation,
-      modeCbs, weatherCbs, tp, spawnSlider, tpModeSel, tpField,
+      modeCbs, weatherCbs, tp, spawnSlider, gapSlider, tpModeSel, tpField,
       sculptCb, sculptEls, rd, rdLoop, d8Readout, d8K,
     };
   }
@@ -1350,6 +1366,7 @@ export class EditPanels {
       seed: t.seed, spawnIndex: t.spawnIndex,
     };
     for (const [key, el] of els.tp) el.value = String(vals[key] ?? 0);
+    els.gapSlider.value = String(t.groundGap); // S19: the viaduct knob mirrors the doc
     // S17 (D1/D2): model + field knobs mirror the doc; the field rows are
     // disabled while the strip model is active (they only read in field).
     els.tpModeSel.value = t.mode === 'field' ? 'field' : 'strip';

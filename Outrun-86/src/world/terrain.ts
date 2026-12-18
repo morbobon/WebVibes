@@ -553,15 +553,51 @@ function textureLayerBlendGLSL(): string {
     float m = 1.0;
     int mask = int(B.y + 0.5);
     if (mask == 1) {
-      float fb = tNoise(vWPos.xz / 9.0) * 0.62 + tNoise(vWPos.xz / 3.7 + 11.1) * 0.38;
-      m = smoothstep(0.38, 0.62, fb);
+      // The two Perlin sliders: C.x scales the patch period (~3..30 m, the
+      // second octave keeps the 0.41 ratio), C.y gains the mask alpha —
+      // 0 = all black (the layer is masked out), 1 = full patchiness.
+      float ps = mix(3.0, 30.0, uTexLayerC[${li}].x);
+      float fb = tNoise(vWPos.xz / ps) * 0.62
+               + tNoise(vWPos.xz / (ps * 0.41) + 11.1) * 0.38;
+      m = smoothstep(0.38, 0.62, fb) * uTexLayerC[${li}].y;
     } else if (mask == 2) {
       m = 1.0 - smoothstep(uTexDatum, uTexDatum + 0.25, vWPos.y);
     }
     float w = clamp(A.x * e * m, 0.0, 1.0);
+    gTexW[${li}] = w; // the roughness / normal blocks read these later
     if (w > 0.001) {
       diffuseColor.rgb = mix(diffuseColor.rgb, texture2D(uTexLayerAlbedo[${li}], lu).rgb, w);
     }
+  }`);
+  }
+  return blocks.join('');
+}
+
+/** The unrolled per-layer roughness accumulate — gTexW-weighted; roughness
+ *  rides the packed normal's alpha channel. */
+function textureLayerRoughGLSL(): string {
+  const blocks: string[] = [];
+  for (let li = 0; li < TEX_LAYER_MAX; li++) {
+    blocks.push(`
+  if (uTexLayerCount > ${li} && gTexW[${li}] > 0.001) {
+    lrAcc += texture2D(uTexLayerNormal[${li}], lru).a * gTexW[${li}];
+    lrW += gTexW[${li}];
+  }`);
+  }
+  return blocks.join('');
+}
+
+/** The unrolled per-layer tangent-normal accumulate — gTexW-weighted, the
+ *  DirectX G flip per layer flag (B.z). */
+function textureLayerNrmGLSL(): string {
+  const blocks: string[] = [];
+  for (let li = 0; li < TEX_LAYER_MAX; li++) {
+    blocks.push(`
+  if (uTexLayerCount > ${li} && gTexW[${li}] > 0.001) {
+    vec3 nt = texture2D(uTexLayerNormal[${li}], lnu).xyz * 2.0 - 1.0;
+    nt.g *= mix(1.0, -1.0, uTexLayerB[${li}].z);
+    lnAcc += nt * gTexW[${li}];
+    lnW += gTexW[${li}];
   }`);
   }
   return blocks.join('');
@@ -870,6 +906,9 @@ export function buildTerrainChunk(
     shader.uniforms.uTexLayerAlbedo = layerUniforms.albedo;
     shader.uniforms.uTexLayerA = layerUniforms.a;
     shader.uniforms.uTexLayerB = layerUniforms.b;
+    // S25: the packed normal+rough per layer + the Perlin mask sliders.
+    shader.uniforms.uTexLayerNormal = layerUniforms.normal;
+    shader.uniforms.uTexLayerC = layerUniforms.c;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
 attribute vec4 aFamW;
@@ -909,8 +948,15 @@ uniform float uFamNrmScale;
 uniform int uTexLayerCount;
 uniform float uTexDatum;
 uniform sampler2D uTexLayerAlbedo[${TEX_LAYER_MAX}];
+// Packed per layer: RGB = tangent-space normal, A = roughness (one sampler
+// per layer — a separate rough array would blow MAX_TEXTURE_IMAGE_UNITS).
+uniform sampler2D uTexLayerNormal[${TEX_LAYER_MAX}];
 uniform vec4 uTexLayerA[${TEX_LAYER_MAX}];
-uniform vec4 uTexLayerB[${TEX_LAYER_MAX}];`)
+uniform vec4 uTexLayerB[${TEX_LAYER_MAX}];
+uniform vec4 uTexLayerC[${TEX_LAYER_MAX}];
+// The per-layer band weights: written by the unrolled map_fragment blocks,
+// read by the roughness / normal blocks later in main().
+float gTexW[${TEX_LAYER_MAX}];`)
       .replace('#include <map_fragment>', `#include <map_fragment>
 {
   vec4 famDet = vec4(0.0);
@@ -969,6 +1015,17 @@ ${textureLayerBlendGLSL()}
   // aliases into specular speckle at range.
   float rFade = 1.0 - smoothstep(80.0, 180.0, distance(vWPos, cameraPosition));
   roughnessFactor = clamp(roughnessFactor * mix(1.0, famRough, rFade), 0.06, 1.0);
+  // S25: the texture layers' scanned roughness, weighted by the same band
+  // weights the albedo mix used (gTexW, written in map_fragment above).
+  float lrAcc = 0.0; float lrW = 0.0;
+  {
+    vec2 lru = vWPos.xz / 8.0;
+${textureLayerRoughGLSL()}
+  }
+  if (lrW > 0.0) {
+    roughnessFactor = clamp(
+      mix(roughnessFactor, lrAcc / lrW, clamp(lrW, 0.0, 1.0)), 0.06, 1.0);
+  }
 }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 #ifdef USE_NORMALMAP_TANGENTSPACE
@@ -980,6 +1037,17 @@ ${textureLayerBlendGLSL()}
   fnEnc += texture2D(tFamNrm3, vMapUv).rgb * vFamW.a;
   vec3 fn = normalize(fnEnc * 2.0 - 1.0);
   normal = normalize(normal + tbn * vec3(fn.xy * uFamNrmScale, 0.0));
+  // S25: the texture layers' scanned normals — the gTexW-weighted average
+  // in tangent space, mixed over the base relief by the band weights
+  // (the family block's tbn frame carries the transform).
+  float lnW = 0.0; vec3 lnAcc = vec3(0.0, 0.0, 1.0);
+  {
+    vec2 lnu = vWPos.xz / 8.0;
+${textureLayerNrmGLSL()}
+  }
+  if (lnW > 0.0) {
+    normal = normalize(mix(normal, tbn * normalize(lnAcc / lnW), clamp(lnW, 0.0, 1.0)));
+  }
 }
 #endif`);
   };

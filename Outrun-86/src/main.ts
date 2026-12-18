@@ -65,8 +65,8 @@ import {
   type ItemNormal, type ItemRecord, type MapDoc, type VehicleType,
 } from './edit/mapDoc';
 import {
-  applyLayers, defaultLayer, normalizeLayer, textureCatalog as groundTextureCatalog,
-  TEX_LAYER_MAX, type TextureLayer,
+  applyLayers, defaultLayer, layerMapsLoaded, layerUniforms, normalizeLayer,
+  textureCatalog as groundTextureCatalog, TEX_LAYER_MAX, type TextureLayer,
 } from './world/terrainLayers'; // S24 (D13): ground-texture layers
 import { ChaseCam } from './render/cameraRig';
 import { Loop, STEP } from './core/loop';
@@ -409,6 +409,8 @@ async function boot(): Promise<void> {
     onAutoCross: () => { applyAutoCross(); },
     // S24 (D13): the TEXTURES section — add / per-control commit / remove.
     onTextureAdd: () => { applyAddTextureLayer(defaultLayer()); },
+    // S19 (D3): the TERRAIN panel's ground-gap slider (the viaduct knob).
+    onGroundGap: (g) => { applyGroundGap(g); },
     onTextureLayerChange: (i, key, value) => {
       applySetTextureLayer(i, { [key]: value } as Partial<TextureLayer>);
     },
@@ -1871,6 +1873,8 @@ async function boot(): Promise<void> {
         // S18 (D2): the brush state rides the view (session state, not doc).
         sculptArmed: sculptInput.armed,
         sculptRadius, sculptStrength, sculptMode,
+        // S19 (D3): the viaduct knob mirrors the doc's gap.
+        groundGap: editDoc.terrain.groundGap ?? 0,
       },
       // S20 (D7): the ROAD section mirrors the session's generator knobs.
       road: { ...genKnobs },
@@ -2039,6 +2043,7 @@ async function boot(): Promise<void> {
     if (!editDoc) return;
     if (!lastSaveDoc) { editPanels.showHint('Nothing to revert — save first'); return; }
     editDoc = structuredClone(lastSaveDoc);
+    mirrorLayerUniforms(); // S24: the restored doc's layers ride the shaders (drift fix)
     itemLayer.setItems(editDoc.items);
     applyKitDoc(editDoc); // D8: undo restores the hybrid blocks too
     syncMapNow();
@@ -2049,6 +2054,7 @@ async function boot(): Promise<void> {
    *  registers too), and the editor view switches to the starter spine. */
   const newMapDoc = (): void => {
     editDoc = starterMapDoc('new map');
+    mirrorLayerUniforms(); // S24: the starter carries no layers — clear the uniforms (drift fix)
     lastSaveDoc = null; // a fresh session doc has no undo state
     itemLayer.setItems(editDoc.items); // []
     applyKitDoc(editDoc); // D8: a fresh doc carries no hybrid blocks
@@ -2374,6 +2380,7 @@ async function boot(): Promise<void> {
     loadTrack(id, true);
     if (mode === 'edit') {
       editDoc = docForTrackId(id); // S11: the shared resume tier (own slot > registry > fresh)
+      mirrorLayerUniforms(); // S24: the resumed doc's layers ride the shaders (drift fix)
       itemLayer.setItems(editDoc.items);
       applyKitDoc(editDoc); // D8: the resumed map's hybrid layer rebuilds
       syncMapNow();
@@ -3007,6 +3014,12 @@ async function boot(): Promise<void> {
       },
       removeTextureLayer: (i: number): void => { applyRemoveTextureLayer(i); },
       textureCatalog: () => groundTextureCatalog(),
+      /** S25 leg-11 readout: has an entry's albedo/normal/rough settled? */
+      texMapLoaded: (id: string) => layerMapsLoaded(id),
+      /** Drift guard readout: the LIVE shared-uniform layer count. Every doc
+        *  mutation AND swap path (load/enter/exit/select/revert/new) re-mirrors
+        *  it, so this must always equal textureLayers().length in edit. */
+      texUniformCount: (): number => layerUniforms.count.value,
       /** The S24 diffuse probe: the display-referred pixel at a world point
         *  (the rig re-aims, hides occluders, renders + reads back, restores).
         *  Plural: a batch of points, one readback rig pass each. */

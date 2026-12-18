@@ -199,6 +199,97 @@ try {
     await sleep(1500);
     await page.screenshot({ path: join(EVIDENCE, 's24-texture-layers.jpeg'), type: 'jpeg', quality: 85 });
     console.log('  shot evidence/editmode/s24-texture-layers.jpeg');
+
+    // ── 10. Drift guard: every doc swap re-mirrors the layer uniforms. ─────
+    // selectMap / Revert / New used to swap editDoc WITHOUT
+    // mirrorLayerUniforms(), so the shared uniforms kept the PREVIOUS doc's
+    // layers — a resumed/restored/starter doc's texture layers silently never
+    // reached the shader (operator report: "terrains no longer have
+    // textures"). texUniformCount must equal textureLayers().length after
+    // each swap.
+    const trackId = await page.evaluate(() => window.__outrun.spine.def.id);
+    // Save the session first (slot + undo snapshot) so Revert and the resume
+    // tier have something to restore. Headless has no download sink: stub it.
+    await page.evaluate(() => {
+      // eslint-disable-next-line no-undef
+      HTMLAnchorElement.prototype.click = function stub() { void this; };
+      document.querySelector('[data-file-save]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await sleep(400);
+    const drift = await page.evaluate((tid) => {
+      const e = window.__outrun.editor;
+      const out = {};
+      e.addTextureLayer({}); // doc: 2 layers, uniforms mirrored by the add path
+      out.afterAdd = e.texUniformCount();
+      document.querySelector('[data-file-revert]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      out.afterRevert = e.texUniformCount(); // must drop back to the saved 1
+      out.revertDoc = e.textureLayers().length;
+      e.newMap();
+      out.afterNew = e.texUniformCount(); // starter carries none: must clear
+      out.newDoc = e.textureLayers().length;
+      e.selectMap(tid); // resume own slot: the saved doc's 1 layer must ride
+      out.afterSelect = e.texUniformCount();
+      out.selectDoc = e.textureLayers().length;
+      return out;
+    }, trackId);
+    assert(drift.afterAdd === 2 && drift.afterRevert === 1 && drift.revertDoc === 1,
+      `Revert re-mirrors the restored doc's layers (add=${drift.afterAdd}, revert=${drift.afterRevert}, doc=${drift.revertDoc})`);
+    assert(drift.afterNew === 0 && drift.newDoc === 0,
+      `New clears the uniforms to the starter's empty list (uniforms=${drift.afterNew}, doc=${drift.newDoc})`);
+    assert(drift.afterSelect === 1 && drift.selectDoc === 1,
+      `selectMap re-mirrors the resumed doc's layers (uniforms=${drift.afterSelect}, doc=${drift.selectDoc})`);
+
+    // ── 11. Scanned catalogue entries carry real maps that load. ──────────
+    // The catalog grew 14 real Poly Haven / ambientCG albedos (plus their
+    // normal/rough tiles); the layer shader blends albedo + tangent normals
+    // + roughness per layer. Structural leg: entries exist, a real layer
+    // normalizes, and all three maps settle (image != null) after load.
+    const real = cat.filter((c) => c.src);
+    assert(real.length >= 14, `catalogue carries the scanned entries (${real.length})`);
+    await page.evaluate(() => window.__outrun.editor.addTextureLayer({
+      texture: 'ground:forest_floor', opacity: 1, bandLow: -500, bandHigh: 500,
+    }));
+    // SwiftShader decodes the 512² tiles slowly (seconds, not ms): poll
+    // until settled instead of sleeping a fixed budget.
+    const maps = await page.evaluate(async () => {
+      const e = window.__outrun.editor;
+      for (let i = 0; i < 40; i++) {
+        const m = e.texMapLoaded('ground:forest_floor');
+        if (m.albedo && m.normal && m.rough) return m;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return e.texMapLoaded('ground:forest_floor');
+    });
+    assert(maps.albedo && maps.normal && maps.rough,
+      `scanned albedo/normal/rough all load (${JSON.stringify(maps)})`);
+
+    // ── 12. The Perlin mask sliders: opacity blacks the mask out. ────────
+    // maskOpacity 0 gains the mask alpha to black — the layer must go inert
+    // (pixel-equal to the layer being absent at the probe point); the two
+    // sliders clamp into the record through normalizeLayer.
+    const ni = await page.evaluate(() => window.__outrun.editor.addTextureLayer({
+      texture: 'ground:soil', opacity: 1, bandLow: -500, bandHigh: 500,
+      mask: 'noise', maskScale: 0.25, maskOpacity: 1,
+    }));
+    await sleep(1200);
+    await page.evaluate((i) => window.__outrun.editor.setTextureLayer(i, { maskOpacity: 0 }), ni);
+    await sleep(1200);
+    const mBlank = await probe();
+    await page.evaluate((i) => window.__outrun.editor.removeTextureLayer(i), ni);
+    await sleep(1200);
+    const mOff = await probe();
+    assert(Math.abs(lum(mBlank) - lum(mOff)) < 0.02,
+      `mask opacity 0 leaves the layer inert (lum ${lum(mBlank).toFixed(3)} ≈ absent ${lum(mOff).toFixed(3)})`);
+    const mClamp = await page.evaluate(() => {
+      const e = window.__outrun.editor;
+      e.setTextureLayer(0, { maskScale: 5, maskOpacity: -3 });
+      const l = e.textureLayers()[0];
+      return { s: l.maskScale, o: l.maskOpacity };
+    });
+    assert(mClamp.s === 1 && mClamp.o === 0,
+      `the mask sliders clamp into the record (scale ${mClamp.s}, opacity ${mClamp.o})`);
   }
 
   assert(errors.length === 0, `no page/console errors (got ${errors.length})`);
