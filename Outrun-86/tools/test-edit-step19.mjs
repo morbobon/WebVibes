@@ -133,9 +133,10 @@ try {
     await page.screenshot({ path: join(EVIDENCE, 's19-embankment.jpeg'), type: 'jpeg', quality: 85 });
     console.log('  shot evidence/editmode/s19-embankment.jpeg');
 
-    // ── 6. The TERRAIN panel's ground-gap slider drives the same writer. ──
+    // ── 6. The TRACK panel's ground-gap slider drives the same writer. ──
     // The viaduct was probe/doc-only until the knob landed: the slider is
     // the user-facing path (release commit → applyGroundGap → rebuild).
+    // S26: the row moved from TERRAIN to TRACK — the selector is global.
     const ui = await page.evaluate(async () => {
       const el = document.querySelector('[data-tp-gap]');
       if (!el) return { ok: false, gap: -1, count: -1 };
@@ -151,6 +152,61 @@ try {
     assert(ui.ok && Math.abs(ui.gap - 1.4) < 1e-6 && ui.count > 0,
       `the panel slider writes the gap and raises pillars (gap ${ui.gap}, pillars ${ui.count})`);
     await page.evaluate(() => window.__outrun.editor.setGroundGap(0)); // leave clean
+
+    // ── 7. S26: the viaduct variation rows — deck/pillar styles + spacing. ──
+    // Each TRACK row writes the doc (applyViaductPatch) → mirror → rebuild;
+    // the census spacing + live opts follow, and the doc round-trip keeps
+    // the choices (save → exit → re-enter mirrors them back).
+    const vd = await page.evaluate(async () => {
+      // pillars need the gap: lift the road first, then drive the rows.
+      window.__outrun.editor.setGroundGap(1.8);
+      await new Promise((r) => setTimeout(r, 600));
+      const styleSel = document.querySelector('[data-vd="style"]');
+      const pillarSel = document.querySelector('[data-vd="pillar"]');
+      const spacing = document.querySelector('[data-vd="spacing"]');
+      if (!styleSel || !pillarSel || !spacing) return { ok: false };
+      spacing.value = '40';
+      spacing.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 800));
+      const c1 = window.__outrun.editor.pillarCensus();
+      styleSel.value = 'girder';
+      styleSel.dispatchEvent(new Event('change', { bubbles: true }));
+      pillarSel.value = 'round';
+      pillarSel.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 800));
+      const opts = window.__outrun.editor.viaductOpts();
+      const c2 = window.__outrun.editor.pillarCensus();
+      // doc round-trip: save → exit → re-enter; the mirror must restore.
+      window.__outrun.editor.saveDoc();
+      window.__outrun.exitEdit();
+      for (let i = 0; i < 60 && window.__outrun.mode !== 'title'; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      window.__outrun.enterEdit();
+      for (let i = 0; i < 100 && window.__outrun.mode !== 'edit'; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      await new Promise((r) => setTimeout(r, 1200));
+      const opts2 = window.__outrun.editor.viaductOpts();
+      const c3 = window.__outrun.editor.pillarCensus();
+      // leave clean: defaults back, and re-save so the slot isn't left lifted.
+      window.__outrun.editor.setViaductOpts({ style: 'slab', pillar: 'box', spacing: 24 });
+      window.__outrun.editor.setGroundGap(0);
+      window.__outrun.editor.saveDoc();
+      return {
+        ok: true, spacingKnob: c1.spacingKnob, mean: c1.spacings.length
+          ? c1.spacings.reduce((a, b) => a + b, 0) / c1.spacings.length : -1,
+        opts, opts2, count2: c2.count, count3: c3.count,
+      };
+    });
+    assert(vd.ok && vd.spacingKnob === 40 && Math.abs(vd.mean - 40) < 2,
+      `the spacing row drives the census (knob ${vd.spacingKnob}, mean ${vd.mean?.toFixed(1)} m)`);
+    assert(vd.opts.style === 'girder' && vd.opts.pillar === 'round',
+      `the style rows write the live options (${JSON.stringify(vd.opts)})`);
+    assert(vd.opts2.style === 'girder' && vd.opts2.pillar === 'round' && vd.opts2.spacing === 40,
+      `the doc round-trip keeps the viaduct choices (${JSON.stringify(vd.opts2)})`);
+    assert(vd.count2 > 0 && vd.count3 > 0,
+      `pillars still generate under the new styles (girder ${vd.count2}, round ${vd.count3})`);
   }
 
   assert(errors.length === 0, `no page/console errors (got ${errors.length})`);

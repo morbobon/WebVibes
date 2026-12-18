@@ -541,10 +541,13 @@ function textureLayerBlendGLSL(): string {
     vec4 A = uTexLayerA[${li}];
     vec4 B = uTexLayerB[${li}];
     // The wobble shifts BOTH edges together (the band keeps its width and
-    // wanders): ±variation × half-band, one noise cell per ~12 m, de-phased
-    // per layer so stacked layers don't wobble in lockstep.
+    // wanders): ±variation × FULL band width, one noise cell per ~12 m,
+    // de-phased per layer so stacked layers don't wobble in lockstep. The
+    // full-width amplitude is deliberate: a half-width one can never carry
+    // an edge past a point near the band centre (|wobble| < half-width),
+    // which made the Variation slider inert for centred bands (S24 leg 4).
     float wob = (tNoise(vWPos.xz / 12.0 + ${(li * 7.31).toFixed(2)}) - 0.5)
-              * 2.0 * A.w * (A.z - A.y) * 0.5;
+              * 2.0 * A.w * (A.z - A.y);
     float lo = A.y + wob;
     float hi = A.z + wob;
     float e = B.x > 0.001

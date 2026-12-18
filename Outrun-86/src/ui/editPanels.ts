@@ -11,7 +11,7 @@
 // S9 fills the Map panel's TITLE/GRAPHICS/MAP SETTINGS/TERRAIN sections (the
 // document-facing controls — everything here persists through the doc);
 // S11 fills the rest (file menu).
-import { loadSlots, type ItemRecord } from '../edit/mapDoc';
+import { loadSlots, type ItemRecord, type PillarStyle, type ViaductDeckStyle } from '../edit/mapDoc';
 import { VIEW_LAYERS } from '../edit/viewLayers'; // S22 (D9): the registry drives the VIEW section
 import type { GeneratorKnobs } from '../world/roadGenerator'; // S20 (D7): ROAD section knobs
 import { textureCatalog, type TextureLayer } from '../world/terrainLayers'; // S24 (D13): TEXTURES section
@@ -122,6 +122,11 @@ export interface MapPanelHandlers {
    *  GRADING_MAX_GAP the road rides a deck + pillars, at or below it the
    *  ground grades an embankment up to the road. */
   onGroundGap(v: number): void;
+  /** S26: the TRACK panel's viaduct variation rows (deck/pillar style +
+   *  pillar spacing). */
+  onViaductPatch(patch: {
+    viaductStyle?: ViaductDeckStyle; pillarStyle?: PillarStyle; pillarSpacing?: number;
+  }): void;
   /** S20 (D7): the ROAD section — knob commit (release), preset packs,
    *  explicit generate. */
   onGeneratorKnobs(patch: Partial<GeneratorKnobs>): void;
@@ -163,6 +168,8 @@ export interface MapView {
     sculptMode: string;
     /** S19 (D3): the doc's ground gap — the viaduct knob's mirror. */
     groundGap: number;
+    /** S26: the viaduct variation rows' mirror. */
+    viaductStyle: ViaductDeckStyle; pillarStyle: PillarStyle; pillarSpacing: number;
   };
   /** S20 (D7): the ROAD section mirrors the session's generator knobs. */
   road: GeneratorKnobs;
@@ -276,8 +283,13 @@ export class EditPanels {
     weatherCbs: Map<string, HTMLInputElement>;
     tp: Map<string, HTMLInputElement>;
     spawnSlider: HTMLInputElement;
-    /** S19 (D3): the ground-gap slider — the viaduct knob's mirror. */
+    /** S19 (D3): the ground-gap slider — the viaduct knob's mirror (S26:
+     *  rides the TRACK panel now). */
     gapSlider: HTMLInputElement;
+    // S26: the TRACK panel's viaduct variation rows.
+    vdStyle: HTMLSelectElement;
+    vdPillar: HTMLSelectElement;
+    vdSpacing: HTMLInputElement;
     // S17 (D1/D2): terrain model toggle + field knob rows.
     tpModeSel: HTMLSelectElement;
     tpField: Map<string, HTMLInputElement>;
@@ -1091,6 +1103,9 @@ export class EditPanels {
     let sculptCb: HTMLInputElement;
     let spawnSlider: HTMLInputElement;
     let gapSlider: HTMLInputElement;
+    let vdStyle: HTMLSelectElement;
+    let vdPillar: HTMLSelectElement;
+    let vdSpacing: HTMLInputElement;
     let tpModeSel: HTMLSelectElement;
     if (tpBody) {
       tpBody.innerHTML = `
@@ -1129,10 +1144,10 @@ export class EditPanels {
         <div class="edit-item-row"><span>Bank K</span><input type="range" data-tp="bankK" min="0" max="40" step="1"></div>
         <div class="edit-item-row"><span>Max bank °</span><input type="range" data-tp="maxBankDeg" min="0" max="20" step="0.5"></div>
         <div class="edit-item-row"><span>Terrain width</span><input type="range" data-tp="terrainHalfWidth" min="40" max="160" step="5"></div>
-        <div class="edit-item-row"><span>Ground gap</span><input type="range" data-tp-gap min="0" max="4" step="0.1" title="Road height above the graded ground: at or below 0.5 m the ground grades an embankment up to the road; above it the road rides a viaduct — deck, parapets and pillars (S19)."></div>
+
         <div class="edit-item-row"><span>Seed</span><input type="range" data-tp="seed" min="0" max="99999" step="1"></div>
         <div class="edit-item-row"><span>Spawn idx</span><input type="range" data-tp="spawnIndex" min="0" max="100" step="1"></div>
-        <div class="edit-item-note">Knobs apply on release — each patch rebuilds the world (§3.4 "terrain editor lite"). Max bank shows degrees; the def stores radians. The model toggle + field knobs/presets drive the S17 field sampler (field mode only); the strip knobs patch the track def. The sculpt brush paints a grayscale heightmap delta over the field (S18, field mode only — arm, then left-drag; right-click disarms). Ground gap lifts the road over the graded ground: at or below 0.5 m the terrain grades an embankment; above it the road rides a viaduct — deck, parapets and pillars.</div>`;
+        <div class="edit-item-note">Knobs apply on release — each patch rebuilds the world (§3.4 "terrain editor lite"). Max bank shows degrees; the def stores radians. The model toggle + field knobs/presets drive the S17 field sampler (field mode only); the strip knobs patch the track def. The sculpt brush paints a grayscale heightmap delta over the field (S18, field mode only — arm, then left-drag; right-click disarms).</div>`;
       for (const el of tpBody.querySelectorAll('[data-tp]')) {
         tp.set((el as HTMLElement).getAttribute('data-tp')!, el as HTMLInputElement);
       }
@@ -1140,9 +1155,7 @@ export class EditPanels {
       for (const [key, el] of tp) {
         el.addEventListener('change', () => h.onTrackPatch(tpPatch(key, Number(el.value))));
       }
-      // S19 (D3): the viaduct knob — release commit, same discipline.
-      gapSlider = tpBody.querySelector('[data-tp-gap]') as HTMLInputElement;
-      gapSlider.addEventListener('change', () => h.onGroundGap(Number(gapSlider.value)));
+
       // S17 wiring: model select + preset buttons + field knob rows.
       tpModeSel = tpBody.querySelector('[data-tp-mode]') as HTMLSelectElement;
       tpModeSel.addEventListener('change', () => h.onTerrainMode(tpModeSel.value));
@@ -1170,7 +1183,6 @@ export class EditPanels {
       }
     } else {
       spawnSlider = document.createElement('input');
-      gapSlider = document.createElement('input');
       tpModeSel = document.createElement('select');
       sculptCb = document.createElement('input');
     }
@@ -1246,6 +1258,23 @@ export class EditPanels {
         <div class="edit-item-row"><span>Loop</span>
           <input type="checkbox" data-rd="loop" title="Closed lap circuit: the spine closes with a duplicated seam sample (sample n = sample 0).">
         </div>
+        <div class="edit-item-row"><span>Ground gap</span><input type="range" data-tp-gap min="0" max="20" step="0.1" title="Road height above the graded ground: at or below 0.5 m the ground grades an embankment up to the road; above it the road rides a viaduct — deck, parapets and pillars (S19/S26)."></div>
+        <div class="edit-item-row"><span>Viaduct style</span>
+          <select data-vd="style" title="Deck cross-section: slab (flat deck + parapets), girder (deeper deck + side girders), rail (thin guard rail).">
+            <option value="slab">Slab</option>
+            <option value="girder">Girder</option>
+            <option value="rail">Rail</option>
+          </select>
+        </div>
+        <div class="edit-item-row"><span>Pillar style</span>
+          <select data-vd="pillar" title="Shaft shape: box, round column, tapered (wider at the seat), or twin shafts.">
+            <option value="box">Box</option>
+            <option value="round">Round</option>
+            <option value="taper">Taper</option>
+            <option value="twin">Twin</option>
+          </select>
+        </div>
+        <div class="edit-item-row"><span>Pillar spacing</span><input type="range" data-vd="spacing" min="8" max="60" step="2" title="Metres of arc length between pillars (the census spacing follows)."></div>
         <div class="edit-item-row"><span>Length</span><input type="range" data-rd="length" min="200" max="4000" step="10"></div>
         <div class="edit-item-row"><span>Lanes</span><input type="range" data-rd="lanes" min="2" max="6" step="1"></div>
         <div class="edit-item-row"><span>Lane width</span><input type="range" data-rd="width" min="3" max="6" step="0.1"></div>
@@ -1318,16 +1347,35 @@ export class EditPanels {
         });
       }
       rdLoop = rd.get('loop') as HTMLInputElement;
+      // S19/S26: the ground-gap slider + the viaduct variation rows ride
+      // TRACK now (they lived in TERRAIN before S26). Same release-commit
+      // discipline; programmatic mirror writes fire no events.
+      gapSlider = rdBody.querySelector('[data-tp-gap]') as HTMLInputElement;
+      gapSlider.addEventListener('change', () => h.onGroundGap(Number(gapSlider.value)));
+      vdStyle = rdBody.querySelector('[data-vd="style"]') as HTMLSelectElement;
+      vdPillar = rdBody.querySelector('[data-vd="pillar"]') as HTMLSelectElement;
+      vdSpacing = rdBody.querySelector('[data-vd="spacing"]') as HTMLInputElement;
+      vdStyle.addEventListener('change',
+        () => h.onViaductPatch({ viaductStyle: vdStyle.value as ViaductDeckStyle }));
+      vdPillar.addEventListener('change',
+        () => h.onViaductPatch({ pillarStyle: vdPillar.value as PillarStyle }));
+      vdSpacing.addEventListener('change',
+        () => h.onViaductPatch({ pillarSpacing: Number(vdSpacing.value) }));
     } else {
       rdLoop = document.createElement('input');
       d8Readout = document.createElement('span');
       d8K = document.createElement('select');
+      gapSlider = document.createElement('input');
+      vdStyle = document.createElement('select');
+      vdPillar = document.createElement('select');
+      vdSpacing = document.createElement('input');
     }
 
     this.mapEls = {
       readout, name: nameEl, title: titleEl, subtitle: subtitleEl, gfx,
       typeAll, typeCity, typeRural, trafficEnabled, density, variation,
-      modeCbs, weatherCbs, tp, spawnSlider, gapSlider, tpModeSel, tpField,
+      modeCbs, weatherCbs, tp, spawnSlider, gapSlider, vdStyle, vdPillar, vdSpacing,
+      tpModeSel, tpField,
       sculptCb, sculptEls, rd, rdLoop, d8Readout, d8K,
     };
   }
@@ -1367,6 +1415,10 @@ export class EditPanels {
     };
     for (const [key, el] of els.tp) el.value = String(vals[key] ?? 0);
     els.gapSlider.value = String(t.groundGap); // S19: the viaduct knob mirrors the doc
+    // S26: the viaduct variation rows mirror the doc (defaults resolved).
+    els.vdStyle.value = t.viaductStyle;
+    els.vdPillar.value = t.pillarStyle;
+    els.vdSpacing.value = String(t.pillarSpacing);
     // S17 (D1/D2): model + field knobs mirror the doc; the field rows are
     // disabled while the strip model is active (they only read in field).
     els.tpModeSel.value = t.mode === 'field' ? 'field' : 'strip';

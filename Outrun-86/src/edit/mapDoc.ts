@@ -32,6 +32,13 @@ import {
 export const MAP_FORMAT = 'outrun86.map';
 export const MAP_VERSION = 1;
 export const SLOTS_KEY = 'outrun86:editmaps:v1';
+/** S26: viaduct deck + pillar variations (doc vocabulary — world/viaduct.ts
+ *  imports the types; absent doc fields mean the defaults). */
+export type ViaductDeckStyle = 'slab' | 'girder' | 'rail';
+export type PillarStyle = 'box' | 'round' | 'taper' | 'twin';
+export const VIADUCT_STYLES: readonly ViaductDeckStyle[] = ['slab', 'girder', 'rail'];
+export const PILLAR_STYLES: readonly PillarStyle[] = ['box', 'round', 'taper', 'twin'];
+export const PILLAR_SPACING_DEFAULT = 24;
 
 const SURFACE_IDS: SurfaceId[] = ['asphalt', 'wet', 'gravel', 'dirt', 'snow', 'ice'];
 const MOOD_IDS: MoodId[] = ['night', 'sunset', 'overcast', 'twilight', 'day'];
@@ -99,7 +106,12 @@ export interface MapDoc {
    *  field knob set. S18's sculpt PNG dataURL rides this block. S19 (D3):
    *  groundGap — metres of road-to-ground separation (0 = inert; ≤ 0.5 grades
    *  the terrain to the road; above, a viaduct deck + pillars). */
-  terrain: { mode: TerrainMode; knobs: FieldKnobs; sculpt?: string; groundGap?: number };
+  terrain: {
+    mode: TerrainMode; knobs: FieldKnobs; sculpt?: string; groundGap?: number;
+    /** S26: the viaduct deck + pillar variations and their spacing (absent =
+     *  the defaults: slab deck, box pillars, 24 m). */
+    viaductStyle?: ViaductDeckStyle; pillarStyle?: PillarStyle; pillarSpacing?: number;
+  };
   /** S24 (D13): the ground-texture layer list — empty/absent = base tint
     *  only (pre-S24 docs round-trip byte-stable: the serializer omits the
     *  key when the list is empty, and parse maps a missing/garbage list to
@@ -314,7 +326,11 @@ export function serialize(doc: MapDoc): string {
       // S19 (D3): the gap rides the block clamped + rounded (byte-stable);
       // absent = 0 (pre-S19 docs round-trip clean).
       ...(doc.terrain.groundGap !== undefined
-        ? { groundGap: r2(Math.min(4, Math.max(0, doc.terrain.groundGap))) } : {}),
+        ? { groundGap: r2(Math.min(20, Math.max(0, doc.terrain.groundGap))) } : {}),
+      ...(doc.terrain.viaductStyle ? { viaductStyle: doc.terrain.viaductStyle } : {}),
+      ...(doc.terrain.pillarStyle ? { pillarStyle: doc.terrain.pillarStyle } : {}),
+      ...(doc.terrain.pillarSpacing !== undefined
+        ? { pillarSpacing: r2(Math.min(60, Math.max(8, doc.terrain.pillarSpacing))) } : {}),
     },
     // S24 (D13): the layer list serializes only when non-empty — the
     // records are already normalizeLayer-shaped (every write path routes
@@ -563,14 +579,26 @@ function parseTerrain(raw: unknown): MapDoc['terrain'] {
   const knobs = isObj(raw) && isObj(raw.knobs) ? raw.knobs : {};
   // S18 (D2): the sculpt dataURL is kept as-is (a non-string drops to absent).
   const sculpt = isObj(raw) && isStr(raw.sculpt) ? raw.sculpt : undefined;
-  // S19 (D3): the gap clamps into 0..4 (a non-finite drops to absent = 0).
+  // S19 (D3): the gap clamps into 0..20 (a non-finite drops to absent = 0).
   const gapRaw = isObj(raw) && typeof raw.groundGap === 'number'
     && Number.isFinite(raw.groundGap) ? raw.groundGap : undefined;
-  const gap = gapRaw !== undefined ? Math.min(4, Math.max(0, gapRaw)) : undefined;
+  const gap = gapRaw !== undefined ? Math.min(20, Math.max(0, gapRaw)) : undefined;
+  // S26: the viaduct variations — unknown ids drop to absent (defaults).
+  const style = isObj(raw) && VIADUCT_STYLES.includes(raw.viaductStyle as ViaductDeckStyle)
+    ? (raw.viaductStyle as ViaductDeckStyle) : undefined;
+  const pillar = isObj(raw) && PILLAR_STYLES.includes(raw.pillarStyle as PillarStyle)
+    ? (raw.pillarStyle as PillarStyle) : undefined;
+  const spRaw = isObj(raw) && typeof raw.pillarSpacing === 'number'
+    && Number.isFinite(raw.pillarSpacing) ? raw.pillarSpacing : undefined;
+  const spacing = spRaw !== undefined
+    ? Math.min(60, Math.max(8, Math.round(spRaw))) : undefined;
   return {
     mode, knobs: normalizeKnobs(knobs as Partial<FieldKnobs>),
     ...(sculpt ? { sculpt } : {}),
     ...(gap !== undefined ? { groundGap: gap } : {}),
+    ...(style ? { viaductStyle: style } : {}),
+    ...(pillar ? { pillarStyle: pillar } : {}),
+    ...(spacing !== undefined ? { pillarSpacing: spacing } : {}),
   };
 }
 

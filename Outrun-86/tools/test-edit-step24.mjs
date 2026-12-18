@@ -124,24 +124,31 @@ try {
 
     // ── 4. Variation modulates the band edges. ─────────────────────────────
     // Tangent sweep (the city terrain is flat — a lateral sweep drifts on
-    // the bank): band ±3 m around P's height. Variation 0 → every point
-    // reads the layer (uniform, variance = texel mottle only); variation
-    // 0.8 wobbles both edges ±4.8 m → neighbouring points flip in/out →
-    // the layer/base mixture raises the variance.
+    // the bank): 13 points at 10 m steps (±60 m). The band sits 0.8 m BELOW
+    // P's height (width 6 m): at variation 0 every point reads the layer
+    // (uniform — variance = texel mottle only); at variation 1.0 the wobble
+    // wanders ±full width (±6 m), so the low edge crosses the points' height
+    // wherever the de-phased noise exceeds ~0.57 — neighbouring points flip
+    // out and the variance jumps by orders of magnitude. tNoise is a pure
+    // function of world position, so a flip lands in EVERY run (deterministic
+    // leg, not a noise coin-flip — the old ±3 m centred band could never
+    // flip: |wobble| < half-width kept every point inside).
     const sweepPts = [];
-    for (let k = -3; k <= 3; k++) {
+    for (let k = -6; k <= 6; k++) {
       sweepPts.push([P[0] + pick.tx * k * 10, P[1] + pick.tz * k * 10]);
     }
     await page.evaluate(([i, h]) => window.__outrun.editor.setTextureLayer(i, {
-      bandLow: h - 3, bandHigh: h + 3, variation: 0, blend: 1,
+      bandLow: h - 0.8, bandHigh: h + 5.2, variation: 0, blend: 1,
     }), [id1, hAt]);
     await sleep(2500);
     const flatSweep = await page.evaluate((pts) => window.__outrun.editor.terrainPixelProbes(pts), sweepPts);
-    await page.evaluate((i) => window.__outrun.editor.setTextureLayer(i, { variation: 0.8 }), id1);
+    await page.evaluate((i) => window.__outrun.editor.setTextureLayer(i, { variation: 1 }), id1);
     await sleep(2500);
     const varSweep = await page.evaluate((pts) => window.__outrun.editor.terrainPixelProbes(pts), sweepPts);
-    assert(variance(varSweep) > variance(flatSweep),
-      `variation modulates the band edges (variance ${variance(flatSweep).toExponential(2)} → ${variance(varSweep).toExponential(2)})`);
+    const vFlat = variance(flatSweep);
+    const vVar = variance(varSweep);
+    assert(vVar > 1e-4 && vVar > vFlat * 10,
+      `variation modulates the band edges (variance ${vFlat.toExponential(2)} → ${vVar.toExponential(2)})`);
 
     // ── 5. Blend distance softens the ramp. ────────────────────────────────
     // The band sits 3-5 m BELOW P: the point is just past the upper edge, so

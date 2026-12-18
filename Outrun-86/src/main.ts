@@ -12,6 +12,7 @@ import {
 import {
   DECK_THICKNESS, DECK_TOP_OFFSET, setGroundGap as setViaductGap,
   getGroundGap as getViaductGap, viaductCensus, viaductDropChunk,
+  setViaductOptions, getViaductOptions,
   type ViaductCensus,
 } from './world/viaduct'; // S19 (D3): road-to-ground deck/pillars + census
 import {
@@ -61,8 +62,9 @@ import {
 } from './edit/viewLayers';
 import {
   docForTrack, docDefToTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
-  slugify, starterMapDoc, storeDoc, trackToDocDef,
+  slugify, starterMapDoc, storeDoc, trackToDocDef, PILLAR_SPACING_DEFAULT,
   type ItemNormal, type ItemRecord, type MapDoc, type VehicleType,
+  type PillarStyle, type ViaductDeckStyle,
 } from './edit/mapDoc';
 import {
   applyLayers, defaultLayer, layerMapsLoaded, layerUniforms, normalizeLayer,
@@ -409,8 +411,10 @@ async function boot(): Promise<void> {
     onAutoCross: () => { applyAutoCross(); },
     // S24 (D13): the TEXTURES section — add / per-control commit / remove.
     onTextureAdd: () => { applyAddTextureLayer(defaultLayer()); },
-    // S19 (D3): the TERRAIN panel's ground-gap slider (the viaduct knob).
+    // S19 (D3): the TRACK panel's ground-gap slider (the viaduct knob).
     onGroundGap: (g) => { applyGroundGap(g); },
+    // S26: the TRACK panel's viaduct variation rows.
+    onViaductPatch: (patch) => { applyViaductPatch(patch); },
     onTextureLayerChange: (i, key, value) => {
       applySetTextureLayer(i, { [key]: value } as Partial<TextureLayer>);
     },
@@ -1335,10 +1339,37 @@ async function boot(): Promise<void> {
    *  rebuild discipline (the terrain-knob pattern; clamped 0..4 in the doc). */
   const applyGroundGap = (g: number): void => {
     if (!editDoc || mode !== 'edit') return;
-    editDoc.terrain.groundGap = Math.min(4, Math.max(0, g));
+    editDoc.terrain.groundGap = Math.min(20, Math.max(0, g));
     setGradingGap(editDoc.terrain.groundGap);
     setViaductGap(editDoc.terrain.groundGap);
     rebuildWorld(spine.def, editDoc);
+  };
+  /** S26: mirror the doc's viaduct options (deck/pillar style + spacing) —
+   *  same discipline as the gap: every world-build path routes through here.
+   *  NB: NO mode check — enterEdit mirrors BEFORE `mode = 'edit'` lands
+   *  (line: the dip callback's last assignment), and editDoc is null
+   *  outside edit anyway (exitEdit drops the session doc). */
+  const mirrorViaductOptions = (): void => {
+    const t = editDoc ? editDoc.terrain : null;
+    setViaductOptions({
+      style: t?.viaductStyle ?? 'slab',
+      pillar: t?.pillarStyle ?? 'box',
+      spacing: t?.pillarSpacing ?? PILLAR_SPACING_DEFAULT,
+    });
+  };
+  /** S26: the TRACK section's viaduct rows — doc write → mirror → rebuild. */
+  const applyViaductPatch = (patch: {
+    viaductStyle?: ViaductDeckStyle; pillarStyle?: PillarStyle; pillarSpacing?: number;
+  }): void => {
+    if (!editDoc || mode !== 'edit') return;
+    if (patch.viaductStyle) editDoc.terrain.viaductStyle = patch.viaductStyle;
+    if (patch.pillarStyle) editDoc.terrain.pillarStyle = patch.pillarStyle;
+    if (patch.pillarSpacing !== undefined) {
+      editDoc.terrain.pillarSpacing = Math.min(60, Math.max(8, Math.round(patch.pillarSpacing)));
+    }
+    mirrorViaductOptions();
+    rebuildWorld(spine.def, editDoc);
+    syncMapNow();
   };
   /** S20 (D7): road generator commit — knob merge → doc write → generated
    *  def over the LIVE def (only generator-owned fields replace) → world
@@ -1875,6 +1906,10 @@ async function boot(): Promise<void> {
         sculptRadius, sculptStrength, sculptMode,
         // S19 (D3): the viaduct knob mirrors the doc's gap.
         groundGap: editDoc.terrain.groundGap ?? 0,
+        // S26: the viaduct variation rows mirror the doc (defaults resolved).
+        viaductStyle: editDoc.terrain.viaductStyle ?? 'slab',
+        pillarStyle: editDoc.terrain.pillarStyle ?? 'box',
+        pillarSpacing: editDoc.terrain.pillarSpacing ?? PILLAR_SPACING_DEFAULT,
       },
       // S20 (D7): the ROAD section mirrors the session's generator knobs.
       road: { ...genKnobs },
@@ -1929,7 +1964,7 @@ async function boot(): Promise<void> {
     setSculptOverlay(sculptGrid);
     // S19 (D3): the gap rides with the doc (same idempotent rule).
     const gap = doc?.terrain?.groundGap ?? 0;
-    setGradingGap(gap); setViaductGap(gap);
+    setGradingGap(gap); setViaductGap(gap); mirrorViaductOptions();
     // D8: the hybrid kit pieces + procedural crosses ride with the doc.
     applyKitDoc(doc);
   };
@@ -2092,6 +2127,7 @@ async function boot(): Promise<void> {
       sculptLoadFromDoc(); // S18 (D2): the doc's sculpt PNG decodes into the grid
       setGradingGap(editDoc.terrain.groundGap ?? 0); // S19 (D3)
       setViaductGap(editDoc.terrain.groundGap ?? 0);
+      mirrorViaductOptions(); // S26: the doc's deck/pillar variations ride too
       mirrorLayerUniforms();      // S24 (D13): the doc's layers ride the shaders
       // S20 (D7): the doc's generator knobs mirror into the session state —
       // entry reuses the live spine (no rebuild, the S17 resumed-session
@@ -2271,7 +2307,7 @@ async function boot(): Promise<void> {
     setSculptOverlay(sculptGrid);
     // S19 (D3): the gap mirrors the same way — sampler grading + viaduct build.
     const gap = doc?.terrain?.groundGap ?? 0;
-    setGradingGap(gap); setViaductGap(gap);
+    setGradingGap(gap); setViaductGap(gap); mirrorViaductOptions();
     ring.disposeAll();
     traffic?.dispose(); traffic = null;
     spine = new TrackSpine(def);
@@ -3069,6 +3105,15 @@ async function boot(): Promise<void> {
         return (h >>> 0).toString(16).padStart(8, '0');
       },
       pillarCensus: (): ViaductCensus => viaductCensus(),
+      /** S26: the live viaduct options + a writer for the headless tests. */
+      viaductOpts: () => ({ ...getViaductOptions() }),
+      setViaductOpts: (p: {
+        style?: ViaductDeckStyle; pillar?: PillarStyle; spacing?: number;
+      }): void => {
+        applyViaductPatch({
+          viaductStyle: p.style, pillarStyle: p.pillar, pillarSpacing: p.spacing,
+        });
+      },
       /** Min deck-underside over terrain along the spine (step 4). The
        *  graded band puts the ground under the deck at road − gap, so the
        *  viaduct range reads gap − deck stack positive by construction;

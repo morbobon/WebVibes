@@ -22,6 +22,8 @@ import { heightAt } from './terrain';
 // GRADING_MAX_GAP lives in fieldTerrain (the sampler owns the threshold);
 // viaduct imports it — no new runtime cycle (track → viaduct → fieldTerrain).
 import { fieldTerrainHeight, getTerrainModel, GRADING_MAX_GAP } from './fieldTerrain';
+import type { PillarStyle, ViaductDeckStyle } from '../edit/mapDoc';
+import { PILLAR_SPACING_DEFAULT } from '../edit/mapDoc';
 
 /** Deck slab depth (m) — the shaft cap head hangs at its underside. */
 export const DECK_THICKNESS = 0.6;
@@ -29,19 +31,40 @@ export const DECK_THICKNESS = 0.6;
 export const DECK_TOP_OFFSET = 0.05;
 export const PARAPET_HEIGHT = 0.9;
 export const PARAPET_WIDTH = 0.3;
-/** Equidistant pillar spacing knob (m of arc length). */
-export const PILLAR_SPACING = 24;
+/** Default equidistant pillar spacing (m of arc length) — the doc's
+ *  terrain.pillarSpacing overrides it via setViaductOptions. */
+export const PILLAR_SPACING = PILLAR_SPACING_DEFAULT;
 /** Rectangular shaft footprint (m) — plan D3's "rectangular shafts". */
 export const PILLAR_WIDTH = 2.6;
 /** Shaft seats this deep into the terrain (no floating caps). */
 const PILLAR_SEAT = 0.5;
+/** S26 girder deck: extra depth + side girders hanging under the edges. */
+const GIRDER_DEPTH = 1.0;
+const GIRDER_HANG = 0.7;
+const GIRDER_W = 0.8;
+/** S26 rail deck: a thin guard rail instead of the parapet wall. */
+const RAIL_HEIGHT = 0.45;
+const RAIL_WIDTH = 0.12;
 
 let activeGap = 0;
+let activeStyle: ViaductDeckStyle = 'slab';
+let activePillar: PillarStyle = 'box';
+let activeSpacing = PILLAR_SPACING_DEFAULT;
 
 /** Mirror the doc's groundGap into the build state (main.ts, every world
  *  build — the setTerrainModel pattern). */
 export function setGroundGap(g: number): void { activeGap = g; }
 export function getGroundGap(): number { return activeGap; }
+
+/** S26: mirror the doc's viaduct options (fully resolved by the caller). */
+export function setViaductOptions(o: {
+  style: ViaductDeckStyle; pillar: PillarStyle; spacing: number;
+}): void {
+  activeStyle = o.style; activePillar = o.pillar; activeSpacing = o.spacing;
+}
+export function getViaductOptions(): { style: ViaductDeckStyle; pillar: PillarStyle; spacing: number } {
+  return { style: activeStyle, pillar: activePillar, spacing: activeSpacing };
+}
 
 // ── pillar registry (census) ────────────────────────────────────────────────
 // chunkIndex → arc-length positions (m) of that chunk's pillars. Rebuilds
@@ -65,9 +88,9 @@ export function viaductCensus(): ViaductCensus {
   const spacings: number[] = [];
   for (let i = 1; i < all.length; i++) {
     const d = all[i] - all[i - 1];
-    if (d < PILLAR_SPACING * 1.5) spacings.push(d); // seam wrap: not a spacing
+    if (d < activeSpacing * 1.5) spacings.push(d); // seam wrap: not a spacing
   }
-  return { count: all.length, spacings, spacingKnob: PILLAR_SPACING };
+  return { count: all.length, spacings, spacingKnob: activeSpacing };
 }
 
 /** Terrain height under a pillar at (x, z): the ACTIVE model (field or
@@ -107,22 +130,57 @@ function box(
   out: number[], idx: number[],
   cx: number, cz: number, yTop: number, yBottom: number, w: number, d: number,
 ): void {
+  boxT(out, idx, cx, cz, yTop, yBottom, w, d, w, d);
+}
+
+/** One tapered box (S26 'taper' pillars): the top and bottom footprints may
+ *  differ (wBot/dBot at the seated end, wTop/dTop at the cap). */
+function boxT(
+  out: number[], idx: number[],
+  cx: number, cz: number, yTop: number, yBottom: number,
+  wTop: number, dTop: number, wBot: number, dBot: number,
+): void {
   if (yTop - yBottom < 0.05) return;
-  const hw = w / 2, hd = d / 2;
-  const c0: Vec3 = [cx - hw, yBottom, cz - hd];
-  const c1: Vec3 = [cx + hw, yBottom, cz - hd];
-  const c2: Vec3 = [cx + hw, yBottom, cz + hd];
-  const c3: Vec3 = [cx - hw, yBottom, cz + hd];
-  const t0: Vec3 = [cx - hw, yTop, cz - hd];
-  const t1: Vec3 = [cx + hw, yTop, cz - hd];
-  const t2: Vec3 = [cx + hw, yTop, cz + hd];
-  const t3: Vec3 = [cx - hw, yTop, cz + hd];
+  const hwT = wTop / 2, hdT = dTop / 2, hwB = wBot / 2, hdB = dBot / 2;
+  const c0: Vec3 = [cx - hwB, yBottom, cz - hdB];
+  const c1: Vec3 = [cx + hwB, yBottom, cz - hdB];
+  const c2: Vec3 = [cx + hwB, yBottom, cz + hdB];
+  const c3: Vec3 = [cx - hwB, yBottom, cz + hdB];
+  const t0: Vec3 = [cx - hwT, yTop, cz - hdT];
+  const t1: Vec3 = [cx + hwT, yTop, cz - hdT];
+  const t2: Vec3 = [cx + hwT, yTop, cz + hdT];
+  const t3: Vec3 = [cx - hwT, yTop, cz + hdT];
   quad(out, idx, c0, c1, c2, c3);       // bottom
   quad(out, idx, t3, t2, t1, t0);       // top
   quad(out, idx, c0, t0, t1, c1);       // sides
   quad(out, idx, c1, t1, t2, c2);
   quad(out, idx, c2, t2, t3, c3);
   quad(out, idx, c3, t3, t0, c0);
+}
+
+/** One vertical N-gon prism (S26 'round' pillars): `sides` quads around the
+ *  rim, flat caps top and bottom. */
+function prism(
+  out: number[], idx: number[],
+  cx: number, cz: number, yTop: number, yBottom: number,
+  radius: number, sides: number, rot = 0,
+): void {
+  if (yTop - yBottom < 0.05) return;
+  const ring = (y: number): Vec3[] => {
+    const r: Vec3[] = [];
+    for (let k = 0; k < sides; k++) {
+      const a = rot + (k / sides) * Math.PI * 2;
+      r.push([cx + Math.cos(a) * radius, y, cz + Math.sin(a) * radius]);
+    }
+    return r;
+  };
+  const lo = ring(yBottom);
+  const hi = ring(yTop);
+  for (let k = 0; k < sides; k++) {
+    const k2 = (k + 1) % sides;
+    quad(out, idx, lo[k], lo[k2], hi[k2], hi[k]);
+  }
+  // No caps: the top is covered by the cap head, the bottom seats in terrain.
 }
 
 /** Build one chunk's viaduct (deck slab + parapets + pillar shafts), or null
@@ -150,12 +208,16 @@ export function buildViaductChunk(
     return [s.x + s.sx * cb * lat, s.elev + Math.sin(s.bank) * lat + yOff, s.z + s.sz * cb * lat];
   };
 
-  let nextPillar = spine.samples[i0].s + PILLAR_SPACING;
+  // S26: the deck + pillar variations ride the doc's options.
+  const deckT = activeStyle === 'girder' ? GIRDER_DEPTH : DECK_THICKNESS;
+  const parH = activeStyle === 'rail' ? RAIL_HEIGHT : PARAPET_HEIGHT;
+  const parW = activeStyle === 'rail' ? RAIL_WIDTH : PARAPET_WIDTH;
+  let nextPillar = spine.samples[i0].s + activeSpacing;
   for (let i = i0; i < i1; i++) {
     const s = spine.samples[i];
     const n = spine.samples[i + 1];
     const topY = -DECK_TOP_OFFSET;
-    const botY = topY - DECK_THICKNESS;
+    const botY = topY - deckT;
     // Bottom face + outer skirts + deck top, segment by segment.
     quad(positions, indices,
       pt(s, -half, botY), pt(s, half, botY), pt(n, half, botY), pt(n, -half, botY));
@@ -165,10 +227,21 @@ export function buildViaductChunk(
       pt(s, half, botY), pt(s, half, topY), pt(n, half, topY), pt(n, half, botY));
     quad(positions, indices,
       pt(s, -half, topY), pt(s, half, topY), pt(n, half, topY), pt(n, -half, topY));
-    // Parapets: inner + outer wall + cap, both sides.
+    // S26 girder deck: side girders hanging under the edges.
+    if (activeStyle === 'girder') {
+      for (const sgn of [-1, 1]) {
+        const inr = sgn * (half - 0.2);
+        const out = inr + sgn * GIRDER_W;
+        const gy = botY - GIRDER_HANG;
+        quad(positions, indices, pt(s, inr, botY), pt(s, out, botY), pt(n, out, botY), pt(n, inr, botY));
+        quad(positions, indices, pt(s, out, botY), pt(s, out, gy), pt(n, out, gy), pt(n, out, botY));
+        quad(positions, indices, pt(s, inr, gy), pt(s, inr, botY), pt(n, inr, botY), pt(n, inr, gy));
+      }
+    }
+    // Parapets (or the S26 rail): inner + outer wall + cap, both sides.
     for (const sgn of [-1, 1]) {
-      const inr = sgn * (half - PARAPET_WIDTH);
-      const cap = topY + PARAPET_HEIGHT;
+      const inr = sgn * (half - parW);
+      const cap = topY + parH;
       quad(positions, indices, // wall inboard face
         pt(s, inr, topY), pt(s, inr, cap), pt(n, inr, cap), pt(n, inr, topY));
       quad(positions, indices, // cap
@@ -180,12 +253,29 @@ export function buildViaductChunk(
     // even when the terrain buries the shaft).
     if (s.s >= nextPillar) {
       const g = groundUnder(s.x, s.z, def, s.bank, s.elev);
-      const shaftTop = s.elev - DECK_TOP_OFFSET - DECK_THICKNESS;
+      const shaftTop = s.elev - DECK_TOP_OFFSET - deckT;
       const shaftBottom = Math.min(g - PILLAR_SEAT, shaftTop - 0.3);
-      box(positions, indices, s.x, s.z, shaftTop, shaftBottom, PILLAR_WIDTH, PILLAR_WIDTH);
-      box(positions, indices, s.x, s.z, shaftTop, shaftTop - 0.4, PILLAR_WIDTH + 0.6, PILLAR_WIDTH + 0.6);
+      if (activePillar === 'round') {
+        const r = PILLAR_WIDTH * 0.55;
+        prism(positions, indices, s.x, s.z, shaftTop, shaftBottom, r, 10);
+        prism(positions, indices, s.x, s.z, shaftTop, shaftTop - 0.4, r + 0.35, 10);
+      } else if (activePillar === 'taper') {
+        boxT(positions, indices, s.x, s.z, shaftTop, shaftBottom,
+          PILLAR_WIDTH, PILLAR_WIDTH, PILLAR_WIDTH * 1.7, PILLAR_WIDTH * 1.7);
+        box(positions, indices, s.x, s.z, shaftTop, shaftTop - 0.4, PILLAR_WIDTH + 0.6, PILLAR_WIDTH + 0.6);
+      } else if (activePillar === 'twin') {
+        // Two shafts straddling the road direction; the deck underside is
+        // the cap (no cross beam — it would fight the bank roll).
+        for (const sgn of [-1, 1]) {
+          box(positions, indices, s.x + s.sx * sgn * 1.2, s.z + s.sz * sgn * 1.2,
+            shaftTop, shaftBottom, 1.2, 1.2);
+        }
+      } else {
+        box(positions, indices, s.x, s.z, shaftTop, shaftBottom, PILLAR_WIDTH, PILLAR_WIDTH);
+        box(positions, indices, s.x, s.z, shaftTop, shaftTop - 0.4, PILLAR_WIDTH + 0.6, PILLAR_WIDTH + 0.6);
+      }
       arcs.push(s.s);
-      nextPillar += PILLAR_SPACING;
+      nextPillar += activeSpacing;
     }
   }
 
