@@ -21,8 +21,9 @@
 //   * Blend leg: the band sits 3-5 m BELOW P — the point is just past the
 //     upper edge, so a tight blend (0.5 m) leaves it at base while a soft
 //     blend (8 m) reaches it partway toward the layer.
-// Contracts (plan §S24):
-//   1. empty layer list = base tint (probe colour reference);
+// Contracts (plan §S24; S26h H1: boot docs ride a seeded layer set, so the
+// base reference is the SEEDED ground and every leg stays relative to it):
+//   1. seeded layer list = base tint (probe colour reference);
 //   2. a full-opacity full-band layer shifts the tint toward the texture;
 //   3. band low/high clamp opacity outside the range (≈ base);
 //   4. variation modulates the band edges (sweep variance rises);
@@ -89,9 +90,13 @@ try {
       `probe point clears the datum (h = ${hAt.toFixed(2)} m > 0.5)`);
     const probe = () => page.evaluate((p) => window.__outrun.editor.terrainPixelProbe(p), P);
 
-    // ── 1. Base tint with an empty layer list. ─────────────────────────────
+    // ── 1. Base tint with the seeded list. S26h (H1): boot docs now carry
+    // the per-track default ground-texture set — the operator's "I still
+    // don't see any textures on the terrain" WAS this empty start. The base
+    // reference below is the seeded ground; every later leg stays relative
+    // to it (add/remove cycles return to the same seed state). ─────────────
     const layers0 = await page.evaluate(() => window.__outrun.editor.textureLayers());
-    assert(layers0.length === 0, `boot has no texture layers (got ${layers0.length})`);
+    assert(layers0.length > 0, `boot carries the seeded ground layers (got ${layers0.length})`);
     const base = await probe();
     assert(base.r + base.g + base.b > 0, `base tint probes (${base.r},${base.g},${base.b})`);
 
@@ -215,6 +220,10 @@ try {
     // textures"). texUniformCount must equal textureLayers().length after
     // each swap.
     const trackId = await page.evaluate(() => window.__outrun.spine.def.id);
+    // S26h (H1): every doc now carries a seeded ground-texture set, so the
+    // drift legs compare against the RUNTIME doc length (N), not absolutes.
+    const savedN = await page.evaluate(() => window.__outrun.editor.textureLayers().length);
+    assert(savedN > 0, `the session doc carries layers to drift-test (N=${savedN})`);
     // Save the session first (slot + undo snapshot) so Revert and the resume
     // tier have something to restore. Headless has no download sink: stub it.
     await page.evaluate(() => {
@@ -227,25 +236,26 @@ try {
     const drift = await page.evaluate((tid) => {
       const e = window.__outrun.editor;
       const out = {};
-      e.addTextureLayer({}); // doc: 2 layers, uniforms mirrored by the add path
+      e.addTextureLayer({}); // doc: N+1 layers, uniforms mirrored by the add path
       out.afterAdd = e.texUniformCount();
       document.querySelector('[data-file-revert]')
         ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      out.afterRevert = e.texUniformCount(); // must drop back to the saved 1
+      out.afterRevert = e.texUniformCount(); // must drop back to the saved N
       out.revertDoc = e.textureLayers().length;
       e.newMap();
-      out.afterNew = e.texUniformCount(); // starter carries none: must clear
+      out.afterNew = e.texUniformCount(); // S26h (H1): the starter rides the generic seed
       out.newDoc = e.textureLayers().length;
-      e.selectMap(tid); // resume own slot: the saved doc's 1 layer must ride
+      e.selectMap(tid); // resume own slot: the saved doc's N layers must ride
       out.afterSelect = e.texUniformCount();
       out.selectDoc = e.textureLayers().length;
       return out;
     }, trackId);
-    assert(drift.afterAdd === 2 && drift.afterRevert === 1 && drift.revertDoc === 1,
-      `Revert re-mirrors the restored doc's layers (add=${drift.afterAdd}, revert=${drift.afterRevert}, doc=${drift.revertDoc})`);
-    assert(drift.afterNew === 0 && drift.newDoc === 0,
-      `New clears the uniforms to the starter's empty list (uniforms=${drift.afterNew}, doc=${drift.newDoc})`);
-    assert(drift.afterSelect === 1 && drift.selectDoc === 1,
+    assert(drift.afterAdd === savedN + 1 && drift.afterRevert === savedN
+      && drift.revertDoc === savedN,
+      `Revert re-mirrors the restored doc's layers (add=${drift.afterAdd} of ${savedN + 1}, revert=${drift.afterRevert}, doc=${drift.revertDoc})`);
+    assert(drift.afterNew === drift.newDoc && drift.newDoc > 0,
+      `New seeds the starter's generic layer set (uniforms=${drift.afterNew}, doc=${drift.newDoc})`);
+    assert(drift.afterSelect === savedN && drift.selectDoc === savedN,
       `selectMap re-mirrors the resumed doc's layers (uniforms=${drift.afterSelect}, doc=${drift.selectDoc})`);
 
     // ── 11. Scanned catalogue entries carry real maps that load. ──────────

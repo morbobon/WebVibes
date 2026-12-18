@@ -258,7 +258,7 @@ try {
   await page.evaluate(() => window.__outrun.enterEdit()); // already in edit: a no-op guard check
   const reentered = await waitFor(page, () => window.__outrun.mode === 'edit', 'stay in edit');
   if (reentered) {
-    await page.click('[data-panel="editor"] [data-play-track]');
+    await page.click('[data-play-track]'); // S26h (H3): the button rides the top-center toolbar
     const racing = await waitFor(page, () => window.__outrun.mode === 'drive',
       'PLAY TRACK → drive', 60000);
     assert(racing, 'PLAY TRACK puts the edited map live as a race');

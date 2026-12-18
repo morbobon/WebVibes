@@ -43,10 +43,21 @@ try {
       window.__outrun.editor.addItem('veg:pine', [s.x + 40, 0, s.z + 40]);
     });
 
-    // Let the chunk ring settle on its base window before reading baselines.
+    // Let the chunk ring settle before reading baselines. S26h (H4): the
+    // editor entry rides the FULL draw distance (slider 4×) — assert the new
+    // default, then drop to the construction base (1×) for the scaling legs.
     await waitFor(page, () => window.__outrun.editor.viewRange().ringChunks >= 5,
-      'ring streams its base window', 60000);
+      'ring streams its window', 60000);
     await sleep(1500);
+    const entry = await view();
+    assert(entry.scale === 4 && entry.camFar === 5600,
+      `editor default draw distance is FULL (scale 4, camFar 5600; got ${entry.scale}/${entry.camFar})`);
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-set-viewrange]');
+      el.value = '1';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await sleep(300);
     const base = await view();
     assert(base.scale === 1 && base.camFar === 1400,
       `base view range: scale 1, camera far 1400 (got ${base.scale}/${base.camFar})`);
@@ -144,11 +155,26 @@ try {
       'the ring window shrinks back on exit', 60000);
     assert(shrunk, 'streamed chunks shrink back to the base window');
     const after = await layers();
-    const leaked = after.filter((l) => l.id !== 'edit-items' && !l.visible);
+    // Two layers are DOC-CONDITIONAL: their root visibility is owned by the
+    // doc layer (applied AFTER restoreView on every mode boundary), not by
+    // the view registry — so they are not registry "leaks":
+    //   • edit-items hides outside edit (itemLayer.exit, §3.17);
+    //   • kit-roads hides when the applied doc carries no kit pieces/crosses
+    //     (kitDocLayer's D6 rule: "the layer renders exactly what the doc
+    //     holds" — city's starter doc has none, so it hides on exit).
+    // The registry-driven layers must all be visible; the doc-owned ones get
+    // their own assertions below.
+    const DOC_OWNED = new Set(['edit-items', 'kit-roads']);
+    const leaked = after.filter((l) => !DOC_OWNED.has(l.id) && !l.visible);
     assert(leaked.length === 0,
       `the title renders the full scene (leaked layers: ${leaked.map((l) => l.id).join(',') || 'none'})`);
     assert(after.find((l) => l.id === 'edit-items').visible === false,
       'edit-items stays hidden outside edit (itemLayer owns that root)');
+    // kit-roads mirrors the applied doc exactly (pieces>0 || crosses>0).
+    const kit = await page.evaluate(() => window.__outrun.kitDoc());
+    const kitLayer = after.find((l) => l.id === 'kit-roads');
+    assert(kitLayer.visible === (kit.pieces > 0 || kit.crosses > 0),
+      `kit-roads mirrors the doc (pieces ${kit.pieces}, crosses ${kit.crosses}, visible ${kitLayer.visible})`);
 
     // ── 5. 📸 Evidence: re-enter, hide vegetation, open the VIEW section,
     // aerial over the start — the toggle reads against the city trees.

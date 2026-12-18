@@ -107,6 +107,28 @@
   }
   .edit-dressing-bar[hidden] { display: none; }
   .edit-dressing-bar span { color: #59ffc2; }
+  /* S26h (H3): the top-center slim toolbar — PLAY TRACK + Control shortcut +
+     visibility-mode dropdown + Terrain checkbox. Fixed child of the panels
+     root (pointer-events: none there, auto here); slim single row in the
+     monospace/neon house look. */
+  .edit-toolbar {
+    position: fixed; left: 50%; transform: translateX(-50%); top: 10px;
+    display: flex; gap: 8px; align-items: center; white-space: nowrap;
+    background: rgba(8, 10, 16, 0.92); border: 1px solid #2a3140;
+    border-radius: 4px; padding: 4px 10px; pointer-events: auto;
+    color: #9aa4b5; font-size: 11px; letter-spacing: 0.06em;
+  }
+  .edit-toolbar label { display: flex; gap: 4px; align-items: center; }
+  .edit-toolbar select, .edit-toolbar button {
+    background: #0c0f16; color: #e8ecf4; border: 1px solid #2a3140;
+    border-radius: 3px; font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .edit-toolbar button { padding: 2px 8px; color: #9aa4b5; letter-spacing: 0.08em; }
+  .edit-toolbar button:hover { color: #59ffc2; border-color: #59ffc2; }
+  .edit-toolbar select { padding: 1px 2px; }
+  /* S26h (H3): the VIEW preset row — three slim buttons above the toggles. */
+  .edit-view-presets { gap: 4px; }
+  .edit-view-presets button { flex: 1 1 auto; min-width: 0; padding: 2px 4px; }
   /* S17 (D2): terrain preset pack — five buttons wrap inside the 264 px
      column instead of overflowing it. */
   .edit-tp-presets { flex-wrap: wrap; }

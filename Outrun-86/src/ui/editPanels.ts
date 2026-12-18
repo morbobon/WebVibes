@@ -56,13 +56,14 @@ export type ItemSelectionView =
     collider: boolean;
   } | null;
 
-/** What main.ts must supply for the SETTINGS section (S8 §3.15/§3.16/§3.19). */
+/** What main.ts must supply for the SETTINGS section (S8 §3.15/§3.16/§3.19).
+ *  S26h (H3): traffic + view range moved to the VIEW section's bottom — the
+ *  settings keep the session camera + the TOD/weather preview (the operator's
+ *  "move TOD and weather to the bottom of settings menu"). */
 export interface SettingsPanelHandlers {
   onControlMode(mode: string): void;
-  onTrafficVisible(v: boolean): void;
   onWeather(mode: string, intensity: number): void;
   onMood(mood: string): void;
-  onViewRange(scale: number): void;
   onSpeed(f: number): void;
   onSensitivity(f: number): void;
 }
@@ -78,13 +79,51 @@ export interface SettingsView {
 
 interface SettingsEls {
   modeSel: HTMLSelectElement;
-  trafficCb: HTMLInputElement;
   moodSel: HTMLSelectElement;
   weatherSel: HTMLSelectElement;
   intensity: HTMLInputElement;
   speed: HTMLInputElement;
   sens: HTMLInputElement;
+}
+
+/** S26h (H3): the VIEW section's handler set — the layer checkboxes plus the
+ *  residents moved over from SETTINGS (traffic, view range) and the preset
+ *  row above the toggles ("All", "Terrain mode", "Track mode"). */
+export interface ViewSectionHandlers {
+  onLayer(id: string, on: boolean): void;
+  onTrafficVisible(v: boolean): void;
+  onViewRange(scale: number): void;
+  onPreset(mode: 'all' | 'terrain' | 'track'): void;
+}
+
+interface ViewEls {
+  /** id → checkbox (registry order). */
+  checkboxes: Map<string, HTMLInputElement>;
+  trafficCb: HTMLInputElement;
   viewRange: HTMLInputElement;
+}
+
+/** S26h (H3): the top-center toolbar — PLAY TRACK (moved out of the EDITOR
+ *  panel), the Control shortcut, the visibility-mode dropdown (derived from
+ *  the layer state: All / Terrain mode / Track mode / Custom) and the
+ *  Terrain on/off checkbox. Two-way sync: every control fires main's shared
+ *  applier, and main paints the toolbar back through syncToolbar. */
+export interface ToolbarHandlers {
+  onControlMode(mode: string): void;
+  onViewMode(mode: string): void;
+  onTerrain(on: boolean): void;
+}
+
+export interface ToolbarView {
+  controlMode: string;
+  viewMode: 'all' | 'terrain' | 'track' | 'custom';
+  terrainOn: boolean;
+}
+
+interface ToolbarEls {
+  modeSel: HTMLSelectElement;
+  viewSel: HTMLSelectElement;
+  terrainCb: HTMLInputElement;
 }
 
 /** What main.ts must supply for the FILE section (S11; plan §3.12/§3.19).
@@ -279,16 +318,11 @@ export class EditPanels {
   private propsSelEl: HTMLElement | null = null;
   // S27 (D16): the SCENERY/BACKDROP catalog shortcut (backdrop-filtered).
   private backdropSelEl: HTMLSelectElement | null = null;
-  private settingsEls: {
-    modeSel: HTMLSelectElement;
-    trafficCb: HTMLInputElement;
-    moodSel: HTMLSelectElement;
-    weatherSel: HTMLSelectElement;
-    intensity: HTMLInputElement;
-    speed: HTMLInputElement;
-    sens: HTMLInputElement;
-    viewRange: HTMLInputElement;
-  } | null = null;
+  private settingsEls: SettingsEls | null = null;
+  // S26h (H3): the VIEW section's residents (traffic + view range moved here
+  // from SETTINGS) and the top-center toolbar.
+  private viewEls: ViewEls | null = null;
+  private toolbarEls: ToolbarEls | null = null;
   // S9 (Map panel): element registry. gfx/ms/tp maps hold the per-control
   // inputs (range or checkbox — the kind decides the event, see
   // wireMapSections); handlers close over main's appliers directly.
@@ -369,9 +403,6 @@ export class EditPanels {
           <span class="edit-map-label">MAP</span>
           <select class="edit-map-select" data-map-select
             title="Switch the edited map (built-ins + registered customs)"></select>
-        </div>
-        <div class="edit-map-row">
-          <button data-play-track title="Save the session doc and race the track as it stands">▶ PLAY TRACK</button>
         </div>`) +
       panel('map', 'MAP') +
       `</div>` +
@@ -381,6 +412,30 @@ export class EditPanels {
       panel('scenery', 'SCENERY') +
       panel('properties', 'PROPERTIES') +
       panel('sound', 'SOUND') + // S26g4: the sound settings column
+      `</div>` +
+      // S26h (H3): the top-center slim toolbar — PLAY TRACK (moved out of the
+      // EDITOR panel), the Control shortcut, the derived visibility-mode
+      // dropdown and the Terrain on/off. Fixed-position child like the hint
+      // line: escapes the columns, rides the root's edit-mode gate.
+      `<div class="edit-toolbar" data-toolbar>` +
+        `<button data-play-track title="Save the session doc and race the track as it stands">▶ PLAY TRACK</button>` +
+        `<label>Control` +
+          `<select data-tb-mode title="Camera control mode (mirrors the SETTINGS select, two-way)">` +
+            `<option value="free">Free</option>` +
+            `<option value="followRandom">Follow random</option>` +
+            `<option value="followPick">Pick to follow</option>` +
+            `<option value="freeDrive">Free drive</option>` +
+          `</select>` +
+        `</label>` +
+        `<label>View` +
+          `<select data-tb-view title="Visibility preset — for each mode ONLY that view is on, everything else off">` +
+            `<option value="all">All</option>` +
+            `<option value="terrain">Terrain mode</option>` +
+            `<option value="track">Track mode</option>` +
+            `<option value="custom" disabled>Custom</option>` +
+          `</select>` +
+        `</label>` +
+        `<label><input type="checkbox" data-tb-terrain checked> Terrain</label>` +
       `</div>` +
       // Persistent controls line (operator 2026-12-16: mouse input felt dead
       // in edit mode — mouse-look hid behind the X key with no on-screen cue).
@@ -792,9 +847,10 @@ export class EditPanels {
   }
 
   // ── SETTINGS section (build plan S8; plan §3.15/§3.16/§3.19) ──────────────
-  // Control-mode select + traffic show/hide + time-of-day + weather preview
-  // + camera-speed/sensitivity sliders. Everything here is SESSION-ONLY
-  // (§3.16): the handlers feed live previews, never the map document.
+  // Control-mode select + camera-speed/sensitivity sliders, then (S26h H3,
+  // operator 2026-12-18) the TOD + weather preview rows at the BOTTOM.
+  // Traffic + view range moved to the VIEW section. Everything here is
+  // SESSION-ONLY (§3.16): the handlers feed live previews, never the doc.
   wireSettingsSection(h: SettingsPanelHandlers): void {
     const body = this.bodyEl('editor', 'settings');
     if (!body) return;
@@ -810,7 +866,12 @@ export class EditPanels {
         </label>
       </div>
       <div class="edit-item-row">
-        <label><input type="checkbox" data-set-traffic checked> Traffic</label>
+        <span>Speed</span>
+        <input type="range" data-set-speed min="5" max="150" step="1" value="40">
+      </div>
+      <div class="edit-item-row">
+        <span>Sensitivity</span>
+        <input type="range" data-set-sens min="0.02" max="0.4" step="0.01" value="0.12">
       </div>
       <div class="edit-item-row">
         <label>Time of day
@@ -834,37 +895,21 @@ export class EditPanels {
         </label>
         <input type="range" data-set-intensity min="0" max="1" step="0.05" value="0.5"
                title="Weather intensity">
-      </div>
-      <div class="edit-item-row">
-        <span>Speed</span>
-        <input type="range" data-set-speed min="5" max="150" step="1" value="40">
-      </div>
-      <div class="edit-item-row">
-        <span>View range</span>
-        <input type="range" data-set-viewrange min="1" max="4" step="0.5" value="1"
-               title="Scales chunk streaming + fog far + camera far (restored on exit)">
-      </div>
-      <div class="edit-item-row">
-        <span>Sensitivity</span>
-        <input type="range" data-set-sens min="0.02" max="0.4" step="0.01" value="0.12">
       </div>`;
 
     const q = <T extends HTMLElement>(sel: string): T =>
       body.querySelector(sel) as T;
     const els: SettingsEls = {
       modeSel: q('[data-set-mode]'),
-      trafficCb: q('[data-set-traffic]'),
       moodSel: q('[data-set-mood]'),
       weatherSel: q('[data-set-weather]'),
       intensity: q('[data-set-intensity]'),
       speed: q('[data-set-speed]'),
       sens: q('[data-set-sens]'),
-      viewRange: q('[data-set-viewrange]'),
     };
     this.settingsEls = els;
 
     els.modeSel.addEventListener('change', () => h.onControlMode(els.modeSel.value));
-    els.trafficCb.addEventListener('change', () => h.onTrafficVisible(els.trafficCb.checked));
     els.moodSel.addEventListener('change', () => h.onMood(els.moodSel.value));
     const fireWeather = (): void =>
       h.onWeather(els.weatherSel.value, Number(els.intensity.value));
@@ -872,40 +917,100 @@ export class EditPanels {
     els.intensity.addEventListener('input', fireWeather);
     els.speed.addEventListener('input', () => h.onSpeed(Number(els.speed.value)));
     els.sens.addEventListener('input', () => h.onSensitivity(Number(els.sens.value)));
-    els.viewRange.addEventListener('input',
-      () => h.onViewRange(Number(els.viewRange.value)));
   }
 
   /** S22 (D9): the VIEW section — one checkbox per registry layer, in
    *  registry order. Toggles are editor-only session state (main restores
-   *  every layer on the way out). */
-  wireViewSection(h: { onLayer(id: string, on: boolean): void }): void {
+   *  every layer on the way out). S26h (H3): the preset row rides ABOVE the
+   *  toggles ("All" / "Terrain mode" / "Track mode" — each exclusive: only
+   *  that view stays on), and traffic + view range moved in from SETTINGS to
+   *  the BOTTOM. */
+  wireViewSection(h: ViewSectionHandlers): void {
     const body = this.bodyEl('editor', 'view');
     if (!body) return;
-    body.innerHTML = VIEW_LAYERS.map((def) => `
+    body.innerHTML = `
+      <div class="edit-item-row edit-view-presets" data-view-presets>
+        <button data-vp="all" title="Show every layer">All</button>
+        <button data-vp="terrain" title="Only the terrain layer stays on">Terrain mode</button>
+        <button data-vp="track" title="Only the track layers (ribbon, kit roads, signs) stay on">Track mode</button>
+      </div>` +
+      VIEW_LAYERS.map((def) => `
       <div class="edit-item-row">
         <label><input type="checkbox" data-view-layer="${def.id}" checked> ${def.label}</label>
-      </div>`).join('');
+      </div>`).join('') + `
+      <div class="edit-item-row">
+        <label><input type="checkbox" data-set-traffic checked> Traffic</label>
+      </div>
+      <div class="edit-item-row">
+        <span>View range</span>
+        <input type="range" data-set-viewrange min="1" max="4" step="0.5" value="4"
+               title="Scales chunk streaming + fog far + camera far (editor default: full)">
+      </div>`;
+
+    const q = <T extends HTMLElement>(sel: string): T =>
+      body.querySelector(sel) as T;
+    const checkboxes = new Map<string, HTMLInputElement>();
     for (const cb of body.querySelectorAll<HTMLInputElement>('[data-view-layer]')) {
+      checkboxes.set(cb.dataset.viewLayer as string, cb);
       cb.addEventListener('change', () => h.onLayer(cb.dataset.viewLayer as string, cb.checked));
     }
-  }
-
-  /** enterEdit sync: every layer back on (the session resets to base). */
-  syncViewLayers(): void {
-    for (const cb of this.root.querySelectorAll<HTMLInputElement>('[data-view-layer]')) {
-      cb.checked = true;
+    for (const btn of body.querySelectorAll<HTMLButtonElement>('[data-vp]')) {
+      btn.addEventListener('click',
+        () => h.onPreset(btn.dataset.vp as 'all' | 'terrain' | 'track'));
     }
+    const trafficCb = q<HTMLInputElement>('[data-set-traffic]');
+    const viewRange = q<HTMLInputElement>('[data-set-viewrange]');
+    trafficCb.addEventListener('change', () => h.onTrafficVisible(trafficCb.checked));
+    viewRange.addEventListener('input', () => h.onViewRange(Number(viewRange.value)));
+    this.viewEls = { checkboxes, trafficCb, viewRange };
   }
 
-  /** enterEdit sync: mirror the session state into the controls. */
+  /** enterEdit sync: paint the checkboxes from the state registry (S26h H2 —
+   *  main resets the registry to all-on on entry, so this shows all-checked;
+   *  the toolbar dropdown derives from the same snapshot). */
+  syncViewLayers(states: Record<string, boolean>): void {
+    const els = this.viewEls;
+    if (!els) return;
+    for (const [id, cb] of els.checkboxes) cb.checked = states[id] ?? true;
+  }
+
+  /** S26h (H3): the toolbar's wiring — Control shortcut, visibility-mode
+   *  dropdown, Terrain checkbox. PLAY TRACK keeps its own wirePlayTrack
+   *  binding (the button moved to the toolbar; the query is root-level). */
+  wireToolbar(h: ToolbarHandlers): void {
+    const modeSel = this.root.querySelector('[data-tb-mode]') as HTMLSelectElement | null;
+    const viewSel = this.root.querySelector('[data-tb-view]') as HTMLSelectElement | null;
+    const terrainCb = this.root.querySelector('[data-tb-terrain]') as HTMLInputElement | null;
+    if (!modeSel || !viewSel || !terrainCb) return;
+    modeSel.addEventListener('change', () => h.onControlMode(modeSel.value));
+    viewSel.addEventListener('change', () => h.onViewMode(viewSel.value));
+    terrainCb.addEventListener('change', () => h.onTerrain(terrainCb.checked));
+    this.toolbarEls = { modeSel, viewSel, terrainCb };
+  }
+
+  /** S26h (H3): mirror the session state into the toolbar. The Custom
+   *  option is disabled (never user-pickable) — main selects it
+   *  programmatically when the layer state matches no preset. */
+  syncToolbar(view: ToolbarView): void {
+    const els = this.toolbarEls;
+    if (!els) return;
+    els.modeSel.value = view.controlMode;
+    els.viewSel.value = view.viewMode;
+    els.terrainCb.checked = view.terrainOn;
+  }
+
+  /** enterEdit sync: mirror the session state into the controls (traffic +
+   *  view range live in the VIEW section since S26h H3 — the registries
+   *  hold their element refs wherever the rows sit). */
   syncSettings(view: SettingsView): void {
     const els = this.settingsEls;
     if (!els) return;
     els.modeSel.value = view.controlMode;
-    els.trafficCb.checked = view.trafficVisible;
     els.moodSel.value = view.mood;
-    els.viewRange.value = String(view.viewRange);
+    if (this.viewEls) {
+      this.viewEls.trafficCb.checked = view.trafficVisible;
+      this.viewEls.viewRange.value = String(view.viewRange);
+    }
   }
 
   // ── SOUND section (S26g4: the operator's "proper sounds (with its own UI

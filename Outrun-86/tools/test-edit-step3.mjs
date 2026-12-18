@@ -28,7 +28,7 @@ try {
 
   // 1. In title: panels exist in the DOM but are hidden.
   const titleState = await page.evaluate(probe);
-  assert(titleState.panels.length === 6, 'six .edit-panel elements exist at boot (S27 D16)');
+  assert(titleState.panels.length === 7, 'seven .edit-panel elements exist at boot (S26g4 sound)');
   assert(titleState.wrapperDisplay === 'none', 'panels hidden in title (wrapper display:none)');
   assert(titleState.panels.every((p) => !p.visible), 'panels have zero box in title');
 
@@ -37,7 +37,7 @@ try {
   const entered = await waitFor(page, () => window.__outrun.mode === 'edit', 'enterEdit → edit');
   if (entered) {
     const st = await page.evaluate(probe);
-    assert(st.panels.length === 6 && st.panels.every((p) => p.visible), 'all six panels shown in edit');
+    assert(st.panels.length === 7 && st.panels.every((p) => p.visible), 'all seven panels shown in edit');
     // Operator 2026-12-17: TWO columns — EDITOR+MAP sit left of center,
     // TERRAIN/TRACK/SCENERY/PROPERTIES sit right of center.
     const sides = await page.evaluate(() => {
@@ -51,10 +51,11 @@ try {
     assert(sides.left, 'EDITOR + MAP sit on the left half of the viewport');
     assert(sides.right, 'TERRAIN/TRACK/SCENERY/PROPERTIES sit on the right half');
     // 3. All sections start collapsed (no .open, bodies not rendered).
-    // 14 = D16's six panels: editor file/view/settings + map title/
+    // 18 = seven panels: editor file/view/settings + map title/
     // map-settings/graphics + terrain terrain/textures + track track/
-    // roads (S26 D14) + scenery item/backdrop/envmap + properties props.
-    assert(st.sections.length === 14, `14 sections scaffolded (got ${st.sections.length})`);
+    // roads (S26 D14) + scenery item/backdrop/envmap + properties props +
+    // sound global/music/effects/ambience (S26g4).
+    assert(st.sections.length === 18, `18 sections scaffolded (got ${st.sections.length})`);
     assert(st.sections.every((s) => !s.open && !s.bodyVisible), 'all sections collapsed by default');
 
     // 4. Header clicks toggle a section open/closed (editor:file, map:graphics).

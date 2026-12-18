@@ -58,7 +58,8 @@ import { ItemCatalog, colliderDefault } from './edit/itemCatalog';
 import { ItemLayer } from './edit/itemLayer';
 import { KitDocLayer } from './edit/kitDocLayer'; // D8: hybrid doc layer
 import {
-  VIEW_LAYERS, layerRoots, setAllLayersVisible, setLayerVisible, layerCensus,
+  VIEW_LAYERS, applyLayerState, gateBuiltLayers, layerRoots, layerStates,
+  presetLayerIds, setAllLayersVisible, setLayerVisible, layerCensus, viewModeOf,
 } from './edit/viewLayers';
 import {
   docForTrack, docDefToTrack, findDuplicateName, loadSlots, parse as parseMapDoc, serialize,
@@ -67,7 +68,8 @@ import {
   type PillarStyle, type ViaductDeckStyle,
 } from './edit/mapDoc';
 import {
-  applyLayers, defaultLayer, layerMapsLoaded, layerUniforms, normalizeLayer,
+  applyLayers, defaultLayer, defaultLayersFor, layerMapsLoaded, layerUniforms,
+  normalizeLayer, setTextureQuality,
   textureCatalog as groundTextureCatalog, TEX_LAYER_MAX, type TextureLayer,
 } from './world/terrainLayers'; // S24 (D13): ground-texture layers
 import {
@@ -367,9 +369,9 @@ async function boot(): Promise<void> {
     onControlMode: (m) => {
       if (m === 'free' || m === 'followRandom' || m === 'followPick' || m === 'freeDrive') {
         editorCam.controlMode = m;
+        syncEditPanels(); // S26h (H3): the toolbar's Control shortcut follows
       }
     },
-    onTrafficVisible: (v) => { editTraffic?.setVisible(v); },
     onWeather: (wm, intensity) => {
       const m = wm === 'rain' || wm === 'snow' ? wm : 'none';
       weather.setWeather(m, m === 'none' ? 0 : intensity);
@@ -379,18 +381,91 @@ async function boot(): Promise<void> {
       editorMoodChoice = id as MoodId; // S23 (D11): remember the pick in-session
       applyMood(id as MoodId);
     },
+    onSpeed: (f) => editorCam.setSpeed(f),
+    onSensitivity: (f) => editorCam.setSensitivity(f),
+  });
+  // S26h (H2): the operator's "when road(ribbon) is off, the spline handles
+  // are still shown" — the handles ride the ribbon toggle. The gate ANDs the
+  // edit state, the kit-placement interaction (enterKitPlacement hides the
+  // handles via nodeEditor.enabled) and the remembered ribbon state, so every
+  // re-apply (toggle, rebuild, kit exit) computes the same answer.
+  const syncHandleVis = (): void => {
+    nodeEditor.root.visible = mode === 'edit' && nodeEditor.enabled
+      && (layerStates()['road-ribbon'] ?? true);
+  };
+  /** The single toggle path: UI checkboxes, presets and the __outrun hook all
+   *  route through here (state registry + handle gate + sky re-grade). */
+  const applyViewLayer = (id: string, on: boolean): void => {
+    setLayerVisible(scene, id, on);
+    if (id === 'road-ribbon') syncHandleVis();
+    if (id === 'sky' && on) regradeSkyLayer(); // the mood owns dome vs addon
+  };
+  // S26h (H3): the session-truth traffic flag — the doc's flag seeds it on
+  // entry, the VIEW checkbox owns it afterwards (the rebuild re-applies it to
+  // the fresh fleet: the session toggle survives a track switch).
+  let editTrafficVisible = true;
+  /** The exclusive visibility presets (VIEW section row + toolbar dropdown). */
+  const applyViewPreset = (m: 'all' | 'terrain' | 'track'): void => {
+    const ids = presetLayerIds(m);
+    for (const def of VIEW_LAYERS) {
+      applyViewLayer(def.id, ids === null || ids.includes(def.id));
+    }
+    syncEditPanels();
+  };
+  /** S26h (H3): the two-way sync hub — one paint of EVERY session-facing
+   *  control (VIEW checkboxes, SETTINGS rows, toolbar) from the session
+   *  state. Programmatic .value/.checked writes fire no events, so the UI
+   *  handlers never ping-pong. */
+  const syncEditPanels = (): void => {
+    const states = layerStates();
+    editPanels.syncViewLayers(states);
+    editPanels.syncSettings({
+      controlMode: editorCam.controlMode,
+      trafficVisible: editTrafficVisible,
+      mood: lastMood,
+      viewRange: viewScale,
+    });
+    editPanels.syncToolbar({
+      controlMode: editorCam.controlMode,
+      viewMode: viewModeOf(states),
+      terrainOn: states['terrain'] ?? true,
+    });
+  };
+  // S22 (D9): the VIEW section — the visibility registry as checkboxes.
+  // S26h (H3): the handler grew the panel's new residents (traffic + view
+  // range moved here from SETTINGS) and the preset row + toolbar sync.
+  editPanels.wireViewSection({
+    onLayer: (id, on) => {
+      applyViewLayer(id, on);
+      syncEditPanels(); // S26h (H3): the toolbar mirrors the new state
+    },
+    onTrafficVisible: (v) => {
+      editTrafficVisible = v; // S26h (H3): the session flag — rebuilds re-apply it
+      editTraffic?.setVisible(v);
+    },
     onViewRange: (s) => { // S22 (D10): session-only, restored on exit
       viewScale = THREE.MathUtils.clamp(s, 1, 4);
       applyViewRange();
     },
-    onSpeed: (f) => editorCam.setSpeed(f),
-    onSensitivity: (f) => editorCam.setSensitivity(f),
+    onPreset: (mode2) => { applyViewPreset(mode2); },
   });
-  // S22 (D9): the VIEW section — the visibility registry as checkboxes.
-  editPanels.wireViewSection({
-    onLayer: (id, on) => {
-      setLayerVisible(scene, id, on);
-      if (id === 'sky' && on) regradeSkyLayer(); // the mood owns dome vs addon
+  // S26h (H3): the top-center slim toolbar — PLAY TRACK keeps its
+  // wirePlayTrack binding; the Control shortcut, the derived view-mode
+  // dropdown and the Terrain checkbox ride the same shared appliers as the
+  // panels (one toggle semantics, two-way synced through syncEditPanels).
+  editPanels.wireToolbar({
+    onControlMode: (m) => {
+      if (m === 'free' || m === 'followRandom' || m === 'followPick' || m === 'freeDrive') {
+        editorCam.controlMode = m;
+        syncEditPanels();
+      }
+    },
+    onViewMode: (m) => {
+      if (m === 'all' || m === 'terrain' || m === 'track') applyViewPreset(m);
+    },
+    onTerrain: (on) => {
+      applyViewLayer('terrain', on);
+      syncEditPanels();
     },
   });
   // Edit mode (S9): the Map panel sections — the doc-facing controls (plan
@@ -529,6 +604,10 @@ async function boot(): Promise<void> {
     // no per-object light layers, it only drops lights whose layers miss the
     // camera's, so the gate silently killed the cones. Beams ride layer 0;
     // cone geometry keeps neighbours' rooflines out of them.)
+    // S26h (H2): the registry rides the build — chunks stream in long after
+    // any rebuild-time applyLayerState, so a toggled-off layer has to gate
+    // the late arrivals too (the operator's track-switch leak).
+    gateBuiltLayers(group);
     return {
       group,
       colliders: [...road.colliders, ...terrain.colliders],
@@ -583,12 +662,18 @@ async function boot(): Promise<void> {
   };
   /** S22: leaving edit restores the full scene — every layer re-shown
    *  (`skipEditItems` on the way out: itemLayer owns that root and its exit
-   *  hides it, §3.17) and the view range back to base. */
-  const restoreView = (skipEditItems: boolean): void => {
-    viewScale = 1;
+   *  hides it, §3.17) and the view range back to base. S26h (H4): the scale
+   *  is a parameter — the EDITOR entry rides the full draw distance (the
+   *  operator's "defaults should be long (full) draw distance"), race/title
+   *  keep the construction base. */
+  const restoreView = (skipEditItems: boolean, scale = 1): void => {
+    viewScale = scale;
     setAllLayersVisible(scene, skipEditItems ? 'edit-items' : undefined);
     regradeSkyLayer();
   };
+  // S26h (H4): the editor's default draw distance — the slider's full 4×
+  // (chunk streaming + fog far + camera far all ride applyViewRange).
+  const EDIT_VIEW_DEFAULT = 4;
   /** S22 (D9): the sky layer's roots include BOTH the dome and the addon
    *  sky — the mood owns which one renders, so every re-show of the layer
    *  re-asserts the mood's sky (setMood resets the fog; the view-range
@@ -869,6 +954,48 @@ async function boot(): Promise<void> {
     }
   };
 
+  /** S26 (D16): push the GLOBAL graphics block (the main-menu panel's knobs,
+   *  persisted in the meta-save) into the live systems — the same wiring
+   *  applyGraphics runs for the per-map doc block, sourced from
+   *  saveData.settings.gfx instead. Title/race baseline; inside an edit
+   *  session the doc's graphics own these knobs. applyMood's tail re-runs
+   *  it after a mood re-base (sky.setMood rewrites the exposure,
+   *  setMoodHaze re-weights the haze), so a track/mood switch never
+   *  silently eats the user's knobs.
+   *  S26h (H5): the live tier CAPS the post knobs — the stored preference is
+   *  untouched (the save keeps the raw value), only the EFFECTIVE value is
+   *  scaled, so `low` hardware sheds the costly passes (SSR ray-march, SSAO,
+   *  lens flare) and halves bloom regardless of the preference. Defined ABOVE
+   *  applyTier so the tier pass re-runs it live — a tier change updates the
+   *  caps without waiting for the next mood/track switch. */
+  const applyGlobalGfx = (): void => {
+    const g = saveData.settings.gfx;
+    const cl = (v: number, k: string): number => {
+      const b = GFX_BOUNDS[k];
+      return b ? THREE.MathUtils.clamp(v, b[0], b[1]) : v;
+    };
+    // S26h (H5): the tier ceilings on the effective post knobs (see above).
+    const capSsr = tierId === 'low' ? 0 : tierId === 'medium' ? 0.5 : 1;
+    const capBloom = tierId === 'low' ? 0.5 : 1;
+    const aoOn = tierId === 'low' ? false : g.ao;
+    const flareOn = tierId === 'low' ? false : g.flare;
+    // Exposure is a RELATIVE knob: each mood owns the absolute base (the Sky
+    // addon runs hot — night sits at 0.61, sunset at 1.27; an absolute
+    // override would re-grade every mood away from its art direction). The
+    // slider scales the CURRENT mood's base around the 1.27 reference
+    // (GRAPHICS_DEFAULTS.exposure — "the reference exposure" MOODS comment),
+    // so the default knob value reproduces the mood exactly and moving it
+    // brightens/darkens every mood proportionally.
+    const base = MOODS[lastMood]?.exposure ?? 1.0;
+    kit.renderer.toneMappingExposure = base * (cl(g.exposure, 'exposure') / 1.27);
+    kit.setBloomStrength(cl(g.bloomStrength, 'bloomStrength') * capBloom);
+    kit.setAOEnabled(aoOn);
+    kit.setAoScale(cl(g.aoScale, 'aoScale'));
+    ssrStrength = cl(g.ssr, 'ssr') * capSsr;
+    kit.setHazeStrength(cl(g.haze, 'haze'));
+    kit.setLensFlare(flareOn);
+  };
+
   const applyTier = (pref: TierPref): void => {
     tierId = pref === 'auto' ? detectTier() : pref;
     if (tierId === 'low') { sky.setShadowRes(1024); weather.setDensity(0.5); kit.setResStart(2); }
@@ -886,40 +1013,13 @@ async function boot(): Promise<void> {
     setUltraSpots(ultra);
     traffic?.setBeams(ultra);
     titleTraffic?.setBeams(ultra);
+    // S26h (H5): the texture-quality gate + the post caps both ride the tier —
+    // a tier change re-runs them live (the caps read tierId; setTextureQuality
+    // refreshes the cached anisotropy in place).
+    setTextureQuality(tierId);
+    applyGlobalGfx();
   };
-  applyTier(saveData.tier);
-
-  /** S26 (D16): push the GLOBAL graphics block (the main-menu panel's knobs,
-   *  persisted in the meta-save) into the live systems — the same wiring
-   *  applyGraphics runs for the per-map doc block, sourced from
-   *  saveData.settings.gfx instead. Title/race baseline; inside an edit
-   *  session the doc's graphics own these knobs. applyMood's tail re-runs
-   *  it after a mood re-base (sky.setMood rewrites the exposure,
-   *  setMoodHaze re-weights the haze), so a track/mood switch never
-   *  silently eats the user's knobs. */
-  const applyGlobalGfx = (): void => {
-    const g = saveData.settings.gfx;
-    const cl = (v: number, k: string): number => {
-      const b = GFX_BOUNDS[k];
-      return b ? THREE.MathUtils.clamp(v, b[0], b[1]) : v;
-    };
-    // Exposure is a RELATIVE knob: each mood owns the absolute base (the Sky
-    // addon runs hot — night sits at 0.61, sunset at 1.27; an absolute
-    // override would re-grade every mood away from its art direction). The
-    // slider scales the CURRENT mood's base around the 1.27 reference
-    // (GRAPHICS_DEFAULTS.exposure — "the reference exposure" MOODS comment),
-    // so the default knob value reproduces the mood exactly and moving it
-    // brightens/darkens every mood proportionally.
-    const base = MOODS[lastMood]?.exposure ?? 1.0;
-    kit.renderer.toneMappingExposure = base * (cl(g.exposure, 'exposure') / 1.27);
-    kit.setBloomStrength(cl(g.bloomStrength, 'bloomStrength'));
-    kit.setAOEnabled(g.ao);
-    kit.setAoScale(cl(g.aoScale, 'aoScale'));
-    ssrStrength = cl(g.ssr, 'ssr');
-    kit.setHazeStrength(cl(g.haze, 'haze'));
-    kit.setLensFlare(g.flare);
-  };
-  applyGlobalGfx(); // boot baseline: the persisted knobs ride from frame 1
+  applyTier(saveData.tier); // boot: shadows/particles/res + gfx caps + texture gate
 
   // ── audio: 100 % Web Audio, created on the first user gesture (§5) ────────
   let audioCtx: AudioContext | null = null;
@@ -1919,9 +2019,14 @@ async function boot(): Promise<void> {
   // ── S24 (D13): terrain texture layers ─────────────────────────────────────
   /** The doc's layer list → the shared shader uniforms. Every mutation path
    *  and every mode boundary routes through here, so the uniforms can never
-   *  drift from the doc (enter/exit mirror it; title/race read empty). */
+   *  drift from the doc. S26h (H1): the race/title worlds read the TRACK's
+   *  doc too (the S14 discipline — the runtime renders what the map saved),
+   *  not an empty list: the operator's "I still don't see any textures on the
+   *  terrain" was the empty-mirror half of the bug (the seed half lives in
+   *  defaultLayersFor + the docForTrackId seeding below). */
   const mirrorLayerUniforms = (): void => {
-    applyLayers((mode === 'edit' && editDoc) ? editDoc.textureLayers ?? [] : []);
+    const doc = (mode === 'edit' && editDoc) ? editDoc : docForTrackId(spine.def.id);
+    applyLayers(doc.textureLayers ?? []);
   };
   const applyAddTextureLayer = (raw: Partial<TextureLayer>): number => {
     if (!editDoc || mode !== 'edit') return -1;
@@ -1956,7 +2061,11 @@ async function boot(): Promise<void> {
    *  (enter/exit mirror it; title/race read the base strip). The band axis
    *  is the ARC LENGTH along the spine (metres of track), not height. */
   const mirrorRoadLayerUniforms = (): void => {
-    applyRoadLayers((mode === 'edit' && editDoc) ? editDoc.roadLayers ?? [] : []);
+    // S26h (H1): same mode-aware discipline as the terrain layers — the
+    // painted road bands ride into the race/title world with the doc (empty
+    // list = the generator's base strip, so unseeded road layers are a no-op).
+    const doc = (mode === 'edit' && editDoc) ? editDoc : docForTrackId(spine.def.id);
+    applyRoadLayers(doc.roadLayers ?? []);
   };
   const applyAddRoadLayer = (raw: Partial<RoadLayer>): number => {
     if (!editDoc || mode !== 'edit') return -1;
@@ -2175,7 +2284,12 @@ async function boot(): Promise<void> {
     const slug = id.startsWith(CUSTOM_PREFIX) ? id.slice(CUSTOM_PREFIX.length) : id;
     const own = slots[slug]
       ?? (registeredDocs[id] ? structuredClone(registeredDocs[id]) : null);
-    return own ?? docForTrack(TRACKS[id], slots);
+    const doc = own ?? docForTrack(TRACKS[id], slots);
+    // S26h (H1): seed the biome default ground-texture layers into any doc
+    // that predates the key (legacy slots, fresh defs, registered clones).
+    // In-memory only — the slot keeps its bytes until the user saves.
+    if (!doc.textureLayers) doc.textureLayers = defaultLayersFor(id);
+    return doc;
   };
 
   /** S14 (D6): doc → world items OUTSIDE edit. The runtime loads the saved
@@ -2205,6 +2319,10 @@ async function boot(): Promise<void> {
     setGradingGap(gap); setViaductGap(gap); mirrorViaductOptions();
     // D8: the hybrid kit pieces + procedural crosses ride with the doc.
     applyKitDoc(doc);
+    // S26h (H1): the doc's texture layers ride too — the world boundary the
+    // race/title paths share (boot, title menu, race start, non-edit rebuild).
+    mirrorLayerUniforms();
+    mirrorRoadLayerUniforms();
   };
 
   // ── S11 (§3.12/§3.19): the FILE menu actions ──────────────────────────────
@@ -2245,6 +2363,9 @@ async function boot(): Promise<void> {
     const res = parseMapDoc(json, taken);
     if (!res.ok) return { ok: false, error: res.error };
     editDoc = res.doc;
+    // S26h (H1): a pre-S26h file carries no layer key — seed the biome set
+    // (slug-keyed; custom names fall to the generic grass/forest pair).
+    if (!editDoc.textureLayers) editDoc.textureLayers = defaultLayersFor(editDoc.meta.slug);
     mirrorLayerUniforms(); // S24 (D13): the loaded doc's layers ride the shaders
     mirrorRoadLayerUniforms(); // S26 (D14): ditto for the road layers
     lastSaveDoc = null; // the undo snapshot belongs to the PREVIOUS doc —
@@ -2317,6 +2438,7 @@ async function boot(): Promise<void> {
     if (!editDoc) return;
     if (!lastSaveDoc) { editPanels.showHint('Nothing to revert — save first'); return; }
     editDoc = structuredClone(lastSaveDoc);
+    if (!editDoc.textureLayers) editDoc.textureLayers = defaultLayersFor(editDoc.meta.slug); // S26h (H1)
     mirrorLayerUniforms(); // S24: the restored doc's layers ride the shaders (drift fix)
     mirrorRoadLayerUniforms(); // S26 (D14): ditto (drift fix)
     itemLayer.setItems(editDoc.items);
@@ -2329,8 +2451,12 @@ async function boot(): Promise<void> {
    *  registers too), and the editor view switches to the starter spine. */
   const newMapDoc = (): void => {
     editDoc = starterMapDoc('new map');
-    mirrorLayerUniforms(); // S24: the starter carries no layers — clear the uniforms (drift fix)
-    mirrorRoadLayerUniforms(); // S26 (D14): ditto (the starter carries no road layers)
+    // S26h (H1): the starter rides the generic seed set — a new map shows
+    // textured ground from the first frame (the old "carries no layers"
+    // clear is what left every new map bare).
+    editDoc.textureLayers = defaultLayersFor(editDoc.meta.slug);
+    mirrorLayerUniforms(); // S24: the doc's layers ride the shaders
+    mirrorRoadLayerUniforms(); // S26 (D14): ditto for the road layers
     lastSaveDoc = null; // a fresh session doc has no undo state
     itemLayer.setItems(editDoc.items); // []
     applyKitDoc(editDoc); // D8: a fresh doc carries no hybrid blocks
@@ -2381,22 +2507,20 @@ async function boot(): Promise<void> {
       editorCam.controlMode = 'free'; // S8: fresh session rides the fly cam
       editPanels.show();          // the two floating panels ride the edit state
       editPanels.refreshMapSelect(spine.def.id); // S10: dropdown follows the live world
-      editPanels.syncSettings({  // S8: mirror the session into the controls
-        controlMode: 'free',
-        trafficVisible: editDoc.mapSettings.traffic.enabled, // S9: the doc flag owns it
-        mood: lastMood,
-        viewRange: viewScale, // S22 (D10): the slider mirrors the session scale
-      });
+      editTrafficVisible = editDoc.mapSettings.traffic.enabled; // S9: the doc flag seeds the session
       syncMapNow();               // S9: mirror the doc into the Map panel
       itemLayer.enter();          // S6: canvas listeners + root visibility ride the state
       // S21 (D7): the node handles ride the edit state (the kit chain stays
-      // hidden until kit placement is entered).
+      // hidden until kit placement is entered). S26h (H2): the visibility
+      // rides syncHandleVis — the ribbon toggle + kit interaction AND into it.
       nodeEditor.enabled = true;
-      nodeEditor.root.visible = true;
       nodeEditor.refresh();
       kitPlaceVisible(false);
-      restoreView(false);         // S22 (D9/D10): layers + view range land at base
-      editPanels.syncViewLayers();
+      // S22 (D9/D10): layers + view range land at base. S26h (H4): the
+      // editor's default draw distance is FULL (4×), not the construction 1×.
+      restoreView(false, EDIT_VIEW_DEFAULT);
+      syncHandleVis();
+      syncEditPanels();           // S26h (H3): one paint of checkboxes + settings + toolbar
       editPanels.syncSound();     // S26g4: the SOUND column mirrors the save
       itemLayer.setItems(editDoc.items); // S4 resume: the doc's items rebuild the layer
       applyKitDoc(editDoc);         // D8: the resumed doc's hybrid layer rebuilds
@@ -2601,6 +2725,13 @@ async function boot(): Promise<void> {
     if (mode === 'edit') {
       spawnEditTraffic();
       applyKitDoc(editDoc); // D8: terrain moved — re-seat the hybrid layer
+      // S26h (H2): the toggle registry survives the rebuild — the operator's
+      // "disable everything except terrain, switch tracks, buildings/trees
+      // still there": fresh scene objects mint visible, so the remembered
+      // state re-applies here and the handles re-gate with the ribbon flag.
+      applyLayerState(scene);
+      editTraffic?.setVisible(editTrafficVisible); // the session flag rides the new fleet
+      syncHandleVis();
     } else applyWorldDoc(doc); // S14 (D6): a rebuilt non-edit world renders the doc
   };
 
@@ -2614,7 +2745,17 @@ async function boot(): Promise<void> {
     if (mode !== 'title' && !force) return;
     rebuildWorld(def);
     applyModeGate(); // S10 (§3.12): the new map's mode restriction re-gates the selector
-    applyMood(titleMood()); // phase 24: every menu track rides the sunset
+    // S26h (H4): the operator's "new track: the default light looks like
+    // night mode, but setting is on neutral" — the track swap force-applied
+    // the TITLE mood (sunset) over the editor's neutral room, and the
+    // dropdown never re-synced, so the world and the setting disagreed.
+    // Edit keeps the session's mood pick (neutral by default); menus ride
+    // the signature sunset.
+    applyMood(mode === 'edit' ? (editorMoodChoice ?? 'neutral') : titleMood());
+    // S26h (H1): the new track's doc layers ride the shaders (the mirror
+    // follows the spine — every world swap routes through here).
+    mirrorLayerUniforms();
+    mirrorRoadLayerUniforms();
     if (mode === 'title') {
       spawnTitleTraffic();  // new spine → fresh attract flow (old fleet disposed inside)
       title.rebuildScene(car.renderPos, car.renderYaw);
@@ -2671,6 +2812,7 @@ async function boot(): Promise<void> {
       itemLayer.setItems(editDoc.items);
       applyKitDoc(editDoc); // D8: the resumed map's hybrid layer rebuilds
       syncMapNow();
+      syncEditPanels(); // S26h (H3): mood/traffic/view-mode controls follow the new world
       editPanels.refreshMapSelect(id);
     }
     return true;
@@ -3650,7 +3792,7 @@ async function boot(): Promise<void> {
       exitKitPlacement: (): void => {
         kitPlaceVisible(false);
         nodeEditor.enabled = mode === 'edit';
-        nodeEditor.root.visible = mode === 'edit';
+        syncHandleVis(); // S26h (H2): the handles re-gate (edit ∧ ribbon state)
       },
       kitPlace: (kind: 'straight' | 'corner', k?: number): boolean => {
         const ok = kitPlaceChain(kind, k ?? 0);
@@ -3766,13 +3908,19 @@ async function boot(): Promise<void> {
           visible: roots.length === 0 || roots.some((r) => r.visible),
         };
       }),
-      /** S22 (D9): toggle one layer; false = unknown id. */
+      /** S22 (D9): toggle one layer; false = unknown id. S26h (H2/H3): the
+       *  hook rides the same path as the UI (registry + handle gate + panel
+       *  sync) — one toggle semantics everywhere. */
       setLayer: (id: string, on: boolean): boolean => {
         if (!VIEW_LAYERS.some((d) => d.id === id)) return false;
-        setLayerVisible(scene, id, on);
-        if (id === 'sky' && on) regradeSkyLayer(); // the mood owns dome vs addon
+        applyViewLayer(id, on);
+        syncEditPanels();
         return true;
       },
+      /** S26h (H3): the derived visibility-mode + the state snapshot. */
+      viewMode: (): string => viewModeOf(layerStates()),
+      /** S26h (H3): the session traffic flag (VIEW checkbox ↔ edit fleet). */
+      trafficVisible: (): boolean => editTrafficVisible,
       /** S22 (D9): per-layer effective mesh census (test ledger). */
       layerCensus: () => layerCensus(scene),
       /** S22 (D10): view-range scale + the three scaled readouts. */
@@ -3794,6 +3942,7 @@ async function boot(): Promise<void> {
         // restores it instead of forcing the neutral default again.
         editorMoodChoice = id as MoodId;
         applyMood(id as MoodId);
+        syncEditPanels(); // S26h (H3): the dropdown follows a hook-driven pick
       },
       setWeatherPreview: (mode: string, intensity: number): void => {
         const m = mode === 'rain' || mode === 'snow' ? mode : 'none';

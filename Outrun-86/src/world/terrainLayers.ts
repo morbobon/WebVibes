@@ -153,6 +153,69 @@ export function defaultLayer(): TextureLayer {
   return normalizeLayer({ texture: CATALOG[0].id, opacity: 1, bandLow: -50, bandHigh: 50 });
 }
 
+// ── S26h (H1): the per-track DEFAULT ground-texture seed ─────────────────────
+// Operator 2026-12-18: "fix textures on terrain (I still don't see any
+// textures on the terrain)". The layer system was sound but every doc started
+// EMPTY (the starter carried no layers; legacy slots predate the key) and the
+// race/title mirror cleared the uniforms — so the terrain only ever showed the
+// base tint until someone manually added layers in the editor. The seed below
+// gives every track a biome-appropriate starter set (keyed off the track id /
+// zone table: mountains meadow+rock, city paving+park patches, bay coast sand,
+// nordic snow+tundra+rock, desert dunes+gravel, drag gravel+dust). Opacities
+// sit just under 1 so the zone-family tints still read through; the bands
+// blend by height above the datum like every hand-made layer. The generic
+// fallback covers custom maps (and the flat starter).
+const DEFAULT_LAYERS: Record<string, Partial<TextureLayer>[]> = {
+  mountains: [
+    { texture: 'ground:leafy_grass', opacity: 0.88, bandLow: -50, bandHigh: 35, variation: 0.3, blend: 5 },
+    { texture: 'ground:rock_boulder_dry', opacity: 0.85, bandLow: 25, bandHigh: 110, variation: 0.25, blend: 6 },
+  ],
+  city: [
+    { texture: 'ground:hexagonal_concrete_paving', opacity: 0.92, bandLow: -50, bandHigh: 60, variation: 0.15, blend: 4 },
+    // The park strip: patchy grass inside the paving (noise mask = parks).
+    { texture: 'ground:leafy_grass', opacity: 0.6, bandLow: -20, bandHigh: 40, variation: 0.3, blend: 4, mask: 'noise', maskScale: 0.55, maskOpacity: 0.8 },
+  ],
+  metropol: [
+    { texture: 'ground:hexagonal_concrete_paving', opacity: 0.95, bandLow: -50, bandHigh: 60, variation: 0.12, blend: 4 },
+  ],
+  bay: [
+    { texture: 'ground:coast_sand_01', opacity: 0.9, bandLow: -50, bandHigh: 60, variation: 0.25, blend: 5 },
+    { texture: 'ground:damp_beach_sand', opacity: 0.75, bandLow: -8, bandHigh: 3, variation: 0.3, blend: 3 },
+  ],
+  highland: [
+    { texture: 'ground:leafy_grass', opacity: 0.85, bandLow: -50, bandHigh: 30, variation: 0.3, blend: 5 },
+    { texture: 'ground:forest_floor', opacity: 0.7, bandLow: 20, bandHigh: 75, variation: 0.3, blend: 5 },
+    { texture: 'ground:rock_boulder_dry', opacity: 0.8, bandLow: 65, bandHigh: 130, variation: 0.25, blend: 6 },
+  ],
+  nordic: [
+    { texture: 'ground:soil', opacity: 0.6, bandLow: -50, bandHigh: 8, variation: 0.3, blend: 4 },
+    { texture: 'ground:snow_02', opacity: 0.88, bandLow: 5, bandHigh: 200, variation: 0.2, blend: 6 },
+    { texture: 'ground:rock_boulder_dry', opacity: 0.55, bandLow: 40, bandHigh: 120, variation: 0.3, blend: 5 },
+  ],
+  desert: [
+    { texture: 'ground:red_sand', opacity: 0.9, bandLow: -50, bandHigh: 60, variation: 0.25, blend: 5 },
+    { texture: 'ground:gravelly_sand', opacity: 0.7, bandLow: 15, bandHigh: 80, variation: 0.3, blend: 5 },
+  ],
+  drag: [
+    { texture: 'ground:gravelly_sand', opacity: 0.92, bandLow: -50, bandHigh: 60, variation: 0.2, blend: 4 },
+    { texture: 'ground:red_sand', opacity: 0.5, bandLow: 0, bandHigh: 40, variation: 0.3, blend: 5 },
+  ],
+};
+const GENERIC_LAYERS: Partial<TextureLayer>[] = [
+  { texture: 'ground:leafy_grass', opacity: 0.9, bandLow: -50, bandHigh: 40, variation: 0.3, blend: 5 },
+  { texture: 'ground:forest_floor', opacity: 0.7, bandLow: 30, bandHigh: 100, variation: 0.25, blend: 5 },
+];
+
+/** The starter ground-texture set for a track id (built-in biome table, else
+ *  the generic grass/forest fallback). Custom maps and the flat starter take
+ *  the generic set. Every record rides normalizeLayer (fixed key order — the
+ *  doc's byte-stability rule). */
+export function defaultLayersFor(trackId: string): TextureLayer[] {
+  const slug = trackId.startsWith('custom:') ? trackId.slice('custom:'.length) : trackId;
+  const recs = DEFAULT_LAYERS[slug] ?? GENERIC_LAYERS;
+  return recs.map((r) => normalizeLayer(r));
+}
+
 /** Defensive parse (mapDoc's discipline): a non-array or an all-invalid list
  *  is ABSENT (undefined) — pre-S24 docs round-trip byte-stable because the
  *  serializer omits the empty key. */
@@ -165,6 +228,26 @@ export function parseTextureLayers(raw: unknown): TextureLayer[] | undefined {
 // ── catalogue textures (lazy, seeded, shared) ───────────────────────────────
 
 const texCache = new Map<string, THREE.Texture>(); // procedural, scanned, or placeholder
+
+// ── S26h (H5): the texture-quality tier gate ─────────────────────────────────
+// The live tier scales the COST of sampling: scanned maps drop anisotropy on
+// low/medium (fewer GPU taps at grazing angles), and the procedural mottle
+// builds at half resolution there (¼ the VRAM + generate cost). main's
+// applyTier calls setTextureQuality. Anisotropy refreshes in place on cached
+// textures; the mottle size applies to textures built afterwards — boot sets
+// the tier before the first build, so the gate is live from frame 1 (a
+// mid-session tier change picks the new size up on the next world rebuild;
+// the mottle is a subtle ±0.08 window, so the delta is invisible).
+let texAniso = 8;
+let mottleRes = 256;
+export function setTextureQuality(tier: 'low' | 'medium' | 'high' | 'ultra'): void {
+  texAniso = tier === 'low' ? 2 : tier === 'medium' ? 4 : 8;
+  mottleRes = tier === 'low' || tier === 'medium' ? 128 : 256;
+  for (const tex of texCache.values()) {
+    if (tex.userData.scanned) { tex.anisotropy = texAniso; tex.needsUpdate = true; }
+  }
+}
+
 const s2l = (v: number): number =>
   (v /= 1) <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
 const l2s = (v: number): number =>
@@ -175,7 +258,7 @@ const l2s = (v: number): number =>
 export function buildMottle(
   r: number, g: number, b: number, seed: number,
 ): THREE.CanvasTexture {
-  const size = 256;
+  const size = mottleRes; // S26h (H5): 128² on low/medium, 256² on high/ultra
   const inv = 1 / size;
   const nA = valueNoise2D(seed, 64);
   const nB = valueNoise2D(seed + 101, 64);
@@ -233,8 +316,9 @@ function loadScanned(
   });
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = colorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = texAniso; // S26h (H5): 8 high/ultra, 4 medium, 2 low
   tex.userData.shared = true; // chunk teardown never disposes it
+  tex.userData.scanned = true; // setTextureQuality refreshes anisotropy in place
   return tex;
 }
 
