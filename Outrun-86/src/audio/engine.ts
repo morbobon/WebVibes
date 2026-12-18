@@ -5,6 +5,14 @@
 //        noiseBuf ─→ bandpass → windGain ─→ master
 // All nodes are created once; update() only nudges params with setTargetAtTime
 // so the audio thread never hitches (roadmap DoD).
+//
+// S26g2: the graph is VOICE-SHAPED by an EngineProfile (engineProfiles.ts) —
+// setProfile() writes the static gains once per car swap; update() sweeps
+// f0 across baseHz..topHz and opens the lowpass from the profile's filter
+// constants. No profile yet → the legacy 55–195 Hz constants (the graph's
+// original shape), so the synth stands alone.
+import type { EngineProfile } from './engineProfiles';
+
 export class EngineSynth {
   private readonly ctx: AudioContext;
   private readonly master: GainNode;
@@ -23,6 +31,8 @@ export class EngineSynth {
   private readonly windGain: GainNode;
 
   private started = false;
+  /** S26g2: the active voice (null = the legacy constants). */
+  private profile: EngineProfile | null = null;
 
   constructor(ctx: AudioContext, dest?: AudioNode) {
     this.ctx = ctx;
@@ -91,18 +101,44 @@ export class EngineSynth {
     }
   }
 
+  /**
+   * S26g2: voice the synth for a profile (a car swap — a rare event, never
+   * per-frame). The static gains land here; the frequency sweep + filter
+   * ride update(). Idempotent: re-applying the same profile is a no-op.
+   */
+  setProfile(p: EngineProfile): void {
+    if (this.profile === p) return;
+    this.profile = p;
+    const t = this.ctx.currentTime;
+    this.g2.gain.setTargetAtTime(p.h2Gain, t, 0.02);
+    this.g3.gain.setTargetAtTime(p.subGain, t, 0.02);
+  }
+
+  /** S26g2: the applied voice (test readback — id + sweep constants). */
+  debugProfile(): { id: string; baseHz: number; topHz: number } {
+    const p = this.profile;
+    return { id: p?.id ?? 'none', baseHz: p?.baseHz ?? 55, topHz: p?.topHz ?? 195 };
+  }
+
   update(rpm01: number, load01: number, speed01: number): void {
     const t = this.ctx.currentTime;
     const tc = 0.05;
+    const p = this.profile;
 
-    const f0 = 55 + rpm01 * 140;
+    // S26g2: the fundamental sweeps baseHz..topHz (the profile's scream
+    // ceiling); no profile → the legacy 55–195 Hz span.
+    const f0 = (p ? p.baseHz : 55) + rpm01 * ((p ? p.topHz : 195) - (p ? p.baseHz : 55));
     this.osc1.frequency.setTargetAtTime(f0, t, tc);
-    this.osc2.frequency.setTargetAtTime(f0 * 2.02, t, tc);
-    this.osc3.frequency.setTargetAtTime(f0 * 0.5, t, tc);
+    this.osc2.frequency.setTargetAtTime(f0 * (p ? p.h2Mult : 2.02), t, tc);
+    this.osc3.frequency.setTargetAtTime(f0 * (p ? p.subMult : 0.5), t, tc);
 
-    // Load opens the filter so throttle audibly "opens up".
-    this.lowpass.frequency.setTargetAtTime(250 + rpm01 * 2600 + load01 * 400, t, tc);
-    this.engineGain.gain.setTargetAtTime(0.04 + load01 * 0.10, t, tc);
+    // Load opens the filter so throttle audibly "opens up" — from the
+    // profile's filter constants (base + rpm + load terms).
+    this.lowpass.frequency.setTargetAtTime(
+      (p ? p.filterBase : 250) + rpm01 * (p ? p.filterRpm : 2600)
+        + load01 * (p ? p.filterLoad : 400), t, tc);
+    this.engineGain.gain.setTargetAtTime(
+      (0.04 + load01 * 0.10) * (p ? p.gainScale : 1), t, tc);
 
     this.bandpass.frequency.setTargetAtTime(600 + speed01 * 1800, t, tc);
     this.windGain.gain.setTargetAtTime(speed01 * speed01 * 0.05, t, tc);

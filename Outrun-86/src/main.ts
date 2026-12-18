@@ -108,6 +108,7 @@ import {
   loadSave, patchSave, type SaveData, type SettingsSave, type TierPref, type GfxSave,
 } from './game/save';
 import { EngineSynth } from './audio/engine';
+import { ENGINE_PROFILES, heroProfileId } from './audio/engineProfiles'; // S26g2: the voice table
 import { SirenSynth } from './audio/siren';
 import { Chiptune } from './audio/chiptune';
 import { SONG_IDS } from './audio/songs';
@@ -885,6 +886,9 @@ async function boot(): Promise<void> {
     audioCtx = new AudioContext();
     mix = new AudioMix(audioCtx);
     engine = new EngineSynth(audioCtx, mix.sfxOut);
+    // S26g2: the hero mount picks its voice at boot (Porsche = flat-6,
+    // Audi = V10); car swaps re-voice through applyEngineProfile().
+    engine.setProfile(ENGINE_PROFILES[heroProfileId(saveData.settings.car)]);
     siren = new SirenSynth(audioCtx, mix.sfxOut);
     // §3.8 #3: music bed under the engine, ducked by engine level.
     chiptune = new Chiptune(audioCtx, mix.musicOut);
@@ -929,6 +933,13 @@ async function boot(): Promise<void> {
    *  first user gesture there is no context yet, so the choice simply waits. */
   const applySong = (): void => {
     if (chiptune) chiptune.setSong(saveData.settings.song);
+  };
+
+  /** S26g2: re-voice the engine synth for the current hero mount (car-swap
+   *  paths: pause-menu CAR row, __outrun.setSettings). No synth yet (no
+   *  gesture) → the pick simply waits, same contract as applySong. */
+  const applyEngineProfile = (): void => {
+    engine?.setProfile(ENGINE_PROFILES[heroProfileId(saveData.settings.car)]);
   };
 
   /** Week 11 accessibility: reduced motion pins the chase-cam FOV; the CVD-safe
@@ -1253,7 +1264,10 @@ async function boot(): Promise<void> {
       // S26g1: the music-bed gate rides the same contract.
       if (patch.musicOn !== undefined) applyMusicGate();
       // CAR row batch: a car pick swaps the mount + syncs the title row.
-      if (patch.car !== undefined) { car.setCar(patch.car); title.setCarIndex(patch.car); }
+      // S26g2: the mount swap re-voices the engine synth too.
+      if (patch.car !== undefined) {
+        car.setCar(patch.car); title.setCarIndex(patch.car); applyEngineProfile();
+      }
       // Handling row: swap the vehicle profile live (applies next sim step).
       vehicle.setHandling(saveData.settings.handling);
       // S26d reflection row: re-answer the registry; a probe-sampling
@@ -3677,6 +3691,11 @@ async function boot(): Promise<void> {
       vehicle.setHandling(saveData.settings.handling);
       // S26g1: the music-bed gate rides the same contract.
       if (patch.musicOn !== undefined) applyMusicGate();
+      // CAR row batch (pause-menu parity — S26g2: the mount swap re-voices
+      // the engine synth too).
+      if (patch.car !== undefined) {
+        car.setCar(patch.car); title.setCarIndex(patch.car); applyEngineProfile();
+      }
       // S26d: the reflection row rides the same contract (pause-menu parity).
       if (patch.reflections !== undefined) {
         setCarReflectionVariant(saveData.settings.reflections);
@@ -3701,6 +3720,16 @@ async function boot(): Promise<void> {
     },
     musicDebug: () => ({
       starve: (sec: number): void => { chiptune?.debugStarve(sec); },
+    }),
+    /** S26g2: the effects surface — the six-voice registry, the live synth's
+     *  applied profile (id + sweep constants), and the hero's current pick
+     *  (the mapping, while the graph is still unbuilt). */
+    effectsFx: () => ({
+      profiles: Object.keys(ENGINE_PROFILES),
+      synth: engine ? engine.debugProfile() : null,
+      heroProfile: engine
+        ? engine.debugProfile().id
+        : heroProfileId(saveData.settings.car),
     }),
     /** S26d: car reflection variant surface — stats read the LIVE carFill
      *  registry (map assignment + env response per material). */
