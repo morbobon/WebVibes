@@ -1,8 +1,8 @@
 // S27 standalone test — editor panel restructure (D16).
 // Run: node tools/test-edit-step27.mjs (dev server on :5199).
-// Contracts (plan §S27 / D16):
-//   1. panel census = 6 (MAP / TERRAIN / TRACK / SCENERY / PROPERTIES +
-//      EDITOR) with the D16 section lists;
+// Contracts (plan §S27 / D16; S26g4 grows the census to 7):
+//   1. panel census = 7 (MAP / TERRAIN / TRACK / SCENERY / PROPERTIES +
+//      EDITOR + SOUND) with the D16 section lists;
 //   2. TWO columns (operator 2026-12-17): EDITOR+MAP left of center, the rest
 //      right of center; the controls legend sits bottom-CENTER;
 //   3. real-mouse clicks reach the moved controls (S12 discipline): add an
@@ -18,7 +18,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const EVIDENCE = join(HERE, '..', 'evidence', 'editmode');
 mkdirSync(EVIDENCE, { recursive: true });
 
-const PANELS = ['editor', 'map', 'terrain', 'track', 'scenery', 'properties'];
+const PANELS = ['editor', 'map', 'terrain', 'track', 'scenery', 'properties',
+  'sound']; // S26g4: the sound settings column
 const SECTIONS = {
   editor: ['file', 'view', 'settings'],
   map: ['title', 'map-settings', 'graphics'],
@@ -26,6 +27,7 @@ const SECTIONS = {
   track: ['track', 'roads'], // S26 (D14): the road-texture layer list
   scenery: ['item', 'backdrop', 'envmap'],
   properties: ['props'],
+  sound: ['global', 'music', 'effects', 'ambience'], // S26g4
 };
 
 const { browser, page, errors } = await launch();
@@ -45,7 +47,7 @@ try {
       return out;
     });
     assert(JSON.stringify(Object.keys(census).sort()) === JSON.stringify([...PANELS].sort()),
-      `panel census = 6 per D16 (got ${Object.keys(census).join(',')})`);
+      `panel census = 7 per D16 + S26g4 (got ${Object.keys(census).join(',')})`);
     for (const id of PANELS) {
       const got = census[id] ?? [];
       const want = SECTIONS[id] ?? [];

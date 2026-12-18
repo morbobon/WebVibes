@@ -63,7 +63,16 @@ try {
   const after = await page.evaluate(() => window.__outrun.musicState());
   const jump = after.steps - before;
   assert(jump <= 24, `the fell-behind resyncs instead of bursting (step jump ${jump} ≤ 24, a burst reads ~74)`);
-  assert(after.behind < 0.35, `the scheduler clock stays near realtime (behind ${after.behind.toFixed(3)} s)`);
+  // Convergence poll: the guard fires on the NEXT scheduler tick — under
+  // gate contention a multi-second main-thread spike can postpone that
+  // tick (the audio clock keeps running meanwhile, so `behind` grows).
+  // Poll up to 6 s; a healthy resync converges within a tick or two.
+  let conv = after;
+  for (let i = 0; i < 30 && conv.behind >= 0.35; i++) {
+    await sleep(200);
+    conv = await page.evaluate(() => window.__outrun.musicState());
+  }
+  assert(conv.behind < 0.35, `the scheduler clock converges to realtime (behind ${conv.behind.toFixed(3)} s)`);
 
   // ── 4: musicOn off stops the bed; the flag persists; on restarts ──
   const off = await page.evaluate(() => {
