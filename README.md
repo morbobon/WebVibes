@@ -70,19 +70,30 @@ procedurally at runtime.
 
 **Screenshots**
 
-![FallingSand — a sand cone and water pool on a stone floor beside a glowing lava flow, under the expanded toolbar with scene presets, gravity and speed controls](FallingSand/screenshot.png)
+![FallingSand — a stone dam holding back a blue lake beside a sand pile, under the compact left material rail and slim top bar with scenes, gravity, speed and fan controls](FallingSand/screenshot.png)
 
 A falling-sand cellular automaton in a single self-contained HTML file — no
-dependencies, no build step, 60 fps on a pixel grid. Paint sand, water, oil,
-stone, fire, lava, acid, plant, wood, gunpowder or generator blocks: sand piles
-up at its angle of repose and sinks through liquids, water pools and spreads,
-oil floats and burns, fire rises and dies, acid dissolves almost everything,
-plant grows through water, wood burns slow, gunpowder chain-explodes with a
-shockwave, and generators pour their chosen fluid — more blocks, more flow.
-Lava flows viscously while hot, melts what it touches and quenches into steam
-in water; cooled lava solidifies into basalt rock that falls and settles.
-Arrow keys blow wind, gravity cycles down/up/none, a speed slider scales time,
-preset scenes seed chaos, fire and lava glow with additive bloom, and optional
+dependencies, no build step, 60 fps on a pixel grid. A compact left material
+rail groups every substance — powders, liquids, gases, solids, energy and tools
+— beside a slim top bar with brush, speed, gravity, sound and fan controls.
+Paint sand, water, oil, gasoline, acid, liquid nitrogen, butane, stone, steel,
+silver, wood, plant, fire, lava or a generator: sand piles up at its angle of
+repose and sinks through liquids, water pools and spreads, oil and gasoline
+float and flash-burn, acid dissolves almost everything, plant grows through
+water, wood burns slow, gunpowder chain-explodes into expanding blast gas with a
+shockwave, and generators pour any of seven fluids.
+
+Everything runs on a real temperature field in °C: heat conducts between
+neighbours (metals far faster than stone, water, wood or air), hot solids glow
+dull-red to white-hot, lava solidifies into basalt when it cools below 700° and
+re-melts above 1150°, water flash-boils to steam near fire and freezes to
+expanding ice near liquid nitrogen, silver and steel melt at 962° and 1500°,
+and butane switches between a heavy pooling gas and a fast-burning liquid by
+temperature. Confined hot gas builds pressure until it ruptures its container —
+seal water in a steel box over lava and the pressure-cooker bursts. Arrow keys
+blow wind, the fan tool paints drag-aimed fans that push sand, lean fire and
+scatter steam, gravity cycles down/up/none, a speed slider scales time, preset
+scenes seed chaos, fire and lava glow with additive bloom, and optional
 synthesized WebAudio crackle, hiss, rumble and boom.
 
 **Reproduction prompt**
@@ -90,48 +101,84 @@ synthesized WebAudio crackle, hiss, rumble and boom.
 ```text
 Build "FallingSand": a falling-sand cellular automaton toy as one self-contained
 HTML file (inline CSS + JS, no dependencies, no build step), running a 60 fps
-requestAnimationFrame loop on a dark slate page with a clean toolbar.
+requestAnimationFrame loop on a dark slate page with a compact left material
+rail and a slim top bar.
 
 - Grid: a base 512x320 cell grid divided by a "grain" slider (1-6, default 2,
-  so 256x160 at default); Uint8Array grid plus per-cell shade, moved-flag and
-  life/heat arrays; render one pixel per cell into an ImageData and upscale the
-  canvas with image-rendering: pixelated.
+  so 256x160 at default); Uint8Array grid plus per-cell shade, moved-flag,
+  life, temperature (Int16Array, °C), durability and pressure arrays; render one
+  pixel per cell into an ImageData and upscale the canvas with image-rendering:
+  pixelated.
 - Simulation: bottom-to-top scan with alternating horizontal direction per
   frame and a moved-flag so no cell acts twice per frame.
+- Temperature: every cell carries a °C temperature (ambient 20, clamped
+  -210..2200). A conduction pass exchanges heat with the 4-neighbour mean using
+  per-material conductivity (metals >> stone > water > wood/plant > air),
+  throttled to hold 60 fps; empty cells convect toward ambient. Fire and lava
+  re-assert their source temperature while alive.
 - Materials: sand (falls, swaps with liquids below, slides diagonally into
-  repose piles), water (falls, slides, spreads horizontally), oil (viscous,
-  floats on water, flammable), stone (painted immovable), fire (finite life,
-  flicker, rises, ignites oil, drowned by water into steam), lava (viscous flow
-  carrying heat that decays each frame; melts adjacent sand/stone at a heat
-  cost; quenched by water into solid + steam; ignites oil; colour shifts from
-  bright orange when hot to dark red as it cools), steam (byproduct only: rises,
-  drifts, dissipates), rock (dark basalt produced when lava solidifies — falls
-  and settles like a powder, never re-melted, so solidification conserves
-  volume 1:1), acid (liquid that dissolves every neighbour except stone, rock,
-  acid and steam, and is consumed doing so), plant (static; converts adjacent
-  water into more plant, burns fast), wood (static; ignites slowly into
-  long-lived fire), gunpowder (falls like sand; when fire or lava touches it,
-  chain-explodes: radius-5 blasts push loose particles outward, set fires and
-  trigger neighbouring powder), and generator (static block that pours a chosen
-  fluid — water, oil, lava or acid — into adjacent empty cells at a fixed emit
-  rate, so output scales with the number of blocks; blocks tint per fluid).
-- Interactions: arrow keys blow wind that pushes fire and steam; gravity cycles
-  down / up / none (zero-g freezes all falling and spreading); a speed slider
-  (0-4x) scales simulation steps per frame; preset scene buttons seed a volcano
-  with a molten crater, a dam holding back a lake, a gunpowder fuse leading into
-  a wood stack, and rain over desert dunes.
-- Visuals: additive glow bloom scattered around fire and lava cells each frame.
+  repose piles), water (falls, slides, spreads; freezes to expanding ice at or
+  below 0°, flash-boils to steam at 100° or on fire/lava/blast contact), ice
+  (static brittle solid, melts at 2°), oil (falls, slides, spreads, floats on
+  water, flammable), gasoline (floats, ignites near-instantly in a fast
+  flash-burn), acid (liquid that dissolves every neighbour except stone, rock,
+  acid and steam, and is consumed doing so), liquid nitrogen (freezes water and
+  organics on contact, boils into N2 gas as it warms, absorbing neighbour heat),
+  N2 gas (drifts, smothers fire, dissipates), butane (ONE id whose phase flips
+  by temperature: a heavy pooling gas below 0° that condenses to a fast-burning
+  liquid above 5°; gas + confinement + ignition = big explosion), stone (painted
+  immovable), steel and silver (static strong conductors that glow when hot and
+  melt at 1500°/962° into molten-metal liquids that flow, glow and re-solidify),
+  wood (static; ignites slowly into long-lived fire), plant (static; converts
+  adjacent water into more plant, burns fast), gunpowder (falls like sand;
+  ignition converts it to rapidly expanding hot blast gas plus a radial
+  shockwave that pushes loose particles, damages weak solids, chains neighbouring
+  powder and sets fires), fire (finite life, flicker, rises, ignites oil,
+  drowned by water into steam), lava (viscous flow carrying heat that decays
+  each frame; melts adjacent sand/stone at a heat cost; quenched by water into
+  solid + steam; ignites oil; colour shifts from bright orange when hot to dark
+  red as it cools; solidifies into basalt rock below 700° and re-melts above
+  1150°), steam (rises, drifts, condenses back to water when cool, builds
+  pressure when confined and hot), rock (dark basalt produced when lava
+  solidifies — falls and settles like a powder, re-melts above 1150°), and
+  generator (static block that pours any of seven fluids — water, oil, lava,
+  acid, gunpowder, gasoline, liquid nitrogen — into adjacent empty cells at a
+  fixed emit rate, so output scales with the number of blocks; blocks tint per
+  fluid).
+- Pressure & strength: confined hot gas accumulates pressure that diffuses
+  between neighbours; over a threshold it ruptures, damaging the weakest
+  enclosing solid and pushing a shockwave (flammable gas + ignition nearby
+  explodes instead). Solids carry durability (steel >> stone > silver > wood >
+  ice > plant) and take damage from blast shockwaves, ruptures, thermal shock
+  and freeze-expansion stress; stone cracks to rubble, ice shatters, wood
+  splinters, and pixels darken as damage accumulates.
+- Fan & wind: the fan tool paints fans along a drag stroke, all aiming in the
+  drag direction with power proportional to drag length; each fan projects a
+  cone that pushes powders and liquids, drifts and scatters gases, leans fire
+  downwind with a spread bonus, and cools hot cells slightly. Arrow keys remain
+  a global gust on fire and steam.
+- Interactions: gravity cycles down / up / none (zero-g freezes all falling and
+  spreading); a speed slider (0-4x) scales simulation steps per frame; preset
+  scene buttons seed a volcano with a molten crater, a dam holding back a lake,
+  a gunpowder fuse leading into a wood stack, rain over desert dunes, an LN2
+  freezer cracking a stone bowl, a butane cave detonation, a forge where lava
+  melts steel and silver, and a sealed pressure-cooker that bursts.
+- Visuals: additive glow bloom scattered around fire, lava and any cell hot
+  enough to glow; hot solids shade dull-red to orange to white-hot; LN2 gets a
+  frost tint; fan cells animate their blow direction.
 - Audio: optional synthesized WebAudio (fire crackle, steam hiss on quench,
   lava rumble scaled by lava count, explosion boom), off by default.
-- Palettes: per-material colour ramps with per-cell shade jitter; the lava ramp
-  is indexed by remaining heat; generators use four fluid-tinted ramps.
-- UI: toolbar with a colour-dot button per paintable material plus an eraser,
-  generator-fluid dots, brush-size slider (1-20), grain slider, speed slider,
-  scene/gravity/sound/Clear/Pause buttons, live fps, particle and wind
-  indicators, and a hint line. Drag paints with line interpolation between
-  pointer events; right-drag erases. Keys 1-0 select materials, E eraser, V
-  cycles generator fluid, G cycles gravity, S toggles sound, [ and ] change
-  brush size, C clears, Space pauses.
+- Palettes: per-material colour ramps with per-cell shade jitter; the lava and
+  molten-metal ramps are indexed by temperature; generators use fluid-tinted
+  ramps.
+- UI: a collapsible left material rail (grouped dot-chips with name, hotkey and
+  tooltip; a generator submenu of seven fluids) beside a slim top bar with
+  Pause/Clear, brush and speed sliders, gravity, sound, fan-power slider, live
+  fps/grain stats, and Scenes / Settings / Help popovers. Drag paints with line
+  interpolation between pointer events; right-drag erases. Keys 1-0 and letters
+  select materials, E eraser, V cycles generator fluid, F fan, N generator, G
+  cycles gravity, S toggles sound, [ and ] change brush size, C clears, Space
+  pauses, arrows gust, Esc closes popovers.
 ```
 
 ### Bonfire3D — Realtime Fire
