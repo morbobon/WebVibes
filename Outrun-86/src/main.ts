@@ -404,12 +404,19 @@ async function boot(): Promise<void> {
   // entry, the VIEW checkbox owns it afterwards (the rebuild re-applies it to
   // the fresh fleet: the session toggle survives a track switch).
   let editTrafficVisible = true;
-  /** The exclusive visibility presets (VIEW section row + toolbar dropdown). */
+  /** The exclusive visibility presets (VIEW section row + toolbar dropdown).
+   *  S26i (operator 2026-12-18): the preset owns the traffic flag too —
+   *  "All" shows the fleet; Terrain/Track mode hides it. The toolbar's
+   *  Traffic checkbox and the VIEW row mirror the result through
+   *  syncEditPanels. (Entry keeps the doc's own traffic seed — the preset
+   *  semantics bind a PRESET PICK, not the resume path.) */
   const applyViewPreset = (m: 'all' | 'terrain' | 'track'): void => {
     const ids = presetLayerIds(m);
     for (const def of VIEW_LAYERS) {
       applyViewLayer(def.id, ids === null || ids.includes(def.id));
     }
+    editTrafficVisible = m === 'all';
+    editTraffic?.setVisible(editTrafficVisible);
     syncEditPanels();
   };
   /** S26h (H3): the two-way sync hub — one paint of EVERY session-facing
@@ -428,7 +435,7 @@ async function boot(): Promise<void> {
     editPanels.syncToolbar({
       controlMode: editorCam.controlMode,
       viewMode: viewModeOf(states),
-      terrainOn: states['terrain'] ?? true,
+      trafficOn: editTrafficVisible, // S26i: the toolbar checkbox is Traffic now
     });
   };
   // S22 (D9): the VIEW section — the visibility registry as checkboxes.
@@ -442,6 +449,7 @@ async function boot(): Promise<void> {
     onTrafficVisible: (v) => {
       editTrafficVisible = v; // S26h (H3): the session flag — rebuilds re-apply it
       editTraffic?.setVisible(v);
+      syncEditPanels();       // S26i: the toolbar's Traffic checkbox mirrors the row
     },
     onViewRange: (s) => { // S22 (D10): session-only, restored on exit
       viewScale = THREE.MathUtils.clamp(s, 1, 4);
@@ -451,8 +459,10 @@ async function boot(): Promise<void> {
   });
   // S26h (H3): the top-center slim toolbar — PLAY TRACK keeps its
   // wirePlayTrack binding; the Control shortcut, the derived view-mode
-  // dropdown and the Terrain checkbox ride the same shared appliers as the
-  // panels (one toggle semantics, two-way synced through syncEditPanels).
+  // dropdown and the checkbox ride the same shared appliers as the panels
+  // (one toggle semantics, two-way synced through syncEditPanels). S26i
+  // (operator): the checkbox is TRAFFIC now — the presets own the traffic
+  // flag (All on, Terrain/Track off) and this toggle mirrors the VIEW row.
   editPanels.wireToolbar({
     onControlMode: (m) => {
       if (m === 'free' || m === 'followRandom' || m === 'followPick' || m === 'freeDrive') {
@@ -463,9 +473,10 @@ async function boot(): Promise<void> {
     onViewMode: (m) => {
       if (m === 'all' || m === 'terrain' || m === 'track') applyViewPreset(m);
     },
-    onTerrain: (on) => {
-      applyViewLayer('terrain', on);
-      syncEditPanels();
+    onTraffic: (on) => {
+      editTrafficVisible = on;
+      editTraffic?.setVisible(on);
+      syncEditPanels(); // the VIEW row mirrors the toolbar toggle
     },
   });
   // Edit mode (S9): the Map panel sections — the doc-facing controls (plan
@@ -2286,9 +2297,12 @@ async function boot(): Promise<void> {
       ?? (registeredDocs[id] ? structuredClone(registeredDocs[id]) : null);
     const doc = own ?? docForTrack(TRACKS[id], slots);
     // S26h (H1): seed the biome default ground-texture layers into any doc
-    // that predates the key (legacy slots, fresh defs, registered clones).
-    // In-memory only — the slot keeps its bytes until the user saves.
-    if (!doc.textureLayers) doc.textureLayers = defaultLayersFor(id);
+    // that carries no usable layer set. S26i (operator 2026-12-18): the
+    // guard covers the EMPTY list too — a legacy slot saved with
+    // `textureLayers: []` slipped past the missing-key check and rendered
+    // bare ground on the Pages deploy. In-memory only — the slot keeps its
+    // bytes until the user saves.
+    if (!doc.textureLayers?.length) doc.textureLayers = defaultLayersFor(id);
     return doc;
   };
 
@@ -2365,7 +2379,8 @@ async function boot(): Promise<void> {
     editDoc = res.doc;
     // S26h (H1): a pre-S26h file carries no layer key — seed the biome set
     // (slug-keyed; custom names fall to the generic grass/forest pair).
-    if (!editDoc.textureLayers) editDoc.textureLayers = defaultLayersFor(editDoc.meta.slug);
+    // S26i: an EMPTY list seeds too — a file saved bare must not stay bare.
+    if (!editDoc.textureLayers?.length) editDoc.textureLayers = defaultLayersFor(editDoc.meta.slug);
     mirrorLayerUniforms(); // S24 (D13): the loaded doc's layers ride the shaders
     mirrorRoadLayerUniforms(); // S26 (D14): ditto for the road layers
     lastSaveDoc = null; // the undo snapshot belongs to the PREVIOUS doc —
@@ -2438,7 +2453,7 @@ async function boot(): Promise<void> {
     if (!editDoc) return;
     if (!lastSaveDoc) { editPanels.showHint('Nothing to revert — save first'); return; }
     editDoc = structuredClone(lastSaveDoc);
-    if (!editDoc.textureLayers) editDoc.textureLayers = defaultLayersFor(editDoc.meta.slug); // S26h (H1)
+    if (!editDoc.textureLayers?.length) editDoc.textureLayers = defaultLayersFor(editDoc.meta.slug); // S26h (H1) + S26i (empty seeds too)
     mirrorLayerUniforms(); // S24: the restored doc's layers ride the shaders (drift fix)
     mirrorRoadLayerUniforms(); // S26 (D14): ditto (drift fix)
     itemLayer.setItems(editDoc.items);
@@ -4061,6 +4076,7 @@ async function boot(): Promise<void> {
         variant: st?.variant ?? 'synthwave',
         steps: st?.steps ?? 0,
         behind: +(st?.behind ?? 0).toFixed(4),
+        starved: st?.starved ?? false, // S26i: the throttled-tab pause state
       };
     },
     musicDebug: () => ({

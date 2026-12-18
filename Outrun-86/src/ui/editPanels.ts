@@ -106,24 +106,26 @@ interface ViewEls {
 /** S26h (H3): the top-center toolbar — PLAY TRACK (moved out of the EDITOR
  *  panel), the Control shortcut, the visibility-mode dropdown (derived from
  *  the layer state: All / Terrain mode / Track mode / Custom) and the
- *  Terrain on/off checkbox. Two-way sync: every control fires main's shared
- *  applier, and main paints the toolbar back through syncToolbar. */
+ *  on/off checkbox. S26i (operator 2026-12-18): the checkbox is TRAFFIC —
+ *  the presets own the traffic flag (All on, Terrain/Track off) and the
+ *  checkbox mirrors the VIEW row. Two-way sync: every control fires main's
+ *  shared applier, and main paints the toolbar back through syncToolbar. */
 export interface ToolbarHandlers {
   onControlMode(mode: string): void;
   onViewMode(mode: string): void;
-  onTerrain(on: boolean): void;
+  onTraffic(on: boolean): void;
 }
 
 export interface ToolbarView {
   controlMode: string;
   viewMode: 'all' | 'terrain' | 'track' | 'custom';
-  terrainOn: boolean;
+  trafficOn: boolean;
 }
 
 interface ToolbarEls {
   modeSel: HTMLSelectElement;
   viewSel: HTMLSelectElement;
-  terrainCb: HTMLInputElement;
+  trafficCb: HTMLInputElement;
 }
 
 /** What main.ts must supply for the FILE section (S11; plan §3.12/§3.19).
@@ -415,8 +417,9 @@ export class EditPanels {
       `</div>` +
       // S26h (H3): the top-center slim toolbar — PLAY TRACK (moved out of the
       // EDITOR panel), the Control shortcut, the derived visibility-mode
-      // dropdown and the Terrain on/off. Fixed-position child like the hint
-      // line: escapes the columns, rides the root's edit-mode gate.
+      // dropdown and the Traffic on/off (S26i: was Terrain — the presets own
+      // traffic now). Fixed-position child like the hint line: escapes the
+      // columns, rides the root's edit-mode gate.
       `<div class="edit-toolbar" data-toolbar>` +
         `<button data-play-track title="Save the session doc and race the track as it stands">▶ PLAY TRACK</button>` +
         `<label>Control` +
@@ -435,7 +438,7 @@ export class EditPanels {
             `<option value="custom" disabled>Custom</option>` +
           `</select>` +
         `</label>` +
-        `<label><input type="checkbox" data-tb-terrain checked> Terrain</label>` +
+        `<label><input type="checkbox" data-tb-traffic checked> Traffic</label>` +
       `</div>` +
       // Persistent controls line (operator 2026-12-16: mouse input felt dead
       // in edit mode — mouse-look hid behind the X key with no on-screen cue).
@@ -975,17 +978,18 @@ export class EditPanels {
   }
 
   /** S26h (H3): the toolbar's wiring — Control shortcut, visibility-mode
-   *  dropdown, Terrain checkbox. PLAY TRACK keeps its own wirePlayTrack
-   *  binding (the button moved to the toolbar; the query is root-level). */
+   *  dropdown, Traffic checkbox (S26i: was Terrain). PLAY TRACK keeps its
+   *  own wirePlayTrack binding (the button moved to the toolbar; the query
+   *  is root-level). */
   wireToolbar(h: ToolbarHandlers): void {
     const modeSel = this.root.querySelector('[data-tb-mode]') as HTMLSelectElement | null;
     const viewSel = this.root.querySelector('[data-tb-view]') as HTMLSelectElement | null;
-    const terrainCb = this.root.querySelector('[data-tb-terrain]') as HTMLInputElement | null;
-    if (!modeSel || !viewSel || !terrainCb) return;
+    const trafficCb = this.root.querySelector('[data-tb-traffic]') as HTMLInputElement | null;
+    if (!modeSel || !viewSel || !trafficCb) return;
     modeSel.addEventListener('change', () => h.onControlMode(modeSel.value));
     viewSel.addEventListener('change', () => h.onViewMode(viewSel.value));
-    terrainCb.addEventListener('change', () => h.onTerrain(terrainCb.checked));
-    this.toolbarEls = { modeSel, viewSel, terrainCb };
+    trafficCb.addEventListener('change', () => h.onTraffic(trafficCb.checked));
+    this.toolbarEls = { modeSel, viewSel, trafficCb };
   }
 
   /** S26h (H3): mirror the session state into the toolbar. The Custom
@@ -996,7 +1000,7 @@ export class EditPanels {
     if (!els) return;
     els.modeSel.value = view.controlMode;
     els.viewSel.value = view.viewMode;
-    els.terrainCb.checked = view.terrainOn;
+    els.trafficCb.checked = view.trafficOn;
   }
 
   /** enterEdit sync: mirror the session state into the controls (traffic +

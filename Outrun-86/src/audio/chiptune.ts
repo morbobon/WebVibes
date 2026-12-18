@@ -20,6 +20,11 @@
 // loop never touches audio params and there are zero per-frame allocations.
 // Short-lived note nodes (osc/noise + env gain) are created at schedule time
 // and self-disconnect on ended — the original pattern, unchanged.
+// S26i (operator 2026-12-18: "the music is still playing at like 20x
+// speed"): the lookahead ADAPTS to the observed tick pace — a throttled
+// timer (hidden/occluded tab, ~1/s clamp) pre-schedules a CONTINUOUS grid
+// instead of sparse machine-gun clumps — and a severely starved tick gap
+// (> 2 s) PAUSES the bed (fade out, hold) instead of clumping it. See tick().
 //
 // Voices per variant (both kept meaningful):
 //   c64       — 25 % pulse bass, triangle lead, pulse arp/stabs, triangle pads
@@ -40,8 +45,15 @@
 // Public API (unchanged): constructor(ctx, dest), start, stop, setVariant,
 // setEngineLevel, dispose. Added: setSong(id), getSong(). main.ts needs no
 // changes; setSong/getSong are there for the future song picker UI.
-const LOOKAHEAD_S = 0.15; // schedule this far ahead of ctx.currentTime
+const LOOKAHEAD_S = 0.15; // schedule this far ahead of ctx.currentTime (healthy pace)
 const TICK_MS = 25; // scheduler wake-up interval
+// S26i: the adaptive-lookahead ceiling + the starvation threshold. A tick
+// gap up to STARVE_GAP_S is covered by a lookahead that scales with the
+// observed pace (gap × 3, capped) — throttled-but-alive timers keep the
+// grid continuous. Beyond it, no lookahead covers the stall musically and
+// the bed pauses instead of clumping.
+const LOOKAHEAD_MAX_S = 2;
+const STARVE_GAP_S = 2;
 const BASE_GAIN = 0.25; // ~−8 dB under the engine synth
 const DUCK_DEPTH = 0.45; // extra attenuation at engine level 1
 // S26g1: how far the scheduler clock may lag ctx.currentTime before tick()
@@ -174,6 +186,12 @@ export class Chiptune {
   private stepIndex = 0;
   private nextStepTime = 0;
   private running = false;
+  // S26i: the starvation guard — the audio-clock gap between the last two
+  // ticks, the paused flag, and the consecutive-healthy-tick counter that
+  // gates recovery (a single jittery tick must not resume mid-stall).
+  private lastTickAt = 0;
+  private starved = false;
+  private healthyTicks = 0;
 
   // Sustained pad voices (faded on song change / stop; see fadeOutPads).
   private padVoices: PadVoice[] = [];
@@ -253,6 +271,11 @@ export class Chiptune {
     this.running = true;
     this.stepIndex = 0;
     this.nextStepTime = this.ctx.currentTime + 0.06;
+    // S26i: a fresh scheduler starts healthy — the first tick's gap is
+    // measured from now and any prior starvation state clears.
+    this.lastTickAt = this.ctx.currentTime;
+    this.starved = false;
+    this.healthyTicks = 0;
     this.applyDuck(true);
     this.timerId = window.setInterval(this.tick, TICK_MS);
   }
@@ -264,6 +287,8 @@ export class Chiptune {
       this.timerId = null;
     }
     this.running = false;
+    this.starved = false; // S26i: a stopped bed is never "paused-starved"
+    this.healthyTicks = 0;
     this.fadeOutPads();
     this.musicBus.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
     this.appliedGain = -1;
@@ -322,7 +347,7 @@ export class Chiptune {
    */
   debugState(): {
     running: boolean; songId: SongId; variant: ChiptuneVariant;
-    steps: number; behind: number;
+    steps: number; behind: number; starved: boolean;
   } {
     return {
       running: this.running,
@@ -330,6 +355,7 @@ export class Chiptune {
       variant: this.variant,
       steps: this.stepIndex,
       behind: Math.max(0, this.ctx.currentTime - this.nextStepTime),
+      starved: this.starved, // S26i: the pause state (throttled-tab guard)
     };
   }
 
@@ -431,7 +457,11 @@ export class Chiptune {
   // --- internals -----------------------------------------------------------
 
   private applyDuck(force: boolean): void {
-    const target = BASE_GAIN * (1 - DUCK_DEPTH * this.engineLevel);
+    // S26i: while starved the bed is PAUSED (silence), not ducked — the
+    // per-frame engine-level writes must not resurrect it mid-stall.
+    const target = this.starved
+      ? 0
+      : BASE_GAIN * (1 - DUCK_DEPTH * this.engineLevel);
     if (!force && Math.abs(target - this.appliedGain) < 0.002) return;
     this.appliedGain = target;
     this.musicBus.gain.setTargetAtTime(target, this.ctx.currentTime, 0.1);
@@ -440,6 +470,43 @@ export class Chiptune {
   private tick = (): void => {
     const now = this.ctx.currentTime;
     const flat = this.flat;
+    // S26i — the tick-gap measurement: the audio clock keeps running while
+    // a throttled timer does not, so `gap` IS the starvation, measured.
+    const gap = now - this.lastTickAt;
+    this.lastTickAt = now;
+    // Severe starvation (intensive throttling ~1/min, a multi-second
+    // main-thread block): no lookahead covers that musically — PAUSE the
+    // bed (fade out, hold) instead of playing sparse clumps. The pre-S26i
+    // behaviour clumped ~look/stepDur notes per late tick, and chained
+    // clumps are the "plays at very high speed" the operator heard (S26g1
+    // shrank the clumps; S26i ends them).
+    if (gap > STARVE_GAP_S) {
+      if (!this.starved) {
+        this.starved = true;
+        this.healthyTicks = 0;
+        this.applyDuck(true); // → target 0: the bed fades out and holds
+      }
+      // HOLD THE CLOCK AT REALTIME while paused. The audio clock keeps
+      // advancing through the stall; if nextStepTime froze, `behind`
+      // (= now − nextStepTime) would diverge without bound (the S26i gate
+      // read behind=65 s under sustained SwiftShader starvation). Keeping
+      // nextStepTime ≈ now means behind stays ~0 — the bed is silent and
+      // scheduling nothing, but the scheduler clock is healthy. stepIndex
+      // (the musical position) is untouched, so recovery resumes the song
+      // exactly where the stall hit.
+      this.nextStepTime = now + 0.05;
+      return;
+    }
+    // Recovery needs two healthy ticks.
+    if (this.starved) {
+      if (++this.healthyTicks < 2) {
+        this.nextStepTime = now + 0.05; // keep the clock tracking while waiting
+        return;
+      }
+      this.starved = false;
+      this.nextStepTime = now + 0.05; // resync; the musical position holds
+      this.applyDuck(true);           // → the ducked target: fades in
+    }
     // S26g1 — the fell-behind resync (operator: the current song "is broke
     // an plays at very high speed"). A starved setInterval (background-tab
     // throttle, a heavy frame spike) leaves nextStepTime in the PAST; the
@@ -447,10 +514,19 @@ export class Chiptune {
     // (past) times at once — the machine-gun burst. The guard drops the
     // backlog instead: the musical position (stepIndex) is kept, the clock
     // jumps back to realtime, and the song resumes in tempo.
-    if (this.nextStepTime < now - RESYNC_TOLERANCE_S) {
-      this.nextStepTime = now + 0.05;
-    }
-    while (this.nextStepTime < now + LOOKAHEAD_S) {
+    if (this.nextStepTime < now - RESYNC_TOLERANCE_S) this.nextStepTime = now + 0.05;
+    // S26i — the adaptive lookahead: cover the observed tick pace with
+    // margin so a throttled-but-alive timer (hidden tab ~1/s) pre-schedules
+    // a CONTINUOUS grid instead of sparse clumps. A healthy 25 ms tick
+    // keeps the 0.15 s baseline (gap×3 = 0.075 < 0.15). The window applies
+    // on RESYNC ticks too — re-anchoring to realtime (now+0.05) then
+    // covering gap×3 is exactly what turns a throttled tab's every-tick
+    // resync into one smooth pre-scheduled grid instead of a 0.15 s clump
+    // per stall. Scheduled times are all in the FUTURE (the resync anchor
+    // dropped the backlog), so the wide window plays in tempo — the old
+    // machine-gun burst clamped missed notes to PAST times; this never does.
+    const look = Math.min(Math.max(LOOKAHEAD_S, gap * 3), LOOKAHEAD_MAX_S);
+    while (this.nextStepTime < now + look) {
       this.scheduleStep(this.stepIndex, this.nextStepTime);
       this.stepIndex++;
       if (this.stepIndex >= flat.totalSteps) this.stepIndex = flat.loopFromStep;

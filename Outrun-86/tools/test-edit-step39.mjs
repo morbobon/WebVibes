@@ -42,7 +42,7 @@ try {
         playInEditorPanel: !!document.querySelector('[data-panel="editor"] [data-play-track]'),
         controls: [...el.querySelectorAll('select, input, button')].map((c) => c.dataset.tbMode !== undefined ? 'mode'
           : c.dataset.tbView !== undefined ? 'view'
-            : c.dataset.tbTerrain !== undefined ? 'terrain'
+            : c.dataset.tbTraffic !== undefined ? 'traffic'
               : c.hasAttribute('data-play-track') ? 'play' : '?'),
       };
     });
@@ -53,8 +53,8 @@ try {
       assert(bar.height <= 44, `the toolbar is slim (height ${bar.height.toFixed(0)}px ≤ 44)`);
       assert(bar.hasPlay && !bar.playInEditorPanel,
         'PLAY TRACK moved to the toolbar (gone from the EDITOR panel)');
-      assert(JSON.stringify(bar.controls) === JSON.stringify(['play', 'mode', 'view', 'terrain']),
-        `the toolbar carries play + control + view-mode + terrain (got ${bar.controls.join(',')})`);
+      assert(JSON.stringify(bar.controls) === JSON.stringify(['play', 'mode', 'view', 'traffic']),
+        `the toolbar carries play + control + view-mode + traffic (S26i) (got ${bar.controls.join(',')})`);
     }
 
     // ── 2. The entry defaults: FULL draw distance + neutral light. ────────
@@ -101,7 +101,8 @@ try {
     assert(anatomy.settingsClean, 'SETTINGS no longer carries traffic / view range');
     assert(anatomy.todWeatherAtBottom, 'TOD + weather sit at the SETTINGS bottom');
 
-    // ── 4. The presets are EXCLUSIVE (only that view stays on). ────────────
+    // ── 4. The presets are EXCLUSIVE (only that view stays on) AND own the
+    //       traffic flag (S26i: All → fleet on; Terrain/Track → fleet off). ──
     await page.click('[data-vp="terrain"]');
     await sleep(400);
     let c = await census();
@@ -110,13 +111,17 @@ try {
       `Terrain mode: only terrain visible (${others.filter((id) => c[id].visible > 0).join(',') || 'none else'})`);
     let tb = await page.evaluate(() => ({
       view: document.querySelector('[data-tb-view]').value,
-      terrain: document.querySelector('[data-tb-terrain]').checked,
+      hook: window.__outrun.editor.viewMode(),
       terrainCb: document.querySelector('[data-view-layer="terrain"]').checked,
       ribbonCb: document.querySelector('[data-view-layer="road-ribbon"]').checked,
-      hook: window.__outrun.editor.viewMode(),
+      traffic: document.querySelector('[data-tb-traffic]').checked,
+      trafficRow: document.querySelector('[data-set-traffic]').checked,
+      trafficHook: window.__outrun.editor.trafficVisible(),
     }));
-    assert(tb.view === 'terrain' && tb.hook === 'terrain' && tb.terrain && tb.terrainCb && !tb.ribbonCb,
+    assert(tb.view === 'terrain' && tb.hook === 'terrain' && tb.terrainCb && !tb.ribbonCb,
       `the toolbar + checkboxes mirror Terrain mode (dropdown ${tb.view}, hook ${tb.hook}, terrain ${tb.terrainCb}, ribbon ${tb.ribbonCb})`);
+    assert(!tb.traffic && !tb.trafficRow && tb.trafficHook === false,
+      `Terrain mode clears traffic (toolbar ${tb.traffic}, row ${tb.trafficRow}, hook ${tb.trafficHook})`);
 
     await page.click('[data-vp="track"]');
     await sleep(400);
@@ -125,6 +130,12 @@ try {
       `Track mode: ribbon on, terrain off (ribbon ${c['road-ribbon'].visible}, terrain ${c.terrain.visible})`);
     tb = await page.evaluate(() => document.querySelector('[data-tb-view]').value);
     assert(tb === 'track', `the toolbar dropdown derives Track mode (got ${tb})`);
+    const trafficTrack = await page.evaluate(() => ({
+      cb: document.querySelector('[data-tb-traffic]').checked,
+      hook: window.__outrun.editor.trafficVisible(),
+    }));
+    assert(!trafficTrack.cb && trafficTrack.hook === false,
+      `Track mode clears traffic too (toolbar ${trafficTrack.cb}, hook ${trafficTrack.hook})`);
 
     await page.click('[data-vp="all"]');
     await sleep(400);
@@ -134,6 +145,12 @@ try {
       `All re-shows every populated layer (still off: ${offAfterAll.join(',') || 'none'})`);
     tb = await page.evaluate(() => document.querySelector('[data-tb-view]').value);
     assert(tb === 'all', `the toolbar dropdown derives All (got ${tb})`);
+    const trafficAll = await page.evaluate(() => ({
+      cb: document.querySelector('[data-tb-traffic]').checked,
+      hook: window.__outrun.editor.trafficVisible(),
+    }));
+    assert(trafficAll.cb && trafficAll.hook === true,
+      `All re-enables traffic (toolbar ${trafficAll.cb}, hook ${trafficAll.hook})`);
 
     // ── 5. A manual toggle diverges → the dropdown reports Custom. ────────
     await page.evaluate(() => {
@@ -173,28 +190,49 @@ try {
     });
     await sleep(400);
 
-    // ── 7. The toolbar Terrain checkbox gates the terrain layer. ──────────
+    // ── 7. The toolbar Traffic checkbox gates the fleet (S26i: it replaced
+    //       the Terrain checkbox) and mirrors the VIEW row BOTH ways. Traffic
+    //       is orthogonal to the layer presets — the dropdown stays 'all'. ──
     await page.evaluate(() => {
-      const cb = document.querySelector('[data-tb-terrain]');
+      const cb = document.querySelector('[data-tb-traffic]');
       cb.checked = false;
       cb.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await sleep(300);
-    c = await census();
     tb = await page.evaluate(() => ({
-      viewCb: document.querySelector('[data-view-layer="terrain"]').checked,
+      hook: window.__outrun.editor.trafficVisible(),
+      row: document.querySelector('[data-set-traffic]').checked,
       view: document.querySelector('[data-tb-view]').value,
     }));
-    assert(c.terrain.visible === 0 && !tb.viewCb && tb.view === 'custom',
-      `the toolbar Terrain checkbox hides the layer + syncs the VIEW box (viewCb ${tb.viewCb}, mode ${tb.view})`);
+    assert(tb.hook === false && !tb.row && tb.view === 'all',
+      `the toolbar Traffic checkbox clears the fleet + syncs the VIEW row (hook ${tb.hook}, row ${tb.row}, mode ${tb.view})`);
     await page.evaluate(() => {
-      const cb = document.querySelector('[data-tb-terrain]');
+      const cb = document.querySelector('[data-tb-traffic]');
       cb.checked = true;
       cb.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await sleep(300);
-    c = await census();
-    assert(c.terrain.visible > 0, 're-checking Terrain restores the layer');
+    const trafficBack = await page.evaluate(() => ({
+      hook: window.__outrun.editor.trafficVisible(),
+      row: document.querySelector('[data-set-traffic]').checked,
+    }));
+    assert(trafficBack.hook === true && trafficBack.row === true,
+      're-checking Traffic restores the fleet + the row');
+    // The reverse direction: the VIEW row toggle mirrors into the toolbar.
+    await page.evaluate(() => {
+      const cb = document.querySelector('[data-set-traffic]');
+      cb.checked = false;
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await sleep(300);
+    const mirrored = await page.evaluate(() => document.querySelector('[data-tb-traffic]').checked);
+    assert(mirrored === false, 'the VIEW row toggle mirrors into the toolbar checkbox');
+    await page.evaluate(() => {
+      const cb = document.querySelector('[data-set-traffic]');
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await sleep(300);
 
     // ── 8. Control: the toolbar shortcut and the SETTINGS select sync. ────
     await page.evaluate(() => {
