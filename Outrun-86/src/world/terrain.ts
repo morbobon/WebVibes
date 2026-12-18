@@ -11,7 +11,7 @@ import type { TrackDef } from './trackDef';
 import { TrackSpine, type ColliderSpec } from './track';
 import { makeTileableNormalMap } from '../render/normals';
 import {
-  valueNoise2D, fbm as tileFbm, makeGrainTexture, makeNormalFromHeight,
+  valueNoise2D, fbm as tileFbm, makeNormalFromHeight,
 } from '../render/textures';
 import type { Noise2D } from '../render/textures';
 import {
@@ -290,23 +290,6 @@ function macroPatch(x: number, z: number): number {
   // Round 5 ("they're too bland" — all terrains): ±20% → ±26% macro blotch.
   // 2026-12-16: fine-octave weight trimmed 0.28 → 0.22 as its cell size grew.
   return (a * 0.5 + b * 0.24 + c * 0.22) * 0.52;
-}
-
-let groundRough: THREE.DataTexture | null = null;
-/** makeGrainTexture lifted into [0.84, 0.94] — the roughnessMap multiplies
- *  material.roughness, so raw mid-gray grain would turn the ground glossy;
- *  this keeps the speckle subtle and matte. Shared module-level texture. */
-function getGroundRoughness(): THREE.DataTexture {
-  if (groundRough) return groundRough;
-  const tex = makeGrainTexture({ size: 256, seed: 0x9a21, contrast: 0.3 });
-  const d = tex.image.data as Uint8Array;
-  for (let i = 0; i < d.length; i += 4) {
-    const v = Math.round(255 * (0.89 + (d[i] / 255 - 0.5) * 0.34));
-    d[i] = v; d[i + 1] = v; d[i + 2] = v;
-  }
-  tex.needsUpdate = true;
-  groundRough = tex;
-  return tex;
 }
 
 function makeGroundTexture(): THREE.CanvasTexture {
@@ -866,38 +849,36 @@ export function buildTerrainChunk(
   // per-chunk, textures are not disposed with them).
   if (!groundNormal) groundNormal = makeTileableNormalMap(8611, 256, 1.0);
   const neutral = getNeutralTex();
+  // S26k: the per-family NORMAL maps are cut — the 16-unit fragment budget
+  // (terrainLayers.ts) has no room for them alongside the family DETAIL
+  // albedos; the shared tiled normalMap carries the relief and the layers
+  // keep their own packed normals. Family albedo/roughness character stays.
   const famDet: THREE.Texture[] = [];
-  const famNrm: THREE.Texture[] = [];
   for (let f = 0; f < FAM_COUNT; f++) {
     const kit = famTexCache[f];
     famDet.push(kit ? kit.det : neutral.det);
-    famNrm.push(kit ? kit.nrm : neutral.nrm);
   }
   const mat = new THREE.MeshStandardMaterial({
     map: groundTex, vertexColors: true, roughness: 1,
-    // GREEN & GROUND: subtle grain roughness break-up (lifted to [0.84, 0.94]
-    // so the ground stays matte); shared module-level texture.
-    roughnessMap: getGroundRoughness(),
+    // S26k: the shared grain roughnessMap is GONE — the 16-unit fragment
+    // budget (terrainLayers.ts TEX_LAYER_MAX) counts map + normalMap + the
+    // scene IBL (envMap + dfgLUT) + the shadow sampler + the four family
+    // detail albedos + 2×cap layer samplers, and a roughnessMap would tip
+    // the program over on 16-unit GPUs. Roughness variation rides the family
+    // albedo alpha (famRough below) and the layers' packed NR tiles instead.
     // Bump depth up with the new mid-scale relief (operator: terrain
     // "bumpmaps" variation) — the tiled normal carries the close-up read.
     normalMap: groundNormal, normalScale: new THREE.Vector2(0.8, 0.8),
   });
   // LANDSCAPE batch: per-zone ground detail blend — single mesh, single
   // material, no extra draws. The per-vertex aFamW weights mix the four family
-  // detail sets (RGB albedo multiplier + A roughness) and the four family
-  // normal maps (added to the shared sine relief through the tangent frame).
-  // Same onBeforeCompile source on every terrain material → one shared program.
+  // detail sets (RGB albedo multiplier + A roughness). Same onBeforeCompile
+  // source on every terrain material → one shared program.
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.tFamDet0 = { value: famDet[0] };
     shader.uniforms.tFamDet1 = { value: famDet[1] };
     shader.uniforms.tFamDet2 = { value: famDet[2] };
     shader.uniforms.tFamDet3 = { value: famDet[3] };
-    shader.uniforms.tFamNrm0 = { value: famNrm[0] };
-    shader.uniforms.tFamNrm1 = { value: famNrm[1] };
-    shader.uniforms.tFamNrm2 = { value: famNrm[2] };
-    shader.uniforms.tFamNrm3 = { value: famNrm[3] };
-    shader.uniforms.uFamNrmScale = { value: 0.75 }; // operator: "shading" —
-    // stronger per-family relief so the detail normals read on the shoulders
     shader.uniforms.uCorridorHalf = { value: def.corridorHalf };
     shader.uniforms.uRoadHalf = { value: def.roadWidth / 2 };
     // S24 (D13): the layer uniforms are ONE shared set of {value} objects
@@ -942,11 +923,6 @@ uniform sampler2D tFamDet0;
 uniform sampler2D tFamDet1;
 uniform sampler2D tFamDet2;
 uniform sampler2D tFamDet3;
-uniform sampler2D tFamNrm0;
-uniform sampler2D tFamNrm1;
-uniform sampler2D tFamNrm2;
-uniform sampler2D tFamNrm3;
-uniform float uFamNrmScale;
 // S24 (D13): terrain texture layers — shared arrays sized to the cap.
 uniform int uTexLayerCount;
 uniform float uTexDatum;
@@ -1033,16 +1009,9 @@ ${textureLayerRoughGLSL()}
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 #ifdef USE_NORMALMAP_TANGENTSPACE
 {
-  vec3 fnEnc = vec3(0.0);
-  fnEnc += texture2D(tFamNrm0, vMapUv).rgb * vFamW.r;
-  fnEnc += texture2D(tFamNrm1, vMapUv).rgb * vFamW.g;
-  fnEnc += texture2D(tFamNrm2, vMapUv).rgb * vFamW.b;
-  fnEnc += texture2D(tFamNrm3, vMapUv).rgb * vFamW.a;
-  vec3 fn = normalize(fnEnc * 2.0 - 1.0);
-  normal = normalize(normal + tbn * vec3(fn.xy * uFamNrmScale, 0.0));
-  // S25: the texture layers' scanned normals — the gTexW-weighted average
-  // in tangent space, mixed over the base relief by the band weights
-  // (the family block's tbn frame carries the transform).
+  // S26k: the per-family normal blend is gone (16-unit budget — the shared
+  // tiled normalMap carries the relief); the layers keep their packed
+  // normals, gTexW-weighted in tangent space over the base relief.
   float lnW = 0.0; vec3 lnAcc = vec3(0.0, 0.0, 1.0);
   {
     vec2 lnu = vWPos.xz / 8.0;

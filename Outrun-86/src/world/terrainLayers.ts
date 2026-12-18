@@ -50,8 +50,19 @@ export interface TextureLayer {
   maskOpacity: number;
 }
 
-/** Hard cap — the shader's uniform arrays are sized to this. */
-export const TEX_LAYER_MAX = 8;
+/** Hard cap — the shader's uniform arrays are sized to this.
+ *  BUDGET (operator 2026-12-18, real-GPU Firefox: "FRAGMENT shader texture
+ *  image units count exceeds MAX_TEXTURE_IMAGE_UNITS(16)"): the terrain
+ *  fragment program ALSO samples map + normalMap + the scene-environment IBL
+ *  (envMap + dfgLUT) + the shadow sampler (5) and the four family detail
+ *  albedos (tFamDet0..3) = 9 fixed units; each layer costs two samplers
+ *  (packed albedo + normal/rough). 9 + 2×3 = 15 ≤ 16 (the GLES3 floor), so
+ *  the cap is 3. The shared base roughnessMap AND the per-family normal maps
+ *  were cut to stay under the floor (S26k). Raising the cap re-breaks every
+ *  16-unit GPU — SwiftShader's higher limit hides the overflow in headless
+ *  probes, so the preprocessor-aware census in tools/probe-units.mjs is the
+ *  gate. */
+export const TEX_LAYER_MAX = 3;
 
 export interface TextureCatalogEntry {
   id: string;

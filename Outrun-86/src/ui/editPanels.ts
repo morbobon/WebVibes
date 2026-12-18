@@ -14,7 +14,7 @@
 import { loadSlots, type ItemRecord, type PillarStyle, type ViaductDeckStyle } from '../edit/mapDoc';
 import { VIEW_LAYERS } from '../edit/viewLayers'; // S22 (D9): the registry drives the VIEW section
 import type { GeneratorKnobs } from '../world/roadGenerator'; // S20 (D7): ROAD section knobs
-import { textureCatalog, type TextureLayer } from '../world/terrainLayers'; // S24 (D13): TEXTURES section
+import { textureCatalog, TEX_LAYER_MAX, type TextureLayer } from '../world/terrainLayers'; // S24 (D13): TEXTURES section
 import { roadCatalog, type RoadLayer } from '../world/roadLayers'; // S26 (D14): ROAD TEXTURES section
 import { SONGS, SONG_IDS } from '../audio/songs'; // S26g4: SOUND section song row
 import { AMBIENCE_TYPES } from '../audio/ambience'; // S26g4: SOUND section ambience row
@@ -1463,8 +1463,8 @@ export class EditPanels {
         </div>
         <div class="edit-item-note">Each layer blends its ground texture over the base tint between two heights above sea level (the road plane on strip maps). Variation wobbles the band edges with noise; blend softens the fall-off outside the range; the mask gates alpha — patchy noise, or hydrology (shows below sea level only: shore/wet ground). The noise mask carries two sliders: scale sets the patch size, opacity scales the mask's alpha (0 masks the layer out, 1 keeps the full patchiness).</div>`;
       const texListEl = texBody.querySelector('[data-tex-list]') as HTMLElement;
-      (texBody.querySelector('[data-tex-add]') as HTMLButtonElement)
-        .addEventListener('click', () => h.onTextureAdd());
+      const texAddBtn = texBody.querySelector('[data-tex-add]') as HTMLButtonElement;
+      texAddBtn.addEventListener('click', () => h.onTextureAdd());
       const catalog = textureCatalog();
       // The row builder closes over the handlers + the list container;
       // syncMap re-invokes it with the doc's layer list (add/remove rebuild,
@@ -1508,6 +1508,10 @@ export class EditPanels {
           (row.querySelector('[data-tex-remove]') as HTMLButtonElement)
             .addEventListener('click', () => h.onTextureRemove(i));
         }
+        // S26k: the fragment program's 16 texture-unit budget caps the layer
+        // count (terrainLayers.ts TEX_LAYER_MAX) — the Add button dies at the
+        // cap instead of silently refusing clicks.
+        texAddBtn.disabled = layers.length >= TEX_LAYER_MAX;
       };
       this.rebuildTexRows([]);
     }

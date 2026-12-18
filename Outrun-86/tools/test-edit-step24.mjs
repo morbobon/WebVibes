@@ -97,6 +97,18 @@ try {
     // to it (add/remove cycles return to the same seed state). ─────────────
     const layers0 = await page.evaluate(() => window.__outrun.editor.textureLayers());
     assert(layers0.length > 0, `boot carries the seeded ground layers (got ${layers0.length})`);
+    const seededBase = await probe();
+    assert(seededBase.r + seededBase.g + seededBase.b > 0,
+      `seeded tint probes (${seededBase.r},${seededBase.g},${seededBase.b})`);
+    // S26k: TEX_LAYER_MAX is 2 now (the 16 texture-unit fragment budget —
+    // terrainLayers.ts). Legs 2-7 need a free slot to add into, so strip the
+    // seeded pair first and rebase every relative assertion on the bare
+    // ground (the seed's own visible-paint proof lives in step41 leg 3).
+    await page.evaluate(() => {
+      const e = window.__outrun.editor;
+      while (e.textureLayers().length > 0) e.removeTextureLayer(0);
+    });
+    await sleep(1500);
     const base = await probe();
     assert(base.r + base.g + base.b > 0, `base tint probes (${base.r},${base.g},${base.b})`);
 
