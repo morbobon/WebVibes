@@ -6,6 +6,7 @@
 // garbage back.
 import type { HeroCarId } from '../cars/heroModel';
 import type { HandlingId } from '../physics/vehicle';
+import type { CarReflectionVariant } from '../cars/carFill';
 
 const SAVE_KEY = 'outrun86:save:v1';
 
@@ -69,6 +70,9 @@ export interface SettingsSave {
   handling: HandlingId;
   /** S26 (D16): the global graphics knobs (main-menu panel). */
   gfx: GfxSave;
+  /** S26d: how the car paint answers the environment (carFill.ts) —
+   *  matte / sky (mood IBL) / live (probe map) / mirror (live ×2.2). */
+  reflections: CarReflectionVariant;
 }
 
 export interface SaveData {
@@ -89,6 +93,9 @@ const num = (v: unknown, d: number): number =>
 export const DEFAULT_SETTINGS: SettingsSave = {
   master: 1, music: 0.7, sfx: 0.9, reducedMotion: false, colorblind: false,
   song: 'theme86', car: 'porsche', handling: 'arcade',
+  // S26d: 'live' = the 2026-12-14 probe behaviour — a fresh save equals
+  // "what the game already does".
+  reflections: 'live',
   // The GLOBAL mirror of GRAPHICS_DEFAULTS (main.ts) — a fresh save's live
   // state equals "what the game already does", the same contract the doc
   // block ships under.
@@ -145,6 +152,8 @@ export function loadSave(): SaveData {
         car: s?.car === 'audi' ? 'audi' : 'porsche',
         handling: s?.handling === 'simulation' ? 'simulation' : 'arcade',
         gfx: parseGfx(s?.gfx),
+        reflections: s?.reflections === 'matte' || s?.reflections === 'sky'
+          || s?.reflections === 'mirror' ? s.reflections : 'live',
       },
     };
   } catch {

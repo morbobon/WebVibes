@@ -3,12 +3,17 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Input } from '../core/input';
 import type { RapierVehicle } from '../physics/vehicle';
 import { KNOBS } from '../physics/vehicle';
-import { getContactGeometry, makeContactMaterial, makeHeadPoolMaterial } from '../world/lightPool';
+import {
+  getContactGeometry, makeCarContactMaterial, getCarShadowTexture, makeHeadPoolMaterial,
+} from '../world/lightPool';
 import { applyLensShade, bakeBoxLampShade } from '../render/lensShade';
 
-// Contact shadow pool (operator 2026-12-14 round 3): lightPool's shared
-// radial kit at module level — never per car.
-const carContactMat = makeContactMaterial(0.62); // operator: cars read ungrounded
+// Contact shadow pool (operator 2026-12-14 round 3): lightPool's shared kit
+// at module level — never per car. S26e: the hero rides the FLEET's car
+// footprint material (round-4 texture, 0.66) instead of the old prop radial
+// at 0.62 — the most-looked-at car in the game had the worst, most stamped
+// pool ("improve shadow under the cars ...").
+const carContactMat = makeCarContactMaterial(0.66);
 import {
   loadHeroCar, loadHeroCarGeneric, paintRoughnessTexture, capNearWhite,
   LIVERY_SPECS, HERO_LIVERY_ORDER, HERO_CAR_URLS, type HeroCarId, type HeroCar,
@@ -127,6 +132,8 @@ export class Car {
   private readonly pitchQuat = new THREE.Quaternion();
   // Wheel-contract scratch (defect pass): zero-alloc per-frame transforms.
   private readonly contactScratch = new THREE.Vector3();
+  /** S26e: the contact disc — held for the contactInfo() test readback. */
+  private contactDisc: THREE.Mesh | null = null;
   private readonly pivotLocalScratch = new THREE.Vector3();
   private readonly invQuatScratch = new THREE.Quaternion();
   private readonly yawQuatScratch = new THREE.Quaternion();
@@ -403,6 +410,21 @@ export class Car {
     this.group.quaternion.copy(this.scratchQuat);
   }
 
+  /** S26e: the contact-disc description for the test surface — map identity
+   *  (the fleet car texture, not the old prop radial), opacity + footprint
+   *  scale. Pure readback, no behaviour. */
+  contactInfo(): {
+    isCarTex: boolean; opacity: number; sx: number; sz: number;
+  } {
+    const m = carContactMat;
+    const s = this.contactDisc?.scale;
+    return {
+      isCarTex: m.map === getCarShadowTexture(),
+      opacity: m.opacity,
+      sx: s?.x ?? 0, sz: s?.z ?? 0,
+    };
+  }
+
   /** §3.7 title-screen idle: 1-DOF suspension "breathing". null = park it. */
   idleBob(t: number | null): void {
     this.bob = t === null ? 0 : 0.02 * Math.sin(t * 2.3) + 0.012 * Math.sin(t * 5.3 + 1.3);
@@ -562,13 +584,17 @@ export class Car {
       this.headLightL, this.headLightTargetL, this.headLightR, this.headLightTargetR);
     // Contact disc (operator 2026-12-14 round 3: cars "lacking ground
     // shadow ... look like they're floating"): the sun shadow-map dies at
-    // dusk/night, so the car rides a soft radial pool like the props do. The
+    // dusk/night, so the car rides a soft pool like the props do. The
     // shell's ground plane IS the wheel contact plane (applyShellHang), so
-    // the disc lands under the tyres at any suspension state.
+    // the disc lands under the tyres at any suspension state. S26e: the
+    // fleet footprint scale (1.45 × 2.75 — traffic/rivals/cruisers) so the
+    // hero's margin clears the body on both flanks AND the rear exactly
+    // like every other car's.
     const contact = new THREE.Mesh(getContactGeometry(), carContactMat);
-    contact.scale.set(1.4, 1, 2.7);
+    contact.scale.set(1.45, 1, 2.75);
     contact.position.y = 0.03;
     this.shell.add(contact);
+    this.contactDisc = contact;
     this.group.add(this.shell);
     // Phase 8 (direction b): the procedural shell is the fallback; the real
     // asset (BlendSwap Audi R8 LMS, CC0) replaces body + wheels when loaded.

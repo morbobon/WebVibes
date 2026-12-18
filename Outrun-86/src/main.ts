@@ -86,7 +86,12 @@ import { RapierVehicle, KNOBS, chassisShapeFor, DEFAULT_CHASSIS_SHAPE, type Chas
 import { Car } from './cars/controller';
 import { applyEnvironment } from './cars/environment'; // phase 18 car IBL bake
 import { loadCarBank, getCarBank, unitExtents, type CarUnit } from './cars/glbCars'; // phase 23 GLB fleets
-import { applyCarNightResponse } from './cars/carFill';  // night-city crop: mood env response
+// night-city crop: mood env response; S26d: the reflection-variant surface
+// (carFill.ts) — matte/sky/live/mirror + the probe gate + stats readback.
+import {
+  applyCarNightResponse, setCarReflectionVariant, probeWanted, carFillStats,
+} from './cars/carFill';
+import { contactKitStats } from './world/lightPool'; // S26e: contact-kit test stats
 import { ReflectionProbe } from './cars/reflectionProbe'; // operator: live reflection map, car paint
 import { HandlingLab } from './dev/lab';
 import { TrafficFleet, type TrafficPlayer } from './ai/traffic';
@@ -786,6 +791,10 @@ async function boot(): Promise<void> {
   // CAR row batch: mount the persisted hero right away (the controller no
   // longer auto-mounts its default — the pick must not cost a wasted load).
   car.setCar(saveData.settings.car);
+  // S26d: the persisted reflection variant rides from frame 1 — module state
+  // that every LATE paint registration reads at mount time, so traffic/rival
+  // banks spawned later answer the same variant.
+  setCarReflectionVariant(saveData.settings.reflections);
   let chiptune: Chiptune | null = null;
   const setC64 = (on: boolean): void => {
     saveData = patchSave({ c64: on });
@@ -1219,6 +1228,13 @@ async function boot(): Promise<void> {
       if (patch.car !== undefined) { car.setCar(patch.car); title.setCarIndex(patch.car); }
       // Handling row: swap the vehicle profile live (applies next sim step).
       vehicle.setHandling(saveData.settings.handling);
+      // S26d reflection row: re-answer the registry; a probe-sampling
+      // variant invalidates so the sweep starts at once (not at the 2.5 s
+      // cadence).
+      if (patch.reflections !== undefined) {
+        setCarReflectionVariant(saveData.settings.reflections);
+        if (probeWanted()) reflectProbe?.invalidate();
+      }
     },
     getTier: () => saveData.tier,
     setTier: (tier) => { saveData = patchSave({ tier }); applyTier(tier); },
@@ -2871,7 +2887,9 @@ async function boot(): Promise<void> {
       qr?.renderRivals(alpha);
       mw?.render(alpha);
       // Reflection probe sweep (one face/frame; PMREM swap on completion).
-      reflectProbe?.update(frameDt, car.renderPos);
+      // S26d: gated on the variant — matte/sky never sample the probe map,
+      // so the 6-render sweep + PMREM would be spent on a map nothing reads.
+      if (probeWanted()) reflectProbe?.update(frameDt, car.renderPos);
       if (mode === 'title') {
         car.idleBob(title.elapsed); // §3.7 suspension breathing
         title.update(frameDt);      // owns the camera while active
@@ -3629,7 +3647,18 @@ async function boot(): Promise<void> {
       applyAudioSettings();
       applyAccessibility();
       vehicle.setHandling(saveData.settings.handling);
+      // S26d: the reflection row rides the same contract (pause-menu parity).
+      if (patch.reflections !== undefined) {
+        setCarReflectionVariant(saveData.settings.reflections);
+        if (probeWanted()) reflectProbe?.invalidate();
+      }
     },
+    /** S26d: car reflection variant surface — stats read the LIVE carFill
+     *  registry (map assignment + env response per material). */
+    carRefl: () => carFillStats(),
+    /** S26e: the contact-shadow kit surface — the hero disc's description
+     *  (map identity, opacity, footprint) + the texture noise stats. */
+    contactFx: () => ({ ...car.contactInfo(), ...contactKitStats() }),
     get audioLevels() { return mix?.levels ?? null; },
     /** Week 14 test hook: launch a mode directly (multi-tab MP evidence). */
     start(modeId: ModeId): void { title.exit(); startMode(modeId); },

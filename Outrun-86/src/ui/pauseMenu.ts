@@ -31,6 +31,8 @@ export class PauseMenu {
   private readonly carSel: HTMLSelectElement;
   /** Handling profile row (Arcade / Simulation; operator 2026-12-15). */
   private readonly handlingSel: HTMLSelectElement;
+  /** S26d reflection-variant row (matte / sky / live / mirror). */
+  private readonly reflSel: HTMLSelectElement;
   private isOpen = false;
 
   constructor(private readonly hooks: PauseMenuHooks) {
@@ -54,6 +56,7 @@ export class PauseMenu {
           <div class="set-row"><label>QUALITY</label><select data-s="tier"><option value="auto">AUTO</option><option value="low">LOW</option><option value="medium">MEDIUM</option><option value="high">HIGH</option><option value="ultra">ULTRA</option></select></div>
           <div class="set-row"><label>CAR</label><select data-s="car"><option value="porsche">PORSCHE GT3RS</option><option value="audi">AUDI R8</option></select></div>
           <div class="set-row"><label>HANDLING</label><select data-s="handling"><option value="arcade">ARCADE</option><option value="simulation">SIMULATION</option></select></div>
+          <div class="set-row"><label>REFLECTIONS</label><select data-s="reflections"><option value="matte">MATTE</option><option value="sky">SKY</option><option value="live">LIVE</option><option value="mirror">MIRROR</option></select></div>
         </div>
       </div>`;
     // The PAINT swatch strip this panel used to carry was removed
@@ -75,6 +78,7 @@ export class PauseMenu {
     this.songSel = this.root.querySelector('[data-s="song"]') as HTMLSelectElement;
     this.carSel = this.root.querySelector('[data-s="car"]') as HTMLSelectElement;
     this.handlingSel = this.root.querySelector('[data-s="handling"]') as HTMLSelectElement;
+    this.reflSel = this.root.querySelector('[data-s="reflections"]') as HTMLSelectElement;
     // Populate MUSIC SOURCE from the song registry (title + id stay in sync
     // with songs.ts; adding a song there surfaces it here with no UI edit).
     for (const id of SONG_IDS) {
@@ -112,6 +116,15 @@ export class PauseMenu {
       const id = this.handlingSel.value;
       if (id === 'arcade' || id === 'simulation') this.hooks.setSettings({ handling: id });
     });
+    // S26d reflection-variant row: matte / sky / live / mirror swap how the
+    // registered car paint answers the environment (carFill.ts re-answers
+    // the whole registry; main.ts gates the reflection probe on it).
+    this.reflSel.addEventListener('change', () => {
+      const v = this.reflSel.value;
+      if (v === 'matte' || v === 'sky' || v === 'live' || v === 'mirror') {
+        this.hooks.setSettings({ reflections: v });
+      }
+    });
     const bind = (act: string, fn: () => void): void => {
       this.root.querySelector(`[data-p="${act}"]`)!.addEventListener('pointerdown', (e) => { e.stopPropagation(); fn(); });
     };
@@ -146,6 +159,7 @@ export class PauseMenu {
     this.songSel.value = s.song;
     this.carSel.value = s.car;
     this.handlingSel.value = s.handling;
+    this.reflSel.value = s.reflections;
   }
 
   show(): void {
