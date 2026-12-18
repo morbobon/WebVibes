@@ -51,7 +51,7 @@ export class PauseMenu {
           <div class="set-row"><label>MUSIC SOURCE</label><select data-s="song"></select></div>
           <div class="set-row"><label>REDUCED MOTION</label><input type="checkbox" data-s="reducedMotion"></div>
           <div class="set-row"><label>COLORBLIND STROBES</label><input type="checkbox" data-s="colorblind"></div>
-          <div class="set-row"><label>QUALITY</label><select data-s="tier"><option value="auto">AUTO</option><option value="low">LOW</option><option value="medium">MEDIUM</option><option value="high">HIGH</option></select></div>
+          <div class="set-row"><label>QUALITY</label><select data-s="tier"><option value="auto">AUTO</option><option value="low">LOW</option><option value="medium">MEDIUM</option><option value="high">HIGH</option><option value="ultra">ULTRA</option></select></div>
           <div class="set-row"><label>CAR</label><select data-s="car"><option value="porsche">PORSCHE GT3RS</option><option value="audi">AUDI R8</option></select></div>
           <div class="set-row"><label>HANDLING</label><select data-s="handling"><option value="arcade">ARCADE</option><option value="simulation">SIMULATION</option></select></div>
         </div>

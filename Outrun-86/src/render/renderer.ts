@@ -66,6 +66,9 @@ export class RenderKit {
   // + the three scene systems owned and ticked by updateFx().
   private readonly flare = createLensFlarePass();
   private flareUserOn = true;
+  /** S26 (D16): last master haze strength written through setHazeStrength
+   *  (the mood palette re-tints inside HazeBands; the echo is the knob). */
+  private hazeStrengthV = 1;
   // Phase 21 — anchored-flare wiring: the sky rig's live sun direction (main
   // passes sky.sunWorld by reference), the projected sun uv, smoothed
   // visibility and the aspect for circular ghosts. All pre-allocated.
@@ -380,10 +383,22 @@ export class RenderKit {
   setMoodHaze(id: MoodId): void { this.haze.setMoodPalette(id); }
 
   /** Master haze strength knob 0..1 (multiplies the mood base; 0 hides all). */
-  setHazeStrength(s: number): void { this.haze.setStrength(s); }
+  setHazeStrength(s: number): void {
+    this.hazeStrengthV = s; // S26 (D16): echo for the gfx readback hook
+    this.haze.setStrength(s);
+  }
 
   /** Lens flare user switch (the shed gate still applies per frame). */
   setLensFlare(on: boolean): void { this.flareUserOn = on; }
+
+  /** S26 (D16): the gfx readback getters — the main-menu panel's test legs
+   *  assert live state through these (no behaviour, pure observation). */
+  get flareOn(): boolean { return this.flareUserOn; }
+  get hazeStrength(): number { return this.hazeStrengthV; }
+  get aoScaleNow(): number { return this.aoScale; }
+  /** The USER switch (the shed ladder can gate the composite independently —
+   *  the panel's test legs assert the switch, not the gated output). */
+  get aoOn(): boolean { return this.aoUserOn; }
 
   // ── Edit mode (build S9, R1-2): bloom setters over the named pass ─────────
   // Thin writes to UnrealBloomPass's public fields; the graphics panel drives
@@ -392,6 +407,9 @@ export class RenderKit {
 
   /** Bloom strength (default 0.24 — the anti-sun-sheet value above). */
   setBloomStrength(v: number): void { this.bloomPass.strength = v; }
+
+  /** S26 (D16): live bloom strength (the gfx panel's test readback). */
+  get bloomStrength(): number { return this.bloomPass.strength; }
 
   /** Bloom HDR threshold (default 1.0 — pinned; emissives > 1 glow). */
   setBloomThreshold(v: number): void { this.bloomPass.threshold = v; }

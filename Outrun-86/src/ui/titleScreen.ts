@@ -113,6 +113,8 @@ export class TitleScreen {
     private readonly onStart: (mode: ModeId) => void,
     private readonly onTrackChange: (trackId: string) => void,
     private readonly onCredits?: () => void,
+    /** S26 (D16): the GRAPHICS link opens the main-menu settings panel. */
+    private readonly onGfx?: () => void,
   ) {
     this.camera = camera;
     this.overlay = document.createElement('div');
@@ -127,6 +129,7 @@ export class TitleScreen {
       <button type="button" class="title-start" data-act="start">START</button>
       <div class="title-hint" id="mode-hint"></div>
       <div class="title-prompt">A/D mode &nbsp;·&nbsp; W/S track &nbsp;·&nbsp; Q/E car &nbsp;·&nbsp; ENTER</div>
+      <div class="title-credits" data-act="gfx">GRAPHICS &nbsp;·&nbsp; G</div>
       <div class="title-credits" data-act="credits">CREDITS &nbsp;·&nbsp; C</div>
       <div class="title-track-sub"><span class="sub-name" id="sub-name"></span><span class="sub-tag" id="sub-tag"></span></div>`;
     // The PAINT swatch strip this menu used to carry was removed 2026-12-15
@@ -147,6 +150,7 @@ export class TitleScreen {
     bind('c-1', () => this.cycleCar(-1));
     bind('c1', () => this.cycleCar(1));
     bind('credits', () => this.onCredits?.());
+    bind('gfx', () => this.onGfx?.());
     // Phase 24: START owns the launch. 'click' (not just pointerdown) so the
     // native Enter/Space activation on the focused button also starts — the
     // window-level key handler defers to it (see onKey's button guard).
@@ -176,6 +180,7 @@ export class TitleScreen {
       case 'KeyQ': this.cycleCar(-1); e.preventDefault(); break;
       case 'KeyE': this.cycleCar(1); e.preventDefault(); break;
       case 'KeyC': this.onCredits?.(); break;
+      case 'KeyG': this.onGfx?.(); break; // S26 (D16): the graphics panel
     }
   };
 

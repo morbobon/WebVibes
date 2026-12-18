@@ -9,7 +9,7 @@ import type { HandlingId } from '../physics/vehicle';
 
 const SAVE_KEY = 'outrun86:save:v1';
 
-export type TierPref = 'auto' | 'low' | 'medium' | 'high';
+export type TierPref = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
 
 export interface ChampionshipSave {
   /** 0-based round index of the season in progress. */
@@ -20,6 +20,28 @@ export interface ChampionshipSave {
   fastestLap: Record<number, string>;
   /** Seasons completed, for the title-screen brag line. */
   seasons: number;
+}
+
+/** S26 (D16): the GLOBAL graphics block — the main-menu panel's knobs, the
+ *  title/race baseline every mood switch re-applies. The per-map doc graphics
+ *  (MAP panel → GRAPHICS) keep ownership inside an edit session; these are
+ *  the live defaults everywhere else. Bounds mirror GFX_BOUNDS in main.ts
+ *  (the apply path clamps; the save keeps what the sliders produced). */
+export interface GfxSave {
+  /** Tone-mapping exposure (0.2..2.5). */
+  exposure: number;
+  /** Bloom strength (0..1.5). */
+  bloomStrength: number;
+  /** Screen-space reflections strength (0..1) — the wet-road mirror kit. */
+  ssr: number;
+  /** Horizon haze master strength (0..1). */
+  haze: number;
+  /** AO buffer scale vs the drawing buffer (0.25..1). */
+  aoScale: number;
+  /** Ambient occlusion composite on/off. */
+  ao: boolean;
+  /** Lens flare on/off. */
+  flare: boolean;
 }
 
 export interface SettingsSave {
@@ -45,6 +67,8 @@ export interface SettingsSave {
    *  ultra-fast (planted grip, TC, yaw assist); Simulation = challenging/
    *  realistic/fast (slip-angle tire curve, load transfer, no assists). */
   handling: HandlingId;
+  /** S26 (D16): the global graphics knobs (main-menu panel). */
+  gfx: GfxSave;
 }
 
 export interface SaveData {
@@ -65,7 +89,34 @@ const num = (v: unknown, d: number): number =>
 export const DEFAULT_SETTINGS: SettingsSave = {
   master: 1, music: 0.7, sfx: 0.9, reducedMotion: false, colorblind: false,
   song: 'theme86', car: 'porsche', handling: 'arcade',
+  // The GLOBAL mirror of GRAPHICS_DEFAULTS (main.ts) — a fresh save's live
+  // state equals "what the game already does", the same contract the doc
+  // block ships under.
+  gfx: { exposure: 1.27, bloomStrength: 0.24, ssr: 0.45, haze: 1, aoScale: 1, ao: true, flare: true },
 };
+
+/** The gfx block's parse bounds (generous — the apply path clamps to the
+ *  sliders' own ranges; the save only rejects non-finite garbage). */
+const GFX_NUM_BOUNDS: Record<string, [number, number]> = {
+  exposure: [0.2, 2.5], bloomStrength: [0, 1.5], ssr: [0, 1],
+  haze: [0, 1], aoScale: [0.25, 1],
+};
+
+function parseGfx(raw: unknown): GfxSave {
+  const g = (raw ?? {}) as Partial<Record<keyof GfxSave, unknown>>;
+  const d = DEFAULT_SETTINGS.gfx;
+  const n = (k: keyof GfxSave): number => {
+    const v = g[k];
+    if (typeof v !== 'number' || !Number.isFinite(v)) return d[k] as number;
+    const b = GFX_NUM_BOUNDS[k];
+    return b ? Math.min(b[1], Math.max(b[0], v)) : (v as number);
+  };
+  return {
+    exposure: n('exposure'), bloomStrength: n('bloomStrength'),
+    ssr: n('ssr'), haze: n('haze'), aoScale: n('aoScale'),
+    ao: g.ao !== false, flare: g.flare !== false,
+  };
+}
 
 const DEFAULTS: SaveData = {
   c64: false, tier: 'auto', championship: null, settings: { ...DEFAULT_SETTINGS },
@@ -81,7 +132,7 @@ export function loadSave(): SaveData {
     return {
       c64: typeof parsed.c64 === 'boolean' ? parsed.c64 : DEFAULTS.c64,
       tier: parsed.tier === 'low' || parsed.tier === 'medium' || parsed.tier === 'high'
-        ? parsed.tier : 'auto',
+        || parsed.tier === 'ultra' ? parsed.tier : 'auto',
       championship: champ && typeof champ.round === 'number' && champ.points
         ? champ : null,
       settings: {
@@ -93,6 +144,7 @@ export function loadSave(): SaveData {
         song: s?.song === 'mss' ? 'mss' : 'theme86',
         car: s?.car === 'audi' ? 'audi' : 'porsche',
         handling: s?.handling === 'simulation' ? 'simulation' : 'arcade',
+        gfx: parseGfx(s?.gfx),
       },
     };
   } catch {

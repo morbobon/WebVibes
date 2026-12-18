@@ -99,7 +99,9 @@ import { DragRace } from './modes/dragRace';
 import { modeInfo, MODES, type ModeId } from './modes/registry';
 import { Championship, standingsLine, CHAMP_ROUNDS } from './modes/championship';
 import { LAP_CONFIG, SPRINT_CONFIG, spineIsClosed } from './race/race';
-import { loadSave, patchSave, type SaveData, type SettingsSave, type TierPref } from './game/save';
+import {
+  loadSave, patchSave, type SaveData, type SettingsSave, type TierPref, type GfxSave,
+} from './game/save';
 import { EngineSynth } from './audio/engine';
 import { SirenSynth } from './audio/siren';
 import { Chiptune } from './audio/chiptune';
@@ -109,6 +111,7 @@ import { PauseMenu } from './ui/pauseMenu';
 import { EditPanels } from './ui/editPanels';
 import { PointerViz } from './dev/pointerViz';
 import { Credits } from './ui/credits';
+import { GfxPanel } from './ui/gfxPanel'; // S26 (D16): the main-menu graphics panel
 import { TouchControls } from './ui/touchControls';
 import { PixelGauges } from './ui/pixelGauges';
 import { createCRTPass } from './render/post/crtPass';
@@ -617,6 +620,13 @@ async function boot(): Promise<void> {
     // S22 (D10): sky.setMood rebuilt the fog at the mood base — re-apply the
     // view-range scale so a mood switch never silently resets it.
     applyViewRange();
+    // S26 (D16): the mood ALSO re-bases the exposure (sky.setMood) and the
+    // haze weighting (setMoodHaze) — outside edit, re-push the global
+    // graphics block so the panel's knobs survive track/mood switches.
+    // Inside edit the doc's graphics own these knobs (unchanged behaviour;
+    // mode is still the previous state during the entry dip, which lands
+    // the global baseline exactly where the session starts).
+    if (mode !== 'edit') applyGlobalGfx();
   };
   // Phase 7: ground skirt + valley-wall ring. The terrain strips stop at
   // terrainHalfWidth and beyond them the sky showed through ("the low terrain
@@ -797,7 +807,7 @@ async function boot(): Promise<void> {
   // drops the dynamic-res baseline to the 0.75 floor. The Clouds column of the
   // tier table has no target system in this build (sky dome + one ridge
   // impostor), so tiers only touch the three knobs that exist.
-  let tierId: 'low' | 'medium' | 'high' = 'high';
+  let tierId: 'low' | 'medium' | 'high' | 'ultra' = 'high';
   const detectTier = (): 'low' | 'medium' | 'high' => {
     try {
       const gl = kit.renderer.getContext();
@@ -814,9 +824,45 @@ async function boot(): Promise<void> {
     tierId = pref === 'auto' ? detectTier() : pref;
     if (tierId === 'low') { sky.setShadowRes(1024); weather.setDensity(0.5); kit.setResStart(2); }
     else if (tierId === 'medium') { sky.setShadowRes(2048); weather.setDensity(1); kit.setResStart(1); }
+    // S26 (D16): ULTRA — the top tier: 4096² shadows + the full-res baseline.
+    // The fidelity extras (soft shadows, volumetric clouds, universal
+    // headlights) gate on tierId === 'ultra' in the S26+ effect passes.
+    else if (tierId === 'ultra') { sky.setShadowRes(4096); weather.setDensity(1); kit.setResStart(0); }
     else { sky.setShadowRes(2048); weather.setDensity(1); kit.setResStart(0); }
   };
   applyTier(saveData.tier);
+
+  /** S26 (D16): push the GLOBAL graphics block (the main-menu panel's knobs,
+   *  persisted in the meta-save) into the live systems — the same wiring
+   *  applyGraphics runs for the per-map doc block, sourced from
+   *  saveData.settings.gfx instead. Title/race baseline; inside an edit
+   *  session the doc's graphics own these knobs. applyMood's tail re-runs
+   *  it after a mood re-base (sky.setMood rewrites the exposure,
+   *  setMoodHaze re-weights the haze), so a track/mood switch never
+   *  silently eats the user's knobs. */
+  const applyGlobalGfx = (): void => {
+    const g = saveData.settings.gfx;
+    const cl = (v: number, k: string): number => {
+      const b = GFX_BOUNDS[k];
+      return b ? THREE.MathUtils.clamp(v, b[0], b[1]) : v;
+    };
+    // Exposure is a RELATIVE knob: each mood owns the absolute base (the Sky
+    // addon runs hot — night sits at 0.61, sunset at 1.27; an absolute
+    // override would re-grade every mood away from its art direction). The
+    // slider scales the CURRENT mood's base around the 1.27 reference
+    // (GRAPHICS_DEFAULTS.exposure — "the reference exposure" MOODS comment),
+    // so the default knob value reproduces the mood exactly and moving it
+    // brightens/darkens every mood proportionally.
+    const base = MOODS[lastMood]?.exposure ?? 1.0;
+    kit.renderer.toneMappingExposure = base * (cl(g.exposure, 'exposure') / 1.27);
+    kit.setBloomStrength(cl(g.bloomStrength, 'bloomStrength'));
+    kit.setAOEnabled(g.ao);
+    kit.setAoScale(cl(g.aoScale, 'aoScale'));
+    ssrStrength = cl(g.ssr, 'ssr');
+    kit.setHazeStrength(cl(g.haze, 'haze'));
+    kit.setLensFlare(g.flare);
+  };
+  applyGlobalGfx(); // boot baseline: the persisted knobs ride from frame 1
 
   // ── audio: 100 % Web Audio, created on the first user gesture (§5) ────────
   let audioCtx: AudioContext | null = null;
@@ -2500,12 +2546,27 @@ async function boot(): Promise<void> {
   // Week 13 — credits / attribution screen (TDD risk §4): manifest-driven,
   // opened from the title (C key or the CREDITS link).
   const credits = new Credits();
+  // S26 (D16): the main-menu GRAPHICS panel — the QUALITY presets (the §3.9
+  // tier ladder) + the global knob block the meta-save persists. Same hook
+  // shapes the pause menu's tier row uses (save + applyTier), plus the
+  // knob commits through applyGlobalGfx.
+  const gfxPanel = new GfxPanel({
+    getTier: () => saveData.tier,
+    setTier: (t) => { saveData = patchSave({ tier: t }); applyTier(t); },
+    getGfx: () => ({ ...saveData.settings.gfx }),
+    setGfx: (k, v) => {
+      saveData = patchSave({
+        settings: { ...saveData.settings, gfx: { ...saveData.settings.gfx, [k]: v } },
+      });
+      applyGlobalGfx();
+    },
+  });
   const title = new TitleScreen(scene, camera, startMode, (id) => {
     // W/S + the attract cycler both land here: cover the world rebuild with
     // a fade (a no-op swap — same track — skips the dip).
     if (TRACKS[id]?.id === spine.def.id) return;
     fade.dip(() => loadTrack(id));
-  }, () => { void credits.open(); });
+  }, () => { void credits.open(); }, () => { void gfxPanel.open(); });
   // Menu fold ↔ screensaver (attract) is a screen change too: dip through it.
   title.onScreenDip = () => fade.dip();
   // Phase 24: the attract camera rides the title fleet — pick a random civvy,
@@ -2545,8 +2606,11 @@ async function boot(): Promise<void> {
   title.setCarIndex(saveData.settings.car);
   // The title ignores input while the pause menu OR credits covers it (qlex
   // audit #3: Enter would otherwise launch a race behind the open menu).
-  const syncTitleBlocked = (): void => { title.blocked = paused || credits.isOpen; };
+  const syncTitleBlocked = (): void => {
+    title.blocked = paused || credits.isOpen || gfxPanel.isOpen;
+  };
   credits.setOpenListener(() => syncTitleBlocked());
+  gfxPanel.setOpenListener(() => syncTitleBlocked()); // S26 (D16)
 
   // Single-build hosting: probe the derived relay endpoint once and hide
   // MULTIPLAYER where it doesn't answer (see relayUrl() in net/client.ts).
@@ -3037,6 +3101,36 @@ async function boot(): Promise<void> {
       return n;
     },
     get editTraffic() { return editTraffic; },
+    /** S26 (D16): the main-menu graphics surface — state() reads the LIVE
+     *  systems (tier echo, shadow-map resolution, res ladder, every knob);
+     *  setTier/setGfx route through the SAME appliers the panel wires
+     *  (save + applyTier / applyGlobalGfx), so a test leg drives the real
+     *  path. Mode-agnostic: the panel is a title-screen citizen. */
+    gfx: {
+      state: (): Record<string, number | string | boolean> => ({
+        tier: saveData.tier,
+        tierId,
+        shadowRes: sky.sun.shadow.mapSize.width,
+        resScale: kit.resScale,
+        exposure: kit.renderer.toneMappingExposure,
+        bloomStrength: kit.bloomStrength,
+        ssr: ssrStrength,
+        haze: kit.hazeStrength,
+        ao: kit.aoOn,
+        aoScale: kit.aoScaleNow,
+        flare: kit.flareOn,
+      }),
+      setTier: (t: TierPref): void => {
+        saveData = patchSave({ tier: t });
+        applyTier(t);
+      },
+      setGfx: <K extends keyof GfxSave>(k: K, v: GfxSave[K]): void => {
+        saveData = patchSave({
+          settings: { ...saveData.settings, gfx: { ...saveData.settings.gfx, [k]: v } },
+        });
+        applyGlobalGfx();
+      },
+    },
     editor: {
       enter: (): void => { enterEdit(); },
       exit: (): void => { exitEdit(); },

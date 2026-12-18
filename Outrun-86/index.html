@@ -247,6 +247,17 @@
   }
   .title-credits:hover { color: #59ffc2; }
 
+  /* S26 (D16) — main-menu GRAPHICS settings overlay: the credits modal family
+     (.credits-overlay's twin) + the pause menu's .set-row grid; the panel box
+     itself rides .credits-panel. */
+  .gfx-overlay {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(5, 7, 12, 0.82); z-index: 60;
+  }
+  .gfx-overlay.show { display: flex; }
+  .gfx-panel { max-width: 460px; }
+  .gfx-note { color: #6b7487; font-size: 11px; margin: 2px 0 8px; }
+
   /* Week 11 — pause + settings overlay (§7 W11): Escape in drive freezes sim. */
   .pause-overlay {
     position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
