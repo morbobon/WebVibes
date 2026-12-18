@@ -836,15 +836,56 @@ async function boot(): Promise<void> {
       return 'high';
     }
   };
+  // S26f: the fleet declarations ride up HERE (before applyTier) so the tier
+  // pass can re-gate an existing fleet's beam cones without a TDZ trip.
+  let traffic: TrafficFleet | null = null;
+  // Phase 24 — the title attract fleet: a dense civvy flow rides behind the
+  // menu (the follow camera chases one of its cars). Kept separate from the
+  // race `traffic` so startMode can respawn with race-tuned counts. Built
+  // WITHOUT a vehicle reference: the parked hero must never take bump
+  // impulses from passing civvies while the menu is up (civvies still read it
+  // as a lane obstacle — they brake and change lanes around it).
+  let titleTraffic: TrafficFleet | null = null;
+  // S26f: the ULTRA fidelity pass state — the beam-cone gate + the six-spot
+  // civvy pool (real light riding the nearest civvies; created on ULTRA,
+  // removed off). The selection scratch is closure-level: zero per-frame alloc.
+  let ultraBeams = false;
+  const spotPool: { light: THREE.SpotLight; target: THREE.Object3D }[] = [];
+  const spotSelI = new Int32Array(6);
+  const spotSelD = new Float64Array(6);
+  const setUltraSpots = (on: boolean): void => {
+    if (on && spotPool.length === 0) {
+      for (let i = 0; i < 6; i++) {
+        const light = new THREE.SpotLight(0xffe9c4, 0, 55, 0.36, 0.4, 1.25);
+        light.visible = false;
+        const target = new THREE.Object3D();
+        light.target = target; // the detached-default trap (rivals.ts note)
+        scene.add(light, target);
+        spotPool.push({ light, target });
+      }
+    } else if (!on && spotPool.length > 0) {
+      for (const s of spotPool) scene.remove(s.light, s.target);
+      spotPool.length = 0;
+    }
+  };
+
   const applyTier = (pref: TierPref): void => {
     tierId = pref === 'auto' ? detectTier() : pref;
     if (tierId === 'low') { sky.setShadowRes(1024); weather.setDensity(0.5); kit.setResStart(2); }
     else if (tierId === 'medium') { sky.setShadowRes(2048); weather.setDensity(1); kit.setResStart(1); }
     // S26 (D16): ULTRA — the top tier: 4096² shadows + the full-res baseline.
-    // The fidelity extras (soft shadows, volumetric clouds, universal
-    // headlights) gate on tierId === 'ultra' in the S26+ effect passes.
     else if (tierId === 'ultra') { sky.setShadowRes(4096); weather.setDensity(1); kit.setResStart(0); }
     else { sky.setShadowRes(2048); weather.setDensity(1); kit.setResStart(0); }
+    // S26f: the ULTRA fidelity pass — soft PCF penumbra on the 4096² map,
+    // the volumetric cloud deck, the civvy beam cones + six-spot pool. Every
+    // lower tier restores the sharp/shell/bare baseline (reversible).
+    const ultra = tierId === 'ultra';
+    ultraBeams = ultra;
+    sky.setShadowSoftness(ultra ? 3.5 : 1);
+    sky.setCloudMode(ultra ? 'volumetric' : 'shell');
+    setUltraSpots(ultra);
+    traffic?.setBeams(ultra);
+    titleTraffic?.setBeams(ultra);
   };
   applyTier(saveData.tier);
 
@@ -999,14 +1040,8 @@ async function boot(): Promise<void> {
   // lane-less scaffolding (setLanes([]) always; full removal is backlog).
   const crossTraffic = new CrossTrafficFleet(scene);
 
-  let traffic: TrafficFleet | null = null;
-  // Phase 24 — the title attract fleet: a dense civvy flow rides behind the
-  // menu (the follow camera chases one of its cars). Kept separate from the
-  // race `traffic` so startMode can respawn with race-tuned counts. Built
-  // WITHOUT a vehicle reference: the parked hero must never take bump
-  // impulses from passing civvies while the menu is up (civvies still read it
-  // as a lane obstacle — they brake and change lanes around it).
-  let titleTraffic: TrafficFleet | null = null;
+  // S26f: `traffic` + `titleTraffic` declare up beside applyTier — the tier
+  // pass re-gates their beam cones (a TDZ trip otherwise).
   const TITLE_CIVVIES = 60;   // "lots of traffic" (race derives 26–64)
   const spawnTitleTraffic = (): void => {
     titleTraffic?.dispose();
@@ -1016,6 +1051,7 @@ async function boot(): Promise<void> {
     // The menu rides sunset on every track (titleMood), so the attract
     // fleet's head pools open at spawn; applyMood re-gates on every switch.
     titleTraffic?.setLightsOn(true);
+    titleTraffic?.setBeams(ultraBeams); // S26f: the fresh fleet rides the tier
   };
   // Edit mode (build S1): traffic-only ambience fleet — the title pattern
   // (built WITHOUT a vehicle ref so the parked hero never takes bump
@@ -1233,6 +1269,7 @@ async function boot(): Promise<void> {
     // head-pool gate now that the fleet is in place (same re-gate the rivals
     // get at line 536).
     traffic?.setLightsOn(moodLightsOn(spine.def.mood));
+    traffic?.setBeams(ultraBeams); // S26f: the fresh fleet rides the tier
     // S14 (D6): the race world renders what the map doc saved — no slot means
     // empty items, i.e. the world equals the def.
     applyWorldDoc(docForTrackId(spine.def.id));
@@ -1246,6 +1283,7 @@ async function boot(): Promise<void> {
     qr?.dispose(); qr = null;
     traffic?.dispose();
     traffic = spine.def.id !== 'drag' ? new TrafficFleet(scene, spine, { physics, groundCheck: (ch) => ring.hasChunk(ch) }) : null;
+    traffic?.setBeams(ultraBeams); // S26f: the fresh fleet rides the tier
     mode = 'drive';
     activeModeId = 'championship';
     applyMood(spine.def.mood);
@@ -2990,6 +3028,58 @@ async function boot(): Promise<void> {
       crossTraffic.render(alpha);
       qr?.renderRivals(alpha);
       mw?.render(alpha);
+      // S26f: the ULTRA spot pool rides the six nearest civvies of the LIVE
+      // fleet (race: traffic, title: titleTraffic) — the fleet's place()
+      // wrote the anchors this frame. Intensity gates on the mood light flag.
+      if (spotPool.length > 0) {
+        const fleet = mode === 'title' ? titleTraffic : mode === 'drive' ? traffic : null;
+        if (fleet && moodLightsOn(spine.def.mood)) {
+          const an = fleet.anchorArray;
+          const n = an.length / 6;
+          let cnt = 0;
+          for (let i = 0; i < n; i++) {
+            const dx = an[i * 6] - camera.position.x;
+            const dy = an[i * 6 + 1] - camera.position.y;
+            const dz = an[i * 6 + 2] - camera.position.z;
+            const dd = dx * dx + dy * dy + dz * dz;
+            if (cnt < 6) {
+              spotSelI[cnt] = i; spotSelD[cnt] = dd; cnt++;
+              if (cnt === 6) { // insertion-sort the six slots once full
+                for (let a = 1; a < 6; a++) {
+                  const ki = spotSelI[a], kd = spotSelD[a];
+                  let b = a - 1;
+                  while (b >= 0 && spotSelD[b] > kd) {
+                    spotSelD[b + 1] = spotSelD[b]; spotSelI[b + 1] = spotSelI[b]; b--;
+                  }
+                  spotSelD[b + 1] = kd; spotSelI[b + 1] = ki;
+                }
+              }
+            } else if (dd < spotSelD[5]) {
+              let b = 5;
+              while (b > 0 && spotSelD[b - 1] > dd) {
+                spotSelD[b] = spotSelD[b - 1]; spotSelI[b] = spotSelI[b - 1]; b--;
+              }
+              spotSelD[b] = dd; spotSelI[b] = i;
+            }
+          }
+          for (let k = 0; k < 6; k++) {
+            const s = spotPool[k];
+            if (k < cnt) {
+              const a6 = spotSelI[k] * 6;
+              s.light.position.set(an[a6], an[a6 + 1] + 0.35, an[a6 + 2]);
+              s.target.position.set(an[a6] + an[a6 + 3] * 22, an[a6 + 1] - 1.6,
+                an[a6 + 2] + an[a6 + 5] * 22);
+              s.light.visible = true;
+              s.light.intensity = 90;
+            } else {
+              s.light.visible = false;
+              s.light.intensity = 0;
+            }
+          }
+        } else {
+          for (const s of spotPool) { s.light.visible = false; s.light.intensity = 0; }
+        }
+      }
       // Reflection probe sweep (one face/frame; PMREM swap on completion).
       // S26d: gated on the variant — matte/sky never sample the probe map,
       // so the 6-render sweep + PMREM would be spent on a map nothing reads.
@@ -3851,6 +3941,18 @@ async function boot(): Promise<void> {
     ambienceResolve: (trackId: string): string => autoAmbience(trackId),
     /** S26g3: a dev horn blast through the live synth (test leg 3). */
     debugHonk: (level: number): void => { honk?.blast(level); },
+    /** S26f: the ULTRA fidelity surface — PCF penumbra radius, cloud deck
+     *  mode, spot-pool size, beam-cone gate. Pure state readbacks (the
+     *  SwiftShader gate never pixel-verifies ULTRA; the zero-error legs
+     *  catch any GLSL failure — both cloud branches compile at init). */
+    ultraFx: () => ({
+      shadowRadius: sky.shadowRadius,
+      cloudMode: sky.cloudMode,
+      poolSize: spotPool.length,
+      beamsOn: ultraBeams && (mode === 'title'
+        ? (titleTraffic?.beams ?? true)
+        : (traffic?.beams ?? true)),
+    }),
     /** S26d: car reflection variant surface — stats read the LIVE carFill
      *  registry (map assignment + env response per material). */
     carRefl: () => carFillStats(),

@@ -186,6 +186,22 @@ const housingMat = new THREE.MeshStandardMaterial({ color: 0x14181e, roughness: 
 poleMat.userData.shared = true;
 housingMat.userData.shared = true;
 
+// S26f: the ULTRA beam cone — an open cone with the apex pre-baked at the
+// bumper (local −Z nose): apex z −1, base 7 m ahead, so the car matrix alone
+// carries the pose. Additive + depth-write off: the beams layer without
+// occluding. Shared (userData.shared) like the lamp geos — chunk teardown
+// never disposes them.
+const BEAM_GEO = new THREE.ConeGeometry(1.0, 7, 10, 1, true);
+BEAM_GEO.rotateX(Math.PI / 2);    // apex +y → +z, base → −z (opens nose-ward)
+BEAM_GEO.translate(0, 0, -4.5);   // apex → z −1 (bumper), base → z −8
+BEAM_GEO.userData.shared = true;
+const BEAM_MAT = new THREE.MeshBasicMaterial({
+  color: 0xfff0d0, transparent: true, opacity: 0.085,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+  side: THREE.DoubleSide, fog: false,
+});
+BEAM_MAT.userData.shared = true;
+
 // ── parametric car silhouette (realism pass, CARS batch) ────────────────────
 // Side profile in (length, height): front at −x, ground at y=0 — the instance
 // origin rides the ribbon, so the sill sits at clearance height in geo space.
@@ -546,6 +562,15 @@ export class TrafficFleet {
   private shadowInst: THREE.InstancedMesh | null = null;
   private headPoolInst: THREE.InstancedMesh | null = null;
   private headPoolOn = false;
+  /** S26f: the ULTRA beam cones (one instanced cone per civvy) + the tier
+   *  gate (setBeams). The mood gate (headPoolOn) ANDs with it — beams ride
+   *  night/twilight/sunset like the head pools. */
+  private beamInst: THREE.InstancedMesh | null = null;
+  private beamsOn = false;
+  /** S26f: the spot-pool anchors — [x,y,z, fx,fy,fz] per civvy (bumper pose
+   *  + nose-forward), written by place(), read by main's six-nearest pick.
+   *  Allocated once with the fleet; zero per-frame allocation. */
+  private anchors = new Float32Array(0);
   /** S8 §3.13 show/hide gate: setVisible flips every owned instanced mesh
    *  AND gates update() (frozen fleet = frozen AI; the shared world keeps
    *  integrating the last queued forces until they bleed off). */
@@ -811,6 +836,9 @@ export class TrafficFleet {
       });
       this.place(i, 1);
     }
+    // S26f: the anchor buffer lands AFTER the spawn loop (the loop's own
+    // place() calls skip the write while it is still empty).
+    this.anchors = new Float32Array(this.civilians.length * 6);
     this.flush();
   }
 
@@ -1102,6 +1130,14 @@ export class TrafficFleet {
     c.veh.renderPose(alpha, _poseI, _quatI);
     _qBase.copy(_quatI);
     const x = _poseI.x, y = _poseI.y - c.veh.rideDrop, z = _poseI.z;
+    // S26f: the spot-pool anchor — bumper pose + nose-forward (main's six-
+    // nearest pick rides these; the empty buffer skips the spawn-loop calls).
+    if (this.anchors.length > i * 6) {
+      const a6 = i * 6;
+      this.anchors[a6] = x; this.anchors[a6 + 1] = y + 0.55; this.anchors[a6 + 2] = z;
+      _off.set(0, 0, -1).applyQuaternion(_qBase);
+      this.anchors[a6 + 3] = _off.x; this.anchors[a6 + 4] = _off.y; this.anchors[a6 + 5] = _off.z;
+    }
     // Rear-lens cull (player-pool light unification): the bright front lens
     // must not bleed through the see-through shell glass when the camera sits
     // behind the car's tail plane — the occlusion artifact behind the "lights
@@ -1203,6 +1239,12 @@ export class TrafficFleet {
         tailOff?.setMatrixAt(slot, _m);
       }
     }
+    // S26f: the beam cone rides the car matrix (apex pre-baked at the
+    // bumper); zero-scale while the tier or mood gate is closed so a
+    // re-open never flashes a stale pose.
+    if (this.beamInst) {
+      this.beamInst.setMatrixAt(i, this.beamsOn && this.headPoolOn ? _m : _mZero);
+    }
   }
 
   private flush(): void {
@@ -1218,6 +1260,7 @@ export class TrafficFleet {
     for (const inst of this.tailBrightInsts) if (inst) inst.instanceMatrix.needsUpdate = true;
     if (this.shadowInst) this.shadowInst.instanceMatrix.needsUpdate = true;
     if (this.headPoolInst) this.headPoolInst.instanceMatrix.needsUpdate = true;
+    if (this.beamInst) this.beamInst.instanceMatrix.needsUpdate = true; // S26f
   }
 
   /** Mood gate (main.ts applyMood): head pools ride night/twilight/sunset,
@@ -1225,6 +1268,40 @@ export class TrafficFleet {
   setLightsOn(on: boolean): void {
     this.headPoolOn = on;
     if (this.headPoolInst) this.headPoolInst.visible = on;
+    this.syncBeamVis(); // S26f: the beams AND with the mood gate
+  }
+
+  /**
+   * S26f: the ULTRA beam-cone gate (main's applyTier). Created on, disposed
+   * off — the fleet owns the instanced mesh for its whole lifetime.
+   */
+  setBeams(on: boolean): void {
+    this.beamsOn = on;
+    if (on && !this.beamInst) {
+      const cap = Math.max(1, this.civilians.length);
+      this.beamInst = new THREE.InstancedMesh(BEAM_GEO, BEAM_MAT, cap);
+      this.beamInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.beamInst.frustumCulled = false; // instances move every frame
+      this.beamInst.renderOrder = 2;
+      this.scene.add(this.beamInst);
+    } else if (!on && this.beamInst) {
+      this.scene.remove(this.beamInst);
+      this.beamInst.dispose();
+      this.beamInst = null;
+    }
+    this.syncBeamVis();
+  }
+
+  /** S26f: the beam gate state (main's ultraFx readback). */
+  get beams(): boolean { return this.beamsOn; }
+
+  /** S26f: the spot-pool anchor buffer (main's six-nearest pick). */
+  get anchorArray(): Float32Array { return this.anchors; }
+
+  private syncBeamVis(): void {
+    if (this.beamInst) {
+      this.beamInst.visible = this.beamsOn && this.headPoolOn && this.fleetVisible;
+    }
   }
 
   // ── S8 (§3.13/§3.14): show/hide, picking, type-group probes ────────────────
@@ -1240,6 +1317,7 @@ export class TrafficFleet {
       ...this.headInsts, ...this.tailDimInsts, ...this.tailBrightInsts,
       ...this.lightInsts,
       this.headPoolInst,
+      this.beamInst, // S26f: nullable — null entries are skipped by callers
     ];
   }
 
@@ -1250,9 +1328,10 @@ export class TrafficFleet {
   setVisible(v: boolean): void {
     this.fleetVisible = v;
     for (const inst of this.allInsts()) {
-      if (inst && inst !== this.headPoolInst) inst.visible = v;
+      if (inst && inst !== this.headPoolInst && inst !== this.beamInst) inst.visible = v;
     }
     if (this.headPoolInst) this.headPoolInst.visible = v && this.headPoolOn;
+    this.syncBeamVis(); // S26f: beams ride v && beamsOn && headPoolOn
   }
 
   /** Test probe (build-plan S8 test 1): owned-mesh census. `visible` counts
@@ -1473,7 +1552,7 @@ export class TrafficFleet {
     this.glbWheelR.length = 0;
     const all = [...this.bodyInsts, ...this.glassInsts];
     for (const inst of [this.wheelInst, this.rimInst, this.trimInst,
-      this.shadowInst, this.headPoolInst]) {
+      this.shadowInst, this.headPoolInst, this.beamInst]) { // S26f
       if (inst) all.push(inst);
     }
     if (all.length) {

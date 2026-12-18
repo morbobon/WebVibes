@@ -403,6 +403,11 @@ uniform float uCover;
 uniform float uOpacity;
 uniform vec3 uTop;
 uniform vec3 uUnder;
+// S26f: the ULTRA volumetric deck gate + the live sun direction (the silver
+// lining). Both cloud branches compile together — a GLSL error in either
+// lands in every suite's zero-error leg.
+uniform float uVol;
+uniform vec3 uSunDir;
 varying vec3 vDir;
 float chash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float cnoise(vec2 p) {
@@ -424,6 +429,47 @@ float cfbm(vec2 p) {
 }
 void main() {
   vec3 dir = normalize(vDir);
+  // S26f — ULTRA volumetric deck: raymarch the world-space cloud slab
+  // (y 180..460 m) from the camera along the view ray. 16 jittered steps
+  // (per-pixel hash dither kills the banding), Beer-Lambert transmittance,
+  // sun-facing silver lining. Grazing rays fade at the horizon; the march
+  // clamps at 2600 m so the slab never bleeds into the terrain ring.
+  if (uVol > 0.5) {
+    vec3 ro = cameraPosition;
+    if (dir.y > 0.015) {
+      float t0 = max((180.0 - ro.y) / dir.y, 0.0);
+      float t1 = min((460.0 - ro.y) / dir.y, 2600.0);
+      if (t1 > t0) {
+        float dt = (t1 - t0) / 16.0;
+        float jitter = chash(gl_FragCoord.xy);
+        float trans = 1.0;
+        vec3 acc = vec3(0.0);
+        float lining = pow(max(dot(dir, uSunDir), 0.0), 6.0);
+        for (int i = 0; i < 16; i++) {
+          vec3 p = ro + dir * (t0 + (float(i) + jitter) * dt);
+          vec2 suv = p.xz * 0.0016 + uTime * vec2(0.0075, 0.0030);
+          float n = cfbm(suv);
+          float prof = smoothstep(180.0, 265.0, p.y)
+                     * (1.0 - smoothstep(370.0, 460.0, p.y));
+          float dens = smoothstep(uCover, uCover + 0.30, n) * prof;
+          if (dens > 0.002) {
+            vec3 c = mix(uUnder, uTop, clamp(n * 1.15, 0.0, 1.0));
+            c += uTop * lining * 1.5;
+            float a = dens * dt * 0.0030;
+            acc += c * a * trans;
+            trans *= 1.0 - a;
+            if (trans < 0.02) break;
+          }
+        }
+        float fade = smoothstep(0.015, 0.10, dir.y) * uOpacity;
+        float alpha = (1.0 - trans) * fade;
+        if (alpha < 0.004) discard;
+        gl_FragColor = vec4(acc / max(1.0 - trans, 0.001), alpha);
+        return;
+      }
+    }
+    discard; // the ray never enters the slab (below-horizon or above the deck)
+  }
   // Planar projection onto the cloud deck; the drift slides the sample point
   // (seam-free — there is no uv wrap to tear).
   // Denominator floor 0.25 (was 0.12): the planar projection stretches noise
@@ -457,6 +503,8 @@ export class SkyRig {
   private readonly addon: Sky;
   private readonly pmrem: THREE.PMREMGenerator;
   private readonly envCache = new Map<MoodId, THREE.Texture>();
+  /** S26f: the volumetric deck gate (setCloudMode; uVol mirrors it). */
+  private cloudVol = false;
   private readonly tmpDir = new THREE.Vector3();
   /** Phase 21 — live sun direction in world space, updated IN PLACE every
    *  frame by update(). RenderKit stores this by reference (kit.setSunWorld)
@@ -532,6 +580,10 @@ export class SkyRig {
         uOpacity: { value: 0.8 },
         uTop: { value: new THREE.Color(0xffffff) },
         uUnder: { value: new THREE.Color(0xbcc6d4) },
+        // S26f: the volumetric deck gate (0 = shell, 1 = raymarch) + the sun
+        // direction for the silver lining (update() copies the live key).
+        uVol: { value: 0 },
+        uSunDir: { value: new THREE.Vector3(0, 1, 0) },
       },
       vertexShader: CLOUD_VERT,
       fragmentShader: CLOUD_FRAG,
@@ -559,6 +611,31 @@ export class SkyRig {
     this.sun.shadow.mapSize.set(size, size);
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
+  }
+
+  /**
+   * S26f: the PCF penumbra radius, in shadow-map texels. r187 removed
+   * PCFSoftShadowMap (it silently falls back to PCF), but the PCF kernel
+   * consumes light.shadow.radius — ULTRA widens it for a soft edge on the
+   * 4096² map; every lower tier keeps the sharp 1.
+   */
+  setShadowSoftness(r: number): void {
+    this.sun.shadow.radius = r;
+  }
+
+  /** S26f: the live PCF radius (test readback). */
+  get shadowRadius(): number { return this.sun.shadow.radius; }
+
+  /** S26f: the cloud deck mode — 'shell' = the planar fbm sphere (every tier
+   *  but ULTRA), 'volumetric' = the raymarched slab (ULTRA only). */
+  setCloudMode(mode: 'shell' | 'volumetric'): void {
+    this.cloudVol = mode === 'volumetric';
+    this.cloudMat.uniforms.uVol.value = this.cloudVol ? 1 : 0;
+  }
+
+  /** S26f: the active cloud deck mode (test readback). */
+  get cloudMode(): 'shell' | 'volumetric' {
+    return this.cloudVol ? 'volumetric' : 'shell';
   }
 
   /** Bake (once) and cache the PMREM env for a mood (§3.3 — never per frame). */
@@ -672,6 +749,7 @@ export class SkyRig {
     this.clouds.position.copy(cameraPos); // round 5: shell origin follows the cam
     sunDir(this.mood.sun.elevationDeg, this.mood.sun.azimuthDeg, this.tmpDir);
     this.sunWorld.copy(this.tmpDir); // phase 21: flare anchor (see field doc)
+    this.cloudMat.uniforms.uSunDir.value.copy(this.tmpDir); // S26f: silver lining
     this.sun.position.copy(carPos).addScaledVector(this.tmpDir, 200);
     this.sun.target.position.copy(carPos);
     // Phase 8 fill: opposite azimuth, lifted — rims silhouettes off the sky.
