@@ -88,8 +88,8 @@ neighbours (metals far faster than stone, water, wood or air), hot solids glow
 dull-red to white-hot, lava solidifies into basalt when it cools below 700° and
 re-melts above 1150°, water flash-boils to steam near fire and freezes to
 expanding ice near liquid nitrogen, silver and steel melt at 962° and 1500°,
-and butane switches between a heavy pooling gas and a fast-burning liquid by
-temperature. Confined hot gas builds pressure until it ruptures its container —
+and butane is a heavy pooling gas that liquefies under confinement pressure.
+Confined hot gas builds pressure until it ruptures its container —
 seal water in a steel box over lava and the pressure-cooker bursts. Arrow keys
 blow wind, the fan tool paints drag-aimed fans that push sand, lean fire and
 scatter steam, gravity cycles down/up/none, a speed slider scales time, preset
@@ -122,11 +122,13 @@ rail and a slim top bar.
   (static brittle solid, melts at 2°), oil (falls, slides, spreads, floats on
   water, flammable), gasoline (floats, ignites near-instantly in a fast
   flash-burn), acid (liquid that dissolves every neighbour except stone, rock,
-  acid and steam, and is consumed doing so), liquid nitrogen (freezes water and
-  organics on contact, boils into N2 gas as it warms, absorbing neighbour heat),
+  acid and steam, and is consumed doing so), liquid nitrogen (chills and
+  freezes water to ice on contact, cools containers without cracking them,
+  boils into N2 gas as it warms, absorbing neighbour heat),
   N2 gas (drifts, smothers fire, dissipates), butane (ONE id whose phase flips
-  by temperature: a heavy pooling gas below 0° that condenses to a fast-burning
-  liquid above 5°; gas + confinement + ignition = big explosion), stone (painted
+  by confinement pressure: a heavy pooling gas at low pressure that liquefies
+  into a fast-burning liquid once sealed pressure reaches ~150; gas +
+  confinement + ignition = big explosion), stone (painted
   immovable), steel and silver (static strong conductors that glow when hot and
   melt at 1500°/962° into molten-metal liquids that flow, glow and re-solidify),
   wood (static; ignites slowly into long-lived fire), plant (static; converts
@@ -161,7 +163,7 @@ rail and a slim top bar.
   spreading); a speed slider (0-4x) scales simulation steps per frame; preset
   scene buttons seed a volcano with a molten crater, a dam holding back a lake,
   a gunpowder fuse leading into a wood stack, rain over desert dunes, an LN2
-  freezer cracking a stone bowl, a butane cave detonation, a forge where lava
+  freezer freezing a stone bowl of water, a butane cave detonation, a forge where lava
   melts steel and silver, and a sealed pressure-cooker that bursts.
 - Visuals: additive glow bloom scattered around fire, lava and any cell hot
   enough to glow; hot solids shade dull-red to orange to white-hot; LN2 gets a

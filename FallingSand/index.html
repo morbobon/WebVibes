@@ -186,7 +186,7 @@
   <button class="item" data-scene="dam">Dam &mdash; stone wall holding back a lake</button>
   <button class="item" data-scene="fuse">Fuse &mdash; gunpowder trail into a wood stack</button>
   <button class="item" data-scene="rain">Rain &mdash; downpour over desert dunes</button>
-  <button class="item" data-scene="freezer">Freezer &mdash; LN&#8322; over water cracks a bowl</button>
+  <button class="item" data-scene="freezer">Freezer &mdash; LN&#8322; freezes a bowl of water</button>
   <button class="item" data-scene="gasleak">Gas leak &mdash; butane cave detonated</button>
   <button class="item" data-scene="forge">Forge &mdash; lava melts steel &amp; silver</button>
   <button class="item" data-scene="cooker">Cooker &mdash; sealed water pressure-bursts</button>
@@ -217,10 +217,12 @@
   <div class="mech">
     <b>Heat</b> flows between touching cells &mdash; metals conduct fast, stone &amp; water medium, air slow.
     Hot solids glow. <b>Water</b> boils to steam at 100&deg;C (flash-boil bursts push liquid aside) and
-    freezes to ice at 0&deg;C, swelling and cracking its neighbours. <b>Lava</b> cools to rock; rock re-melts
+    freezes to ice at 0&deg;C, swelling as it goes. <b>Lava</b> cools to rock; rock re-melts
     above 1150&deg;C. <b>Silver</b> melts at 962&deg;C, <b>steel</b> at 1500&deg;C.<br>
-    <b>Butane</b> is a heavy gas that pools low; confine it, heat it, ignite it &mdash; it detonates.
-    <b>Liquid N&#8322;</b> freezes what it touches and boils into smothering N&#8322; gas.<br>
+    <b>Butane</b> is a heavy gas that pools low; confine it and pressure turns it to a
+    liquid, then ignite it &mdash; it detonates. <b>Liquid N&#8322;</b> chills what it
+    touches (freezing water to ice, cooling containers) and boils into smothering
+    N&#8322; gas.<br>
     <b>Gunpowder</b> burns into expanding blast gas with a radial shockwave that damages and chains.
     Confined hot gas builds <b>pressure</b> and ruptures its container. <b>Fans</b> blow powders,
     liquids and flames downwind.
@@ -277,6 +279,10 @@
   var WOOD_IGNITE = 0.06, WOOD_LIFE = 70, WOOD_LIFE_VAR = 60;
   var BLAST_R = 6, EXPLODE_R = 8;
   var RUPTURE_PRES = 200;
+  // butane liquefies when confined gas pressure reaches this (below rupture)
+  var BUTANE_LIQ_PRES = 150;
+  // LN2: contact freeze chance, and how much heat it pulls from a neighbour
+  var LN2_FREEZE_P = 0.3, LN2_COOL = 60;
   // heat transfer tuning: conduction exchange rate, and contact heating from
   // very hot sources (lava/fire) so molten rock reliably melts things on touch.
   var COND_RATE = 0.25, CONTACT_K = 0.35, CONTACT_THRESH = 600;
@@ -425,7 +431,7 @@
            m === SILVER || m === STEEL || m === FAN || m === GEN;
   }
   function isGas(m){ return m === STEAM || m === N2GAS || m === BLAST_GAS || m === BUTANE; }
-  function isButaneGas(i){ return grid[i] === BUTANE && temp[i] >= 5; }
+  function isButaneGas(i){ return grid[i] === BUTANE && pres[i] < BUTANE_LIQ_PRES; }
 
   function hasNeighbor(i, x, y, mat){
     for (var d = 0; d < 4; d++){
@@ -604,12 +610,15 @@
   }
   function updateLN2(i, x, y){
     if (temp[i] >= -190){ boilLN2(i, x, y); return; }
-    // freeze neighbours on contact
+    // chill neighbours on contact: water freezes, everything else just cools
     for (var d = 0; d < 4; d++){
       var nx = x + N4X[d], ny = y + N4Y[d];
       if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
       var ni = ny * COLS + nx;
-      if (grid[ni] === WATER && Math.random() < 0.3) freezeCell(ni, nx, ny);
+      var nm = grid[ni];
+      if (nm === EMPTY) continue;
+      if (nm === WATER){ if (Math.random() < LN2_FREEZE_P) freezeCell(ni, nx, ny); }
+      else if (temp[ni] > AMBIENT) temp[ni] = clampT(temp[ni] - LN2_COOL);
     }
     if (gdir === 0) return;
     var ny2 = y + gdir;
@@ -767,28 +776,16 @@
     spreadMat(i, x, y, MOLTEN_STEEL, DISPERSION_LAVA);
   }
 
-  // ---- butane (one id, phase by temp) ----
+  // ---- butane (one id, phase by confinement pressure) ----
   function updateButane(i, x, y){
-    if (temp[i] <= 0){
-      // condense to liquid
-      grid[i] = BUTANE; shade[i] = (Math.random() * SHADES) | 0; temp[i] = -5;
-      // fall as liquid
-      if (gdir !== 0){
-        var ny = y + gdir;
-        if (ny >= 0 && ny < ROWS){
-          var below = i + gdir * COLS;
-          if (grid[below] === EMPTY){ moveCell(i, below, BUTANE); return; }
-        }
-      }
-      return;
+    // ignition detonates butane in any phase
+    if (hasNeighbor(i, x, y, FIRE) || hasHotNeighbor(i, x, y)){
+      if (Math.random() < 0.9){ detonateButane(i, x, y); return; }
     }
-    if (temp[i] >= 5){
-      // gas phase: heavier than air, sinks & pools low
-      if (hasNeighbor(i, x, y, FIRE) || hasHotNeighbor(i, x, y)){
-        if (Math.random() < 0.9){ detonateButane(i, x, y); return; }
-      }
+    // un-pressurised butane is a heavy gas: sinks & pools low
+    if (pres[i] < BUTANE_LIQ_PRES){
       if (gdir !== 0){
-        var ny2 = y + gdir; // sink
+        var ny2 = y + gdir;
         if (ny2 >= 0 && ny2 < ROWS){
           var below2 = i + gdir * COLS;
           if (grid[below2] === EMPTY){ moveCell(i, below2, BUTANE); return; }
@@ -797,7 +794,7 @@
       spreadMat(i, x, y, BUTANE, DISPERSION_GAS);
       return;
     }
-    // liquid phase (temp between -? and 5): fall
+    // pressurised butane is a liquid: falls like a heavy liquid
     if (gdir !== 0){
       var ny3 = y + gdir;
       if (ny3 >= 0 && ny3 < ROWS){
@@ -820,21 +817,14 @@
       var nx = x + N4X[d], ny = y + N4Y[d];
       if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
       var ni = ny * COLS + nx;
-      if (temp[ni] > AMBIENT) temp[ni] = clampT(temp[ni] - 60);
+      if (temp[ni] > AMBIENT) temp[ni] = clampT(temp[ni] - LN2_COOL);
     }
   }
   function freezeCell(i, x, y){
     grid[i] = ICE; shade[i] = (Math.random() * SHADES) | 0; dura[i] = DURA[ICE]; temp[i] = 0;
-    // expansion: displace a neighbour outward (mass-conserving swell)
-    if (!displaceNeighbor(x, y, true)){
-      // cannot displace -> freeze stress cracks weak neighbours
-      for (var d = 0; d < 4; d++){
-        var nx = x + N4X[d], ny = y + N4Y[d];
-        if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
-        var ni = ny * COLS + nx;
-        if (isSolid(grid[ni]) && (grid[ni] === PLANT || grid[ni] === WOOD || grid[ni] === ICE)) damage(ni, 6);
-      }
-    }
+    // expansion: displace a neighbour outward (mass-conserving swell).
+    // If it cannot displace, the ice simply stays put &mdash; no cracking.
+    displaceNeighbor(x, y, true);
   }
   function flashBoil(i, x, y){
     spawnSteam(i);
@@ -909,7 +899,7 @@
     var dir = fanAux[i] & 7;
     var power = life[i] || 1;
     var dx = FAN_DX[dir], dy = FAN_DY[dir];
-    var len = 8 + power * 8;
+    var len = 10 + power * 10;
     // blow cells in a cone downwind
     for (var s = 1; s <= len; s++){
       var nx = x + dx * s, ny = y + dy * s;
@@ -917,9 +907,9 @@
       var ni = ny * COLS + nx;
       var m = grid[ni];
       if (m === EMPTY) continue;
-      if (m === FAN || m === GEN || m === STONE || m === ROCK) continue;
+      if (m === FAN || m === GEN || m === STONE) continue;
       var falloff = 1 - s / len;
-      var prob = power * 0.25 * falloff;
+      var prob = power * 0.4 * falloff;
       if (m === FIRE){
         // lean downwind + ignite bonus
         if (Math.random() < prob){
@@ -946,11 +936,21 @@
         }
         continue;
       }
-      if (m === SAND || m === GUNPOWDER || m === ROCK){
+      if (m === SAND || m === GUNPOWDER){
         if (Math.random() < prob){
           var tx3 = nx + dx, ty3 = ny + dy;
           if (tx3 >= 0 && tx3 < COLS && ty3 >= 0 && ty3 < ROWS && grid[ty3 * COLS + tx3] === EMPTY){
             moveCell(ni, ty3 * COLS + tx3, m); continue;
+          }
+        }
+        continue;
+      }
+      if (m === ROCK){
+        // rock powder is heavy: only a strong fan nudges it
+        if (Math.random() < prob * 0.2){
+          var tx5 = nx + dx, ty5 = ny + dy;
+          if (tx5 >= 0 && tx5 < COLS && ty5 >= 0 && ty5 < ROWS && grid[tx5 * COLS + tx5] === EMPTY){
+            moveCell(ni, ty5 * COLS + tx5, m); continue;
           }
         }
         continue;
@@ -1212,6 +1212,20 @@
         fireCount++;
       } else if (m === GEN){
         c = GENS[life[i] % GENS.length][shade[i]];
+      } else if (m === FAN){
+        // fan body: dark housing with a bright arrow pointing downwind
+        var fdir = fanAux[i] & 7;
+        var fpow = life[i] || 1;
+        var base = PAL[FAN][shade[i]];
+        var br = base & 255, bg = (base >> 8) & 255, bb = (base >> 16) & 255;
+        var fx0 = i % COLS, fy0 = (i / COLS) | 0;
+        var fdx = FAN_DX[fdir], fdy = FAN_DY[fdir];
+        // brighten the downwind half of the cell so the arrow reads at a glance
+        var dot = (fx0 % 2 - 0.5) * fdx + (fy0 % 2 - 0.5) * fdy;
+        var boost = 0.25 + 0.5 * (fpow / 4) + dot * 0.2;
+        if (boost < 0) boost = 0;
+        br += (235 - br) * boost; bg += (240 - bg) * boost; bb += (250 - bb) * boost;
+        c = pack(clamp255(br), clamp255(bg), clamp255(bb));
       } else {
         c = PAL[m][shade[i]];
       }
@@ -1220,6 +1234,14 @@
         var t = (temp[i] - 500) / 1500;
         if (t > 1) t = 1;
         c = glowTint(c, t * 0.85);
+      }
+      // cold metals (and LN2-chilled solids) take on a frosty blue tint
+      if (isSolid(m) && temp[i] < 0){
+        var ct = (0 - temp[i]) / 200;
+        if (ct > 1) ct = 1;
+        var cr0 = c & 255, cg0 = (c >> 8) & 255, cb0 = (c >> 16) & 255;
+        cr0 += (150 - cr0) * ct * 0.4; cg0 += (200 - cg0) * ct * 0.4; cb0 += (245 - cb0) * ct * 0.5;
+        c = pack(clamp255(cr0), clamp255(cg0), clamp255(cb0));
       }
       // LN2 frost tint
       if (m === LN2 || m === N2GAS){
@@ -1258,7 +1280,10 @@
       else {
         var ht = (temp[s] - 500) / 1500;
         if (ht > 1) ht = 1;
-        cr = 255; cg = 90 + ht * 120; cb = 30 + ht * 120;
+        // metals glow on their own curve: silver runs whiter, steel runs orange
+        if (sm === SILVER || sm === MOLTEN_SILVER){ cr = 255; cg = 150 + ht * 100; cb = 90 + ht * 140; }
+        else if (sm === STEEL || sm === MOLTEN_STEEL){ cr = 255; cg = 80 + ht * 110; cb = 25 + ht * 90; }
+        else { cr = 255; cg = 90 + ht * 120; cb = 30 + ht * 120; }
         inten = 0.15 + ht * 0.3;
       }
       for (var dy = -2; dy <= 2; dy++){
@@ -1693,8 +1718,8 @@
     { id: OIL,       name: "Oil",       color: "#644222", cat: "Liquids", key: "4", tip: "Floats on water, burns slowly" },
     { id: GASOLINE,  name: "Gasoline",  color: "#96be78", cat: "Liquids", key: "5", tip: "Floats, ignites almost instantly" },
     { id: ACID,      name: "Acid",      color: "#78dc5a", cat: "Liquids", key: "6", tip: "Dissolves most solids" },
-    { id: LN2,       name: "Liquid N₂", color: "#96c8eb", cat: "Liquids", key: "7", tip: "Freezes water, boils into smothering N₂" },
-    { id: BUTANE,    name: "Butane",    color: "#9696af", cat: "Gases",   key: "8", tip: "Heavy gas pools low; confine + ignite = boom" },
+    { id: LN2,       name: "Liquid N₂", color: "#96c8eb", cat: "Liquids", key: "7", tip: "Chills & freezes water, boils into smothering N₂" },
+    { id: BUTANE,    name: "Butane",    color: "#9696af", cat: "Gases",   key: "8", tip: "Heavy gas pools low; confine to liquefy, ignite = boom" },
     { id: STONE,     name: "Stone",     color: "#848891", cat: "Solids",  key: "9", tip: "Strong, melts to lava at 1150°C" },
     { id: STEEL,     name: "Steel",     color: "#8c94a0", cat: "Solids",  key: "0", tip: "Strongest; melts at 1500°C" },
     { id: SILVER,    name: "Silver",    color: "#c8cdd6", cat: "Solids",  key: "Q", tip: "Great conductor; melts at 962°C" },
