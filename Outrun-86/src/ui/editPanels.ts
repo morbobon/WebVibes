@@ -15,7 +15,7 @@ import { loadSlots, type ItemRecord, type PillarStyle, type ViaductDeckStyle } f
 import { VIEW_LAYERS } from '../edit/viewLayers'; // S22 (D9): the registry drives the VIEW section
 import type { GeneratorKnobs } from '../world/roadGenerator'; // S20 (D7): ROAD section knobs
 import { textureCatalog, TEX_LAYER_MAX, type TextureLayer } from '../world/terrainLayers'; // S24 (D13): TEXTURES section
-import { roadCatalog, type RoadLayer } from '../world/roadLayers'; // S26 (D14): ROAD TEXTURES section
+import { roadCatalog, ROAD_LAYER_MAX, type RoadLayer } from '../world/roadLayers'; // S26 (D14): ROAD TEXTURES section
 import { SONGS, SONG_IDS } from '../audio/songs'; // S26g4: SOUND section song row
 import { AMBIENCE_TYPES } from '../audio/ambience'; // S26g4: SOUND section ambience row
 import type { SettingsSave } from '../game/save'; // S26g4: SOUND section patch type
@@ -1528,8 +1528,8 @@ export class EditPanels {
         </div>
         <div class="edit-item-note">Each layer blends its road texture over the base strip between two arc-length positions (metres of track from the spine start — the same way the ground layers blend by height, but along the length of the track). Variation wobbles the band edges with noise; blend softens the fall-off outside the range; the layer's roughness rides along (packed normal/roughness scans contribute). Visual only — wheel friction still reads the generator's surface zones.</div>`;
       const roadListEl = roadBody.querySelector('[data-road-list]') as HTMLElement;
-      (roadBody.querySelector('[data-road-add]') as HTMLButtonElement)
-        .addEventListener('click', () => h.onRoadLayerAdd());
+      const roadAddBtn = roadBody.querySelector('[data-road-add]') as HTMLButtonElement;
+      roadAddBtn.addEventListener('click', () => h.onRoadLayerAdd());
       const catalog = roadCatalog();
       // Same no-feedback-loop contract as the ground rows: syncMap
       // re-invokes the builder with the doc's list; programmatic writes
@@ -1567,6 +1567,9 @@ export class EditPanels {
           (row.querySelector('[data-road-remove]') as HTMLButtonElement)
             .addEventListener('click', () => h.onRoadLayerRemove(i));
         }
+        // S26k: same 16-unit budget as the terrain kit (roadLayers.ts) — the
+        // Add button dies at the cap instead of silently refusing clicks.
+        roadAddBtn.disabled = layers.length >= ROAD_LAYER_MAX;
       };
       this.rebuildRoadRows([]);
     }

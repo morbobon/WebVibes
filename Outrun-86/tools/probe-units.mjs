@@ -40,7 +40,8 @@ await page.evaluateOnNewDocument(() => {
   patch(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
 });
 
-const url = BASE + (BASE.includes('?') ? '&' : '?') + 'track=minimal';
+const TRACK = process.argv[3] ?? 'minimal';
+const url = BASE + (BASE.includes('?') ? '&' : '?') + 'track=' + TRACK;
 console.log('URL:', url);
 await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90000 });
 await page.waitForFunction(() => window.__outrun !== undefined, { timeout: 90000 });

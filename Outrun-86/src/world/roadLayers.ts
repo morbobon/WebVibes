@@ -43,8 +43,15 @@ export interface RoadLayer {
   blend: number;
 }
 
-/** Hard cap — the shader's uniform arrays are sized to this. */
-export const ROAD_LAYER_MAX = 4;
+/** Hard cap — the shader's uniform arrays are sized to this.
+ *  BUDGET (S26k, operator 2026-12-19: "the road disappears once in a while,
+ *  when switching between tracks" — the WET road program on 16-unit GPUs):
+ *  the wet reflect kit adds tReflect + tSsr + tPuddle (3) on top of map +
+ *  normalMap + roughnessMap + the scene IBL (envMap + dfgLUT) + the shadow
+ *  sampler (6) = 9 fixed units, so 9 + 2×cap ≤ 16 caps the layers at 3
+ *  (wet lands at 15). The census gate (tools/probe-units.mjs) now runs per
+ *  track — city/bay carry the wet kit. */
+export const ROAD_LAYER_MAX = 3;
 
 export interface RoadCatalogEntry {
   id: string;
