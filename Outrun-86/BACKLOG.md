@@ -592,10 +592,10 @@ the memory was correct, and the regression was found and fixed
   requests matching "street"; city + bay chunk rebuild clean (0
   errCount, no flips); tsc strict clean.
 
-### OPEN — road textures must react to rain and snow (operator 2026-12-20,
-### goal-batch-6 session: "ensure that all road texures are reacting to rain
-### and snow somehow - be that by switching to another material/shader - or
-### to another variant of the same texture")
+### CLOSED (goal batch 9, 2026-12-20) — road textures must react to rain and
+### snow (operator 2026-12-20, goal-batch-6 session: "ensure that all road
+### texures are reacting to rain and snow somehow - be that by switching to
+### another material/shader - or to another variant of the same texture")
 
 - **Ask:** every road-texture layer (the painted layers of the ROAD TEXTURES
   kit, not just the base strip) must visibly change with precipitation —
@@ -612,7 +612,25 @@ the memory was correct, and the regression was found and fixed
   uniformly. Constraints: stay inside the 16-unit fragment budget
   (ROAD_LAYER_MAX = 3; probe-units per track) and the byte-stable doc
   discipline (any new record key omit-when-optional).
-- **Status:** OPEN — filed 2026-12-20; rides with the rain rework batch
-  (rain depth/shading + wet-surface high-frequency bump + dynamic drop
-  bumps at ultra), the next scheduled build.
+- **Status:** CLOSED (goal batch 9) — candidate shape (c) shipped: a
+  shader-side weather term on EVERY road material (base strip + all painted
+  layers at once). New shared `uRoadWeather` vec2 on the road-layer uniform
+  holder (x rain · y snow, main.ts writes the ramped `weather.rainLevel` /
+  new `weather.snowLevel` per frame); the injection appends an albedo half
+  (rain darkens ×0.70 at full, saturation-preserving; snow packs 0.8 toward
+  the snow tint) after the layer mix in `map_fragment`, and a roughness half
+  (rain glosses toward 0.22, snowfall roughens toward 0.93) after the layer
+  roughness mix — the wet kit's puddle damp still scales the result
+  downstream. Zero texture samplers: probe-units worst stays 15 ≤ 16 on
+  city AND nordic. Evidence: evidence/goal-batch9/ road-dry / road-rain /
+  road-snow (same chase pose, city ribbon).
+- **Same batch also fixed the late-photo re-bake gap** (the "open city and
+  observe no textures" family): the 3 s boot cap let ribbon chunks build on
+  the procedural bake before the Poly Haven scan landed, and the gen++
+  re-bake only reached chunks built AFTER. `roadMaterial` now tags its bake
+  (userData roadSurf/roadWidth/roadGen) and `rebindRoadMaterials(scene)` —
+  registered via `onRoadPhotosSettled` right after the scene exists — swaps
+  every stale ribbon mesh onto the settled photo bake when the set arrives.
+  Probe: tools/_diag-roadphoto.mjs throttles the asphalt_02 fetch past the
+  boot gate and asserts the built meshes re-bake (5/5).
 

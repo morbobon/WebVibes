@@ -248,6 +248,12 @@ export const roadLayerUniforms = {
   width: { value: 12 },
   /** Metres of scan per layer tile (the ROAD_PHOTO_M recipe). */
   tileM: { value: 6 },
+  /** Goal batch 9 (BACKLOG: "all road textures react to rain and snow"):
+   *  x = rain 0..1, y = snow 0..1 — the ramped weather intensities main.ts
+   *  writes per frame. The shader-side weather term tints/roughens EVERY road
+   *  material (base strip + painted layers) with them. Uniform vec2 — zero
+   *  texture samplers, the 16-unit fragment budget is untouched. */
+  wx: { value: new THREE.Vector2(0, 0) },
 };
 
 /** Write one layer list into the shared uniforms — every linked road program

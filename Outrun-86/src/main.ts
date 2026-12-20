@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { TrackSpine, ChunkRing, buildRoadChunk, reflectUniforms, loadRoadSurfaceAssets } from './world/track';
+import { TrackSpine, ChunkRing, buildRoadChunk, reflectUniforms, loadRoadSurfaceAssets, onRoadPhotosSettled, rebindRoadMaterials } from './world/track';
 import type { ChunkBuilder } from './world/track';
 import { TRACKS, registerCustomMap, type TrackDef } from './world/trackDef';
 import { buildTerrainChunk, fbm, heightAt } from './world/terrain';
@@ -209,6 +209,15 @@ async function boot(): Promise<void> {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x05070c);
   scene.fog = new THREE.Fog(0x05070c, 180, 900);
+  // Goal batch 9: the road-photo scan can land AFTER the 3 s boot cap — the
+  // gen++ alone only reaches chunks built later, and the meshes built in the
+  // window keep the procedural bake forever (the operator's "open city and
+  // observe no textures"; the boot track IS city, and loadTrack no-ops on a
+  // same-id spine, so a race start reuses the stale meshes). This callback
+  // re-bakes every stale ribbon material in place when the set settles. No
+  // meshes exist this early, so the already-settled immediate fire is a
+  // no-op; the late fire is the rebind.
+  onRoadPhotosSettled(() => { rebindRoadMaterials(scene); });
 
   const camera = new THREE.PerspectiveCamera(
     62, window.innerWidth / window.innerHeight, 0.3, 1400,
@@ -3447,6 +3456,10 @@ async function boot(): Promise<void> {
       // Goal batch 8: the wet-film bump/ripple amplitude rides the live rain
       // (a dry ribbon keeps uWet 0 → no water wobble on the reflection taps).
       reflectUniforms.uWet.value = weather.rainLevel;
+      // Goal batch 9 (BACKLOG: "all road textures react to rain and snow"):
+      // the shader-side weather term tints + roughens EVERY road material
+      // (base strip + painted layers) off the ramped intensities.
+      roadLayerUniforms.wx.value.set(weather.rainLevel, weather.snowLevel);
       updateOcean(oceanT);
       updateWind(oceanT); // vegetation wind — shares the monotonic world-anim clock
       // Phase 18 FX — flare gate → haze → skidmarks → smoke. Reads the current

@@ -450,7 +450,51 @@ export async function loadRoadSurfaceAssets(): Promise<void> {
     roadPhoto.normal = normal;
     roadPhoto.rough = rough;
     roadPhoto.gen++;
+    // Goal batch 9: the boot race caps this fetch at 3 s — when the scan
+    // lands LATER, gen++ alone only reaches chunks built AFTER. main.ts
+    // registers onRoadPhotosSettled to re-bake the meshes built in the
+    // window (the operator's "open city and observe no textures").
+    for (const cb of photoSettledCbs) cb();
   } catch { /* offline / missing file: the procedural base stays */ }
+}
+// Goal batch 9: late-arrival re-bake plumbing. The photo set settles at most
+// once per page load (one boot call), so the callback list never double-fires
+// in practice; registration after settling fires immediately (no meshes exist
+// that early — the first chunks build after the boot race).
+const photoSettledCbs: Array<() => void> = [];
+/** Has the Poly Haven scan settled (gen > 0)? */
+export function roadPhotosSettled(): boolean { return roadPhoto.gen > 0; }
+/** Register a settle callback; fires immediately when already settled. */
+export function onRoadPhotosSettled(cb: () => void): void {
+  photoSettledCbs.push(cb);
+  if (roadPhoto.gen > 0) cb();
+}
+/**
+ * Goal batch 9: swap every STALE ribbon material under `root` for the current
+ * bake. A mesh is stale when its material was tagged with a roadPhoto.gen
+ * older than the settled one (the 3 s boot cap let chunks build on the
+ * procedural bake before the scan landed). Materials are shared per
+ * (surf, width, gen), so the swap is per-mesh but lands every stale mesh on
+ * one freshly-cached photo material. Returns the number of meshes re-pointed.
+ */
+export function rebindRoadMaterials(root: THREE.Object3D): number {
+  let n = 0;
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    const swap = (m: THREE.Material): THREE.Material => {
+      const ud = m.userData as {
+        roadSurf?: SurfaceId; roadWidth?: number; roadGen?: number;
+      };
+      if (ud.roadSurf === undefined || ud.roadGen === undefined) return m;
+      if (ud.roadGen >= roadPhoto.gen) return m;
+      n++;
+      return roadMaterial(ud.roadSurf, ud.roadWidth ?? 12);
+    };
+    if (Array.isArray(mesh.material)) mesh.material = mesh.material.map(swap);
+    else mesh.material = swap(mesh.material);
+  });
+  return n;
 }
 /** Per-material clone of a photo map: the ribbon UV spans roadWidth across and
  *  24 m down, so the P-metre photo tile needs a width-dependent repeat. */
@@ -725,6 +769,9 @@ function injectRoadLayerShader(
   shader.uniforms.uRoadSPerV = U.sPerV;
   shader.uniforms.uRoadWidthM = U.width;
   shader.uniforms.uRoadTileM = U.tileM;
+  // Goal batch 9 (BACKLOG: "all road textures react to rain and snow"): the
+  // ramped weather intensities (rain, snow) — the shader-side term below.
+  shader.uniforms.uRoadWeather = U.wx;
 
   // Vertex: the ribbon UVs carry the arc length + the lateral metres.
   shader.vertexShader = shader.vertexShader
@@ -786,8 +833,11 @@ uniform vec4 uRoadLayerA[${ROAD_LAYER_MAX}];
 uniform vec4 uRoadLayerB[${ROAD_LAYER_MAX}];
 uniform vec4 uRoadLayerC[${ROAD_LAYER_MAX}]; // goal batch 5: mask scale/opacity
 uniform float uRoadTileM;
+uniform vec2 uRoadWeather; // goal batch 9: x rain 0..1 · y snow 0..1
 float gRoadRL;
 float gRoadRW;
+float gWRain; // weather term scratch (map_fragment assigns, roughness reads)
+float gWSnow;
 float rlHash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
@@ -803,10 +853,34 @@ float rlNoise(vec2 p) {
     .replace('#include <map_fragment>', `#include <map_fragment>
 gRoadRL = 0.0;
 gRoadRW = 0.0;
-${blocks.join('')}`)
+${blocks.join('')}
+// Goal batch 9 (BACKLOG: "ensure that all road textures are reacting to rain
+// and snow somehow"): the shader-side weather term — it rides EVERY road
+// material (base strip + all painted layers at once), so a layer never keeps
+// its dry look under a downpour. Rain: a darker, saturation-preserving wet
+// read on any surface. Snow: packs toward the snow tint. Uniform-driven —
+// zero texture samplers, the 16-unit fragment budget is untouched.
+gWRain = uRoadWeather.x;
+gWSnow = uRoadWeather.y;
+if (gWRain > 0.001) {
+  diffuseColor.rgb *= mix(1.0, 0.70, gWRain);
+}
+if (gWSnow > 0.001) {
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.85, 0.92), gWSnow * 0.8);
+}`)
     .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 if (gRoadRW > 0.001) {
   roughnessFactor = mix(roughnessFactor, gRoadRL / gRoadRW, clamp(gRoadRW, 0.0, 1.0));
+}
+// Goal batch 9: the weather term's roughness half — rain glosses every road
+// toward a water film, snowfall roughens it toward packed snow. Lands after
+// the layer mix so painted layers react too; the wet kit's puddle damp (if
+// any) still scales the result downstream.
+if (gWRain > 0.001) {
+  roughnessFactor = mix(roughnessFactor, 0.22, gWRain * 0.85);
+}
+if (gWSnow > 0.001) {
+  roughnessFactor = mix(roughnessFactor, 0.93, gWSnow);
 }`);
 }
 
@@ -998,6 +1072,11 @@ vec2 reflectBump(vec2 wp) {
       prevCompile?.call(m, shader, renderer);
       injectRoadLayerShader(shader);
     };
+    // Goal batch 9: tag the bake so rebindRoadMaterials can spot meshes stuck
+    // on a pre-photo gen (the 3 s boot cap's late-arrival window).
+    m.userData.roadSurf = surf;
+    m.userData.roadWidth = roadWidth;
+    m.userData.roadGen = roadPhoto.gen;
     m.userData.shared = true;
     surfaceMats.set(key, m);
   }
