@@ -472,9 +472,13 @@ export function roadPhotosSettled(): boolean { return roadPhoto.gen > 0; }
  */
 export function setRoadBump(mulDry: number, mulWet: number, rain: number): void {
   const k = mulDry + (mulWet - mulDry) * rain;
+  // Goal batch 11: the base strip's relief knob rides the same write — both
+  // multipliers land on normalScale per frame, so neither can clobber the
+  // other (three consumes normalScale as a per-MATERIAL uniform).
+  const rel = roadLayerUniforms.baseRelief.value;
   for (const m of surfaceMats.values()) {
     const b = (m.userData.roadBumpBase as number | undefined) ?? 1;
-    m.normalScale.set(b * k, b * k);
+    m.normalScale.set(b * k * rel, b * k * rel);
   }
 }
 /** Register a settle callback; fires immediately when already settled. */
@@ -788,17 +792,36 @@ function injectRoadLayerShader(
   // Goal batch 10: the material-intensity knobs (gloss dry/wet, diffuse
   // dry/wet) — blended by the live rain level in the fragment below.
   shader.uniforms.uRoadMaterial = U.mat;
+  // Goal batch 11: the base-strip knobs (the doc's roadBase record) — the
+  // tiling multiplier scales the base uv varyings, the roughness multiplier
+  // scales the base roughness contribution.
+  shader.uniforms.uRoadBaseScale = U.baseScale;
+  shader.uniforms.uRoadBaseRough = U.baseRough;
 
   // Vertex: the ribbon UVs carry the arc length + the lateral metres.
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', `#include <common>
 uniform float uRoadSPerV;
 uniform float uRoadWidthM;
+uniform float uRoadBaseScale;
 varying float vRoadS;
 varying float vRoadU;`)
     .replace('#include <begin_vertex>', `#include <begin_vertex>
 vRoadS = uv.y * uRoadSPerV;
-vRoadU = uv.x * uRoadWidthM;`);
+vRoadU = uv.x * uRoadWidthM;`)
+    // Goal batch 11: the base strip's scale knob — the base textures' uv
+    // varyings scale together (albedo + normal + roughness stay in register);
+    // the guards mirror uv_vertex's own declarations.
+    .replace('#include <uv_vertex>', `#include <uv_vertex>
+#ifdef USE_MAP
+vMapUv *= uRoadBaseScale;
+#endif
+#ifdef USE_NORMALMAP
+vNormalMapUv *= uRoadBaseScale;
+#endif
+#ifdef USE_ROUGHNESSMAP
+vRoughnessMapUv *= uRoadBaseScale;
+#endif`);
 
   // The unrolled per-layer blocks: band weight on vRoadS (wobble + soft
   // edges, the terrain recipe), albedo mix into diffuseColor, roughness
@@ -855,6 +878,7 @@ uniform vec4 uRoadLayerC[${ROAD_LAYER_MAX}]; // goal batch 5: mask scale/opacity
 uniform float uRoadTileM;
 uniform vec2 uRoadWeather; // goal batch 9: x rain 0..1 · y snow 0..1
 uniform vec4 uRoadMaterial; // goal batch 10: gloss dry · gloss wet · diffuse dry · diffuse wet
+uniform float uRoadBaseRough; // goal batch 11: base-strip roughness multiplier
 float gRoadRL;
 float gRoadRW;
 float gWRain; // weather term scratch (map_fragment assigns, roughness reads)
@@ -894,6 +918,10 @@ if (gWSnow > 0.001) {
 diffuseColor.rgb *= mix(uRoadMaterial.z, uRoadMaterial.w, gWRain);
 `)
     .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+// Goal batch 11: the base strip's roughness knob — scales the base
+// contribution BEFORE the painted layers mix their own roughness over it,
+// so a band always keeps the layer's look.
+roughnessFactor *= uRoadBaseRough;
 if (gRoadRW > 0.001) {
   roughnessFactor = mix(roughnessFactor, gRoadRL / gRoadRW, clamp(gRoadRW, 0.0, 1.0));
 }

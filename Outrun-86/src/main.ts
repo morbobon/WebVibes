@@ -74,10 +74,11 @@ import {
   textureCatalog as groundTextureCatalog, TEX_LAYER_MAX, type TextureLayer,
 } from './world/terrainLayers'; // S24 (D13): ground-texture layers
 import {
-  applyRoadLayers, defaultRoadLayer, normalizeRoadLayer, setRoadLayerScale,
-  roadCatalog, roadLayerMapsLoaded, roadLayerUniforms,
-  ROAD_LAYER_MAX, type RoadLayer,
-} from './world/roadLayers'; // S26 (D14): road-texture layers (arc-length bands)
+  applyRoadLayers, applyRoadBase, defaultRoadLayer, normalizeRoadLayer,
+  setRoadLayerScale, roadCatalog, roadLayerMapsLoaded, roadLayerUniforms,
+  ROAD_LAYER_MAX, ROAD_BASE_DEFAULT, normalizeRoadBase, type RoadLayer,
+  type RoadBase,
+} from './world/roadLayers'; // S26 (D14): road-texture layers (arc-length bands); goal batch 11: the base-strip record
 import {
   defaultSceneryStyleBand, makeSceneryVegOverlay, normalizeSceneryStyleBand,
   propFamilyAt, sceneryStyleAt, SCENERY_STYLE_MAX,
@@ -573,6 +574,10 @@ async function boot(): Promise<void> {
       applySetRoadLayer(i, { [key]: value } as Partial<RoadLayer>);
     },
     onRoadLayerRemove: (i) => { applyRemoveRoadLayer(i); },
+    // Goal batch 11: the ROAD TEXTURES section's pinned BASE STRIP rows.
+    onRoadBaseChange: (key, value) => {
+      applySetRoadBase({ [key]: value } as Partial<RoadBase>);
+    },
     // Goal batch 6: the STYLES section — add / per-control commit / remove.
     // Style bands change GEOMETRY (dressing family + scatter mix), so every
     // commit rebuilds the world (the knob-handler pattern, not the uniform
@@ -2208,6 +2213,10 @@ async function boot(): Promise<void> {
     // list = the generator's base strip, so unseeded road layers are a no-op).
     const doc = (mode === 'edit' && editDoc) ? editDoc : docForTrackId(spine.def.id);
     applyRoadLayers(doc.roadLayers ?? []);
+    // Goal batch 11: the base-strip record rides the same mirror — the
+    // shader uniforms (scale/rough) land here; the relief multiplier rides
+    // the per-frame setRoadBump write off the echoed holder value.
+    applyRoadBase(doc.roadBase ?? ROAD_BASE_DEFAULT);
   };
   const applyAddRoadLayer = (raw: Partial<RoadLayer>): number => {
     if (!editDoc || mode !== 'edit') return -1;
@@ -2232,6 +2241,15 @@ async function boot(): Promise<void> {
     if (!layers || i < 0 || i >= layers.length) return;
     layers.splice(i, 1);
     applyRoadLayers(layers);
+    syncMapNow();
+  };
+  // Goal batch 11: the base-strip record — one pinned record per doc (no
+  // index), the ROAD TEXTURES panel's BASE STRIP rows commit through here.
+  const applySetRoadBase = (patch: Partial<RoadBase>): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const cur = editDoc.roadBase ?? ROAD_BASE_DEFAULT;
+    editDoc.roadBase = normalizeRoadBase({ ...cur, ...patch });
+    applyRoadBase(editDoc.roadBase);
     syncMapNow();
   };
 
@@ -2502,6 +2520,8 @@ async function boot(): Promise<void> {
       textureLayers: editDoc.textureLayers ?? [],
       // S26 (D14): the ROAD TEXTURES section mirrors the doc's road layers.
       roadLayers: editDoc.roadLayers ?? [],
+      // Goal batch 11: the pinned BASE STRIP rows mirror the doc's record.
+      roadBase: editDoc.roadBase ?? ROAD_BASE_DEFAULT,
       // Goal batch 6: the STYLES section mirrors the doc's scenery style bands.
       sceneryStyles: editDoc.sceneryStyles ?? [],
       // Goal batch 3: the percent-band conversion context (spine length +
@@ -3906,6 +3926,11 @@ async function boot(): Promise<void> {
         applySetRoadLayer(i, patch);
       },
       removeRoadLayer: (i: number): void => { applyRemoveRoadLayer(i); },
+      /** Goal batch 11: the base-strip record — readout + the pinned-row
+       *  applier the ROAD TEXTURES panel wires (null outside edit). */
+      roadBase: (): RoadBase | null =>
+        (mode === 'edit' && editDoc) ? { ...(editDoc.roadBase ?? ROAD_BASE_DEFAULT) } : null,
+      setRoadBase: (patch: Partial<RoadBase>): void => { applySetRoadBase(patch); },
       roadCatalog: () => roadCatalog(),
       /** S26: has a catalogue entry's albedo (+ packed NR) settled? */
       roadMapLoaded: (id: string) => roadLayerMapsLoaded(id),
@@ -3924,6 +3949,10 @@ async function boot(): Promise<void> {
         sPerV: roadLayerUniforms.sPerV.value,
         width: roadLayerUniforms.width.value,
         tileM: roadLayerUniforms.tileM.value,
+        // Goal batch 11: the base-strip knobs' live holder values.
+        baseScale: roadLayerUniforms.baseScale.value,
+        baseRough: roadLayerUniforms.baseRough.value,
+        baseRelief: roadLayerUniforms.baseRelief.value,
       }),
       /** Goal batch 10: the material-knob readout — the live uniform vec4
         *  (gloss dry · gloss wet · diffuse dry · diffuse wet) + the weather

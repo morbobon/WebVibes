@@ -58,6 +58,56 @@ export interface RoadLayer {
   scale: number;
 }
 
+/** Goal batch 11 (operator: "the road doesn't have any texture that can be
+ *  edited - but there's clearly a texture on it"): the BASE STRIP record —
+ *  the generator's surface texture the ribbon carries under the painted
+ *  layers. The kit's layers paint OVER the base strip, so a track whose doc
+ *  lists no layers still shows its base texture with nothing to edit; this
+ *  record makes that visible texture editable in place:
+ *    scale  — tiling multiplier on the base strip's uv (grain size);
+ *    relief — normalScale multiplier (bump strength);
+ *    rough  — roughnessFactor multiplier (gloss).
+ *  Neutral (all 1) = the shipped look; the doc serializer omits the record
+ *  while it stays neutral (the roadLayers omit-when-empty discipline). */
+export interface RoadBase {
+  /** 0.25..4 — multiplier on the base strip's texture tiling. */
+  scale: number;
+  /** 0..2 — multiplier on the base normal map's strength. */
+  relief: number;
+  /** 0.1..2 — multiplier on the base roughness (higher = rougher). */
+  rough: number;
+}
+
+export const ROAD_BASE_DEFAULT: RoadBase = { scale: 1, relief: 1, rough: 1 };
+
+const rbClamp = (v: number, lo: number, hi: number, d: number): number =>
+  isNum(v) ? Math.round(Math.min(hi, Math.max(lo, v)) * 100) / 100 : d;
+
+/** Clamp + round one record into the canonical shape (fixed key order =
+ *  serialised order, the layer discipline). */
+export function normalizeRoadBase(raw: Partial<RoadBase>): RoadBase {
+  return {
+    scale: rbClamp(raw.scale as number, 0.25, 4, ROAD_BASE_DEFAULT.scale),
+    relief: rbClamp(raw.relief as number, 0, 2, ROAD_BASE_DEFAULT.relief),
+    rough: rbClamp(raw.rough as number, 0.1, 2, ROAD_BASE_DEFAULT.rough),
+  };
+}
+
+/** Is the record at the shipped look? (the serializer omits it then.) */
+export function isDefaultRoadBase(b: RoadBase): boolean {
+  return b.scale === ROAD_BASE_DEFAULT.scale
+    && b.relief === ROAD_BASE_DEFAULT.relief
+    && b.rough === ROAD_BASE_DEFAULT.rough;
+}
+
+/** Defensive parse: absent/invalid = undefined (pre-batch-11 docs round-trip
+ *  byte-stable; the serializer omits the neutral record anyway). */
+export function parseRoadBase(raw: unknown): RoadBase | undefined {
+  if (!isObj(raw)) return undefined;
+  const b = normalizeRoadBase(raw as Partial<RoadBase>);
+  return isDefaultRoadBase(b) ? undefined : b;
+}
+
 /** Goal batch 5: the mask mode id packed into the B uniform's y slot (the
  *  terrain kit's MASK_MODE, minus hydrology — a road ribbon has no datum). */
 const MASK_MODE: Record<RoadLayer['mask'], number> = { none: 0, noise: 1 };
@@ -268,7 +318,26 @@ export const roadLayerUniforms = {
    *  numbers. Gloss divides roughness (higher = glossier); diffuse multiplies
    *  the albedo. Neutral = 1. */
   mat: { value: new THREE.Vector4(1, 1, 1, 1) },
+  /** Goal batch 11: the BASE STRIP knobs (the doc's roadBase record) —
+   *  tiling multiplier (the shader scales the base uv varyings) and the
+   *  roughness multiplier. Relief rides normalScale on the CPU side
+   *  (track.ts setRoadBaseRelief); baseRelief echoes the applied multiplier
+   *  for the readouts (never sampled). Floats/vec — zero samplers, the
+   *  16-unit fragment budget is untouched. */
+  baseScale: { value: 1 },
+  baseRough: { value: 1 },
+  baseRelief: { value: 1 },
 };
+
+/** Write the doc's base-strip record into the shared uniforms + echo the
+ *  relief for the readouts. The relief's normalScale walk lives in
+ *  track.ts (setRoadBaseRelief) — main.ts mirrors both on every doc mutation
+ *  and swap, the same contract as applyRoadLayers. */
+export function applyRoadBase(base: RoadBase): void {
+  roadLayerUniforms.baseScale.value = base.scale;
+  roadLayerUniforms.baseRough.value = base.rough;
+  roadLayerUniforms.baseRelief.value = base.relief;
+}
 
 /** Write one layer list into the shared uniforms — every linked road program
  *  reads the new values on the next frame; no material rebuild. */

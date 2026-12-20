@@ -29,8 +29,8 @@ import {
   parseTextureLayers, type TextureLayer,
 } from '../world/terrainLayers'; // S24 (D13): the ground-texture layer list
 import {
-  parseRoadLayers, type RoadLayer,
-} from '../world/roadLayers'; // S26 (D14): the road-texture layer list (arc-length bands)
+  parseRoadLayers, parseRoadBase, isDefaultRoadBase, type RoadLayer, type RoadBase,
+} from '../world/roadLayers'; // S26 (D14): the road-texture layer list (arc-length bands); goal batch 11: the base-strip record
 import {
   parseSceneryStyles, type SceneryStyleBand,
 } from '../world/sceneryStyles'; // Goal batch 6: the scenery style band list (arc-length + optional elevation slices)
@@ -134,6 +134,11 @@ export interface MapDoc {
    *  track), not height. Same omit-when-empty discipline: absent/empty = no
    *  road layers (pre-S26 docs round-trip byte-stable). */
   roadLayers?: RoadLayer[];
+  /** Goal batch 11: the BASE STRIP record — the generator's surface texture
+   *  under the painted layers, editable in place (scale / relief / rough).
+   *  Same omit-when-neutral discipline: absent (or serializer-omitted at the
+   *  shipped look) = the base strip keeps its recipe. */
+  roadBase?: RoadBase;
   /** Goal batch 6: the scenery style band list — each band dresses a slice of
    *  the track (arc-length metres + optional elevation metres) in a scenery
    *  style (vegetation belt + roadside dressing family). Same omit-when-empty
@@ -386,6 +391,10 @@ export function serialize(doc: MapDoc): string {
     // normalizeRoadLayer-shaped, so the key order is canonical.
     ...(doc.roadLayers && doc.roadLayers.length
       ? { roadLayers: doc.roadLayers } : {}),
+    // Goal batch 11: the base-strip record omits at the shipped look — a doc
+    // that never touched the base strip round-trips byte-stable.
+    ...(doc.roadBase && !isDefaultRoadBase(doc.roadBase)
+      ? { roadBase: doc.roadBase } : {}),
     // Goal batch 6: same omit-when-empty discipline; records are already
     // normalizeSceneryStyleBand-shaped, so the key order is canonical.
     ...(doc.sceneryStyles && doc.sceneryStyles.length
@@ -622,6 +631,7 @@ export function parse(json: string, takenSlugs: Set<string>): ParseResult {
     terrain: parseTerrain(raw.terrain),
     textureLayers: parseTextureLayers(raw.textureLayers),
     roadLayers: parseRoadLayers(raw.roadLayers),
+    roadBase: parseRoadBase(raw.roadBase),
     sceneryStyles: parseSceneryStyles(raw.sceneryStyles),
     road: parseRoad(raw.road),
     kitPieces: parseKitPieces(raw.kitPieces),

@@ -15,7 +15,9 @@ import { loadSlots, type ItemRecord, type PillarStyle, type ViaductDeckStyle } f
 import { VIEW_LAYERS } from '../edit/viewLayers'; // S22 (D9): the registry drives the VIEW section
 import type { GeneratorKnobs } from '../world/roadGenerator'; // S20 (D7): ROAD section knobs
 import { textureCatalog, TEX_LAYER_MAX, type TextureLayer } from '../world/terrainLayers'; // S24 (D13): TEXTURES section
-import { roadCatalog, ROAD_LAYER_MAX, type RoadLayer } from '../world/roadLayers'; // S26 (D14): ROAD TEXTURES section
+import {
+  roadCatalog, ROAD_LAYER_MAX, ROAD_BASE_DEFAULT, type RoadLayer, type RoadBase,
+} from '../world/roadLayers'; // S26 (D14): ROAD TEXTURES section; goal batch 11: the pinned BASE STRIP rows
 // Goal batch 6: the SCENERY panel's STYLES section — per-segment scenery style
 // bands (vegetation belt + roadside dressing family) over track/elevation slices.
 import {
@@ -207,6 +209,8 @@ export interface MapPanelHandlers {
   onRoadLayerAdd(): void;
   onRoadLayerChange(i: number, key: string, value: string | number): void;
   onRoadLayerRemove(i: number): void;
+  /** Goal batch 11: the pinned BASE STRIP rows (scale/relief/rough). */
+  onRoadBaseChange(key: string, value: string | number): void;
   /** Goal batch 6: the STYLES section — add a scenery style band, commit one
    *  control of a band (the `elevOn` checkbox toggles the elevation slice),
    *  remove a band. Style changes rebuild the world (geometry, not uniforms). */
@@ -272,6 +276,8 @@ export interface MapView {
   textureLayers: TextureLayer[];
   /** S26 (D14): the ROAD TEXTURES section mirrors the doc's road layers. */
   roadLayers: RoadLayer[];
+  /** Goal batch 11: the ROAD TEXTURES section's pinned BASE STRIP record. */
+  roadBase: RoadBase;
   /** Goal batch 6: the STYLES section mirrors the doc's scenery style bands. */
   sceneryStyles: SceneryStyleBand[];
   /** Goal batch 3: the percent-band conversion context (spine length +
@@ -422,7 +428,7 @@ export class EditPanels {
   private rebuildTexRows: ((layers: TextureLayer[], bands: BandCtx) => void) | null = null;
   /** S26 (D14): the ROAD TEXTURES row builder — wireMapSections closes over
    *  the handlers; syncMap re-invokes it with the doc's road-layer list. */
-  private rebuildRoadRows: ((layers: RoadLayer[], bands: BandCtx) => void) | null = null;
+  private rebuildRoadRows: ((layers: RoadLayer[], bands: BandCtx, base: RoadBase) => void) | null = null;
   // Goal batch 6: the STYLES rows mirror the doc's scenery style bands.
   private rebuildStyleRows: ((styles: SceneryStyleBand[], bands: BandCtx) => void) | null = null;
   // S10 (Editor panel): the map dropdown — built-ins + registered customs.
@@ -1607,14 +1613,32 @@ export class EditPanels {
     const roadBody = this.bodyEl('track', 'roads');
     if (roadBody) {
       roadBody.innerHTML = `
+        <div class="edit-tex-layer" data-road-base>
+          <div class="edit-item-row"><span>Base strip</span>
+            <span title="The generator's surface texture under the painted layers — the texture the road carries before any layer paints over it">generator</span>
+          </div>
+          <div class="edit-item-row"><span>Scale</span><input type="range" data-roadbase="scale" min="0.25" max="4" step="0.05" value="${ROAD_BASE_DEFAULT.scale}" title="Base texture scale — multiplier on the base strip's tiling (0.25 = coarse grain, 4 = fine grain)"></div>
+          <div class="edit-item-row"><span>Relief</span><input type="range" data-roadbase="relief" min="0" max="2" step="0.05" value="${ROAD_BASE_DEFAULT.relief}" title="Base bump strength — multiplier on the base normal map (0 = flat, 2 = double relief)"></div>
+          <div class="edit-item-row"><span>Rough</span><input type="range" data-roadbase="rough" min="0.1" max="2" step="0.05" value="${ROAD_BASE_DEFAULT.rough}" title="Base roughness — multiplier on the base roughness map (lower = glossier)"></div>
+        </div>
         <div data-road-list></div>
         <div class="edit-item-row"><span>Layers</span>
           <button data-road-add title="Add a road-texture layer (blended by arc-length band)">Add</button>
         </div>
-        <div class="edit-item-note">Each layer blends its road texture over the base strip between two positions along the track — Start/End are percent of the spine length (0% = the spine start, 50% = the halfway point; the doc keeps arc-length metres). Variation wobbles the band edges with noise (up to 4× the band width); blend softens the fall-off outside the range; the mask gates alpha with patchy noise (scale sets the patch size, opacity scales the mask's alpha); the layer's roughness rides along (packed normal/roughness scans contribute). Visual only — wheel friction still reads the generator's surface zones.</div>`;
+        <div class="edit-item-note">BASE STRIP: the generator's surface texture the whole ribbon carries — its Scale/Relief/Rough rows edit that texture in place (the surface family itself is generator-owned; restyle a section with a layer instead). Each layer blends its road texture over the base strip between two positions along the track — Start/End are percent of the spine length (0% = the spine start, 50% = the halfway point; the doc keeps arc-length metres). Variation wobbles the band edges with noise (up to 4× the band width); blend softens the fall-off outside the range; the mask gates alpha with patchy noise (scale sets the patch size, opacity scales the mask's alpha); the layer's roughness rides along (packed normal/roughness scans contribute). Visual only — wheel friction still reads the generator's surface zones.</div>`;
       const roadListEl = roadBody.querySelector('[data-road-list]') as HTMLElement;
       const roadAddBtn = roadBody.querySelector('[data-road-add]') as HTMLButtonElement;
       roadAddBtn.addEventListener('click', () => h.onRoadLayerAdd());
+      // Goal batch 11: the pinned BASE STRIP rows — static markup, so the
+      // events wire once and the rebuild only refreshes the values.
+      for (const el of roadBody.querySelectorAll('[data-roadbase]')) {
+        const key = (el as HTMLElement).getAttribute('data-roadbase')!;
+        const ctrl = el as HTMLInputElement;
+        ctrl.addEventListener('change', () => {
+          const v = Number(ctrl.value);
+          if (Number.isFinite(v)) h.onRoadBaseChange(key, v);
+        });
+      }
       const catalog = roadCatalog();
       // Same no-feedback-loop contract as the ground rows: syncMap
       // re-invokes the builder with the doc's list; programmatic writes
@@ -1622,7 +1646,13 @@ export class EditPanels {
       // Goal batch 5: the road mask choices — the terrain kit's noise mask,
       // minus hydrology (a road ribbon has no sea-level datum).
       const roadMasks: [string, string][] = [['none', 'None'], ['noise', 'Noise']];
-      this.rebuildRoadRows = (layers: RoadLayer[], bands: BandCtx): void => {
+      this.rebuildRoadRows = (layers: RoadLayer[], bands: BandCtx, base: RoadBase): void => {
+        // Goal batch 11: refresh the pinned BASE STRIP values (programmatic —
+        // no events, the no-feedback-loop contract).
+        for (const el of roadBody.querySelectorAll('[data-roadbase]')) {
+          const key = (el as HTMLElement).getAttribute('data-roadbase') as keyof RoadBase;
+          (el as HTMLInputElement).value = String(base[key]);
+        }
         roadListEl.innerHTML = layers.map((l, i) => {
           const opts = catalog.map((c) =>
             `<option value="${c.id}"${c.id === l.texture ? ' selected' : ''}>${c.name}</option>`).join('');
@@ -1675,7 +1705,7 @@ export class EditPanels {
         // Add button dies at the cap instead of silently refusing clicks.
         roadAddBtn.disabled = layers.length >= ROAD_LAYER_MAX;
       };
-      this.rebuildRoadRows([], { spineLength: 1, elevLo: 0, elevHi: 1 });
+      this.rebuildRoadRows([], { spineLength: 1, elevLo: 0, elevHi: 1 }, ROAD_BASE_DEFAULT);
     }
 
     // ── SCENERY / STYLES (goal batch 6): the per-segment scenery style bands
@@ -1957,7 +1987,7 @@ export class EditPanels {
     // context (spine length + ground elevation range).
     this.rebuildTexRows?.(view.textureLayers, view.bands);
     // S26 (D14): the ROAD TEXTURES rows mirror the doc's road layers.
-    this.rebuildRoadRows?.(view.roadLayers, view.bands);
+    this.rebuildRoadRows?.(view.roadLayers, view.bands, view.roadBase);
     // Goal batch 6: the STYLES rows mirror the doc's scenery style bands.
     this.rebuildStyleRows?.(view.sceneryStyles, view.bands);
   }

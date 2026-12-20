@@ -701,3 +701,58 @@ the memory was correct, and the regression was found and fixed
   regression); probe-boot errors []; probe-units worst 15 ≤ 16 on city AND
   nordic; probe-all-tracks all seeded+loaded (benign favicon 404 only);
   tsc strict clean.
+
+### CLOSED (goal batch 11, 2026-12-20) — the base strip must be editable in
+### the ROAD TEXTURES panel (operator crop: "the road doesn't have any
+### texture that can be edited - but there's clearly a texture on it?")
+
+- **Ask:** opening a track for edit (city in the crop) shows ROAD TEXTURES
+  with an empty layer list while the ribbon visibly carries its texture —
+  the painted-layer kit only exposed the bands ON TOP of the base strip, so
+  a stock track had nothing to edit. The visible texture must be editable.
+- **Shipped:** a pinned `roadBase` record per doc (scale 0.25..4 tiling
+  multiplier, relief 0..2 normalScale multiplier, rough 0.1..2 roughness
+  multiplier; neutral = the shipped look, and the serializer OMITS the key
+  while neutral — the roadLayers omit-when-empty discipline). Shader side:
+  `uRoadBaseScale` scales the base textures' uv varyings together
+  (map/normal/roughness stay in register; the guards mirror uv_vertex's own
+  declarations) and `uRoadBaseRough` multiplies the base roughness BEFORE
+  the painted layers mix their own over it. Relief rides the per-frame
+  `setRoadBump` normalScale write (both multipliers land in one place —
+  three consumes normalScale as a per-MATERIAL uniform, so neither knob
+  can clobber the other). The record mirrors through
+  `mirrorRoadLayerUniforms` (mode-aware: edit doc in edit, track doc
+  elsewhere), so title/race read it too. Panel: a pinned BASE STRIP row
+  block above the layer list (always present, even with zero layers) + a
+  note pointing restyling at layers; editor hooks `roadBase`/`setRoadBase`;
+  the roadUniforms readout carries baseScale/baseRough/baseRelief.
+  Zero texture samplers — the 16-unit fragment budget is untouched.
+- **Verification:** tools/_diag-base.mjs 7/7 (the rows exist with an empty
+  layer list; setRoadBase moves the doc record + the live uniforms; the
+  record serialises and resets to an omitted key; evidence shot
+  evidence/goal-batch11/edit-road-textures.jpg); probe-boot errors [] (the
+  uv_vertex replacement composes over the wet kit's onBeforeCompile);
+  probe-units 15 ≤ 16; tsc strict clean.
+
+### TODO (operator 2026-12-20, post-batch-10 note) — shift-drag a spline
+### point changes the GROUND GAP locally (Y-axis like ctrl), terrain
+### untouched
+
+- **Ask:** in edit mode, holding shift while dragging a spline handle
+  should change the ground gap (the road-to-ground deck offset, Y-axis)
+  LOCALLY around the dragged point — the same axis the ctrl vertical drag
+  uses — without moving the terrain.
+- **Current state:** nodeEditor.ts onDown gives plain-left the XZ plane
+  drag and ctrl the vertical elevation drag (screen-dy scaled to world
+  metres at the node's camera distance, getPointElev/setPointElev hooks).
+  The ground gap is a per-doc SCALAR today (the S19 D3 viaduct kit:
+  DECK_TOP_OFFSET / setGroundGap, S18's mirror) applied globally — there is
+  no local gap control anywhere.
+- **Candidate shapes:** (a) a per-node gap-offset record with a smooth
+  arc-length falloff (the scenery-style band pattern), summed into the deck
+  offset; (b) an arc-length gap band (the road-layer pattern); (c) a blend
+  of both. Constraints: the terrain sampler stays untouched (fieldTerrain
+  heightAt keeps the ground; the deck = terrain + global gap + local
+  falloff); the viaduct census/pillar placement must follow the modified
+  deck; doc discipline = omit-when-neutral.
+- **Status:** OPEN (todo) — not scheduled.
