@@ -120,7 +120,7 @@ import { Chiptune } from './audio/chiptune';
 import { SONG_IDS } from './audio/songs';
 import { AudioMix } from './audio/mix';
 import { PauseMenu } from './ui/pauseMenu';
-import { EditPanels } from './ui/editPanels';
+import { EditPanels, type BandCtx } from './ui/editPanels';
 import { PointerViz } from './dev/pointerViz';
 import { Credits } from './ui/credits';
 import { GfxPanel } from './ui/gfxPanel'; // S26 (D16): the main-menu graphics panel
@@ -2243,6 +2243,52 @@ async function boot(): Promise<void> {
   /** Mirror the doc + live world into the Map panel (enterEdit, after a
    *  track patch, after reset, after loadDoc). Programmatic writes fire no
    *  events — no feedback loop with the panel handlers. */
+  /** Goal batch 3: the percent-band conversion context. The road Start/End
+   *  % rows map onto the spine length; the terrain Band low/high % rows map
+   *  onto the ground elevation range — a coarse grid of terrain heights
+   *  around the track (lowest → highest world Y, the same axis the terrain
+   *  shader's band blend reads). The doc keeps metres; only the rows speak
+   *  percent. Runs on the release-commits syncMapNow already fires on (each
+   *  also rebuilds the world), so the ~150 heightAt calls stay off the hot
+   *  path. */
+  const bandCtxNow = (): BandCtx => {
+    const def = spine.def;
+    const s = spine.samples;
+    const hw = def.terrainHalfWidth;
+    const terr = (mode === 'edit' && editDoc) ? editDoc.terrain : getTerrainModel();
+    let lo = Infinity;
+    let hi = -Infinity;
+    // Coarse grid: stride the spine + three laterals (centre + both corridor
+    // shoulders) so the range covers the visible terrain without sampling
+    // every mesh vertex.
+    const stride = Math.max(1, Math.floor(s.length / 48));
+    for (let i = 0; i < s.length; i += stride) {
+      const sm = s[i];
+      for (const lat of [-hw, 0, hw]) {
+        const x = sm.x + sm.sx * lat;
+        const z = sm.z + sm.sz * lat;
+        const h = terr.mode === 'field'
+          ? fieldTerrainHeight(x, z, def, lat, sm.bank, sm.elev)
+          : heightAt(x, z, def, lat, sm.bank, sm.elev);
+        if (h < lo) lo = h;
+        if (h > hi) hi = h;
+      }
+    }
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
+    // A flat track degenerates the percent axis: a ~1 m terrain span maps the
+    // metre-scale seeded bands (−50..60) to thousands of percent. Floor the
+    // span to a readable window centred on the terrain midpoint so band
+    // percentages stay near 0-100 on every track; elevation-varying tracks
+    // (span above the floor) keep the true lowest-to-highest terrain.
+    const MIN_SPAN = 130;
+    if (hi - lo < MIN_SPAN) {
+      const mid = (lo + hi) / 2;
+      lo = mid - MIN_SPAN / 2;
+      hi = mid + MIN_SPAN / 2;
+    }
+    return { spineLength: spine.length, elevLo: lo, elevHi: hi };
+  };
+
   const syncMapNow = (): void => {
     if (!editDoc) return;
     const def = spine.def;
@@ -2287,6 +2333,9 @@ async function boot(): Promise<void> {
       textureLayers: editDoc.textureLayers ?? [],
       // S26 (D14): the ROAD TEXTURES section mirrors the doc's road layers.
       roadLayers: editDoc.roadLayers ?? [],
+      // Goal batch 3: the percent-band conversion context (spine length +
+      // ground elevation range) the band rows map 0-100% onto.
+      bands: bandCtxNow(),
       // D8: the TRACK section's hybrid readout mirrors the doc's census +
       // the world pick (operator 2026-12-17).
       kit: {

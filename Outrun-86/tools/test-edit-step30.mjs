@@ -209,10 +209,14 @@ try {
       const row = sec.querySelector('[data-road-layer="1"]');
       out.controls = row ? [...row.querySelectorAll('[data-road]')].map((el) => el.getAttribute('data-road')) : [];
       out.options = row ? row.querySelector('[data-road="texture"]').options.length : 0;
+      // Goal batch 3: Start/End speak percent of the spine length — a 50%
+      // commit here must land half the spine (in metres) in the doc.
       const hi = row.querySelector('[data-road="sHigh"]');
-      hi.value = '321';
+      const spineLen = window.__outrun.spine.length;
+      hi.value = '50';
       hi.dispatchEvent(new Event('change', { bubbles: true }));
       out.docHigh = e.roadLayers()[1] ? e.roadLayers()[1].sHigh : -1;
+      out.expectHigh = Math.round(0.5 * spineLen * 100) / 100;
       row.querySelector('[data-road-remove]').dispatchEvent(new MouseEvent('click', { bubbles: true }));
       out.rowsAfter = sec.querySelectorAll('[data-road-layer]').length;
       out.docAfter = e.roadLayers().length;
@@ -223,7 +227,8 @@ try {
     assert(JSON.stringify(ui.controls) === JSON.stringify(['texture', 'opacity', 'sLow', 'sHigh', 'variation', 'blend'])
       && ui.options >= 12,
       `the row carries every control + the catalogue (${JSON.stringify(ui.controls)}, ${ui.options} options)`);
-    assert(ui.docHigh === 321, `the sHigh commit lands in the doc (${ui.docHigh})`);
+    assert(Math.abs(ui.docHigh - ui.expectHigh) < 0.01,
+      `the sHigh% commit lands in the doc as metres (${ui.docHigh} ≈ ${ui.expectHigh} = 50% of the spine)`);
     assert(ui.rowsAfter === 1 && ui.docAfter === 1,
       `Remove drops the row + the record (${ui.rowsAfter} rows, ${ui.docAfter} layers)`);
 

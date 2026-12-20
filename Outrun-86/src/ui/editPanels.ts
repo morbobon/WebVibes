@@ -195,6 +195,29 @@ export interface MapPanelHandlers {
   onRoadLayerRemove(i: number): void;
 }
 
+/** Goal batch 3 (operator 2026-12-20): the percent-band conversion context.
+ *  The doc keeps metres (byte-stable saves); the TEXTURES / ROAD TEXTURES
+ *  rows speak percent: the road Start/End rows map 0-100% onto the spine
+ *  length, the terrain Band low/high rows map 0-100% onto the ground
+ *  elevation range (lowest → highest terrain around the track). */
+export interface BandCtx {
+  /** Spine length in metres — the road Start/End % axis. */
+  spineLength: number;
+  /** Lowest terrain height around the track (metres above datum). */
+  elevLo: number;
+  /** Highest terrain height around the track (metres above datum). */
+  elevHi: number;
+}
+
+/** Goal batch 3: the percent ↔ axis-unit conversions for the band rows. The
+ *  display rounds to whole percent (the rows step 1); the write-back rounds
+ *  to the doc's 2-decimal metre grain (normalizeLayer/normalizeRoadLayer's
+ *  r2), so a typed percent survives the doc round-trip unchanged. */
+const pctOf = (lo: number, hi: number, v: number): number =>
+  hi === lo ? 0 : Math.round(((v - lo) / (hi - lo)) * 100);
+const unitsOf = (lo: number, hi: number, pct: number): number =>
+  Math.round((lo + (pct / 100) * (hi - lo)) * 100) / 100;
+
 /** State the Map panel mirrors from main (enterEdit sync + post-rebuild).
  *  graphics arrives defaults-merged (getGraphics() semantics); maxBankDeg is
  *  the rad clamp expressed in degrees for the slider; spawnMax = the last
@@ -229,6 +252,9 @@ export interface MapView {
   textureLayers: TextureLayer[];
   /** S26 (D14): the ROAD TEXTURES section mirrors the doc's road layers. */
   roadLayers: RoadLayer[];
+  /** Goal batch 3: the percent-band conversion context (spine length +
+   *  ground elevation range) the band rows map 0-100% onto. */
+  bands: BandCtx;
   /** D8: the TRACK section's hybrid readout — the doc's kit/cross census
    *  plus the picked kit piece's index (-1 = none). */
   kit: { pieces: number; crosses: number; sel: number };
@@ -367,10 +393,11 @@ export class EditPanels {
   // S24 (D13): the TEXTURES section's row builder — wireMapSections closes
   // over the section body + the handlers; syncMap re-invokes it with the
   // doc's layer list (add/remove rebuild, control commits update in place).
-  private rebuildTexRows: ((layers: TextureLayer[]) => void) | null = null;
+  // Goal batch 3: the builder also takes the percent-band conversion context.
+  private rebuildTexRows: ((layers: TextureLayer[], bands: BandCtx) => void) | null = null;
   /** S26 (D14): the ROAD TEXTURES row builder — wireMapSections closes over
    *  the handlers; syncMap re-invokes it with the doc's road-layer list. */
-  private rebuildRoadRows: ((layers: RoadLayer[]) => void) | null = null;
+  private rebuildRoadRows: ((layers: RoadLayer[], bands: BandCtx) => void) | null = null;
   // S10 (Editor panel): the map dropdown — built-ins + registered customs.
   private mapSelEl: HTMLSelectElement | null = null;
   private mapSelProvider: (() => string[]) | null = null;
@@ -1470,19 +1497,23 @@ export class EditPanels {
       // syncMap re-invokes it with the doc's layer list (add/remove rebuild,
       // control commits fire first — the rebuild lands after, no feedback
       // loop: programmatic writes fire no events).
-      this.rebuildTexRows = (layers: TextureLayer[]): void => {
+      this.rebuildTexRows = (layers: TextureLayer[], bands: BandCtx): void => {
         texListEl.innerHTML = layers.map((l, i) => {
           const opts = catalog.map((c) =>
             `<option value="${c.id}"${c.id === l.texture ? ' selected' : ''}>${c.name}</option>`).join('');
           const masks: [string, string][] = [['none', 'None'], ['noise', 'Noise'], ['hydrology', 'Hydrology']];
+          // Goal batch 3: the band rows speak percent of the ground elevation
+          // range (lowest → highest terrain around the track); the doc keeps
+          // metres above datum.
+          const bandTitle = 'Percent of the ground elevation range — 0% = the lowest terrain, 100% = the highest (the doc keeps metres above datum)';
           return `
           <div class="edit-tex-layer" data-tex-layer="${i}">
             <div class="edit-item-row"><span>Layer ${i + 1}</span>
               <select data-tex="texture">${opts}</select>
             </div>
             <div class="edit-item-row"><span>Opacity</span><input type="range" data-tex="opacity" min="0" max="1" step="0.05" value="${l.opacity}"></div>
-            <div class="edit-item-row"><span>Band low m</span><input type="number" data-tex="bandLow" step="1" value="${l.bandLow}"></div>
-            <div class="edit-item-row"><span>Band high m</span><input type="number" data-tex="bandHigh" step="1" value="${l.bandHigh}"></div>
+            <div class="edit-item-row"><span>Band low %</span><input type="number" data-tex="bandLow" min="0" max="100" step="1" value="${pctOf(bands.elevLo, bands.elevHi, l.bandLow)}" title="${bandTitle}"></div>
+            <div class="edit-item-row"><span>Band high %</span><input type="number" data-tex="bandHigh" min="0" max="100" step="1" value="${pctOf(bands.elevLo, bands.elevHi, l.bandHigh)}" title="${bandTitle}"></div>
             <div class="edit-item-row"><span>Variation</span><input type="range" data-tex="variation" min="0" max="1" step="0.05" value="${l.variation}"></div>
             <div class="edit-item-row"><span>Blend m</span><input type="range" data-tex="blend" min="0" max="20" step="0.5" value="${l.blend}"></div>
             <div class="edit-item-row"><span>Mask</span>
@@ -1500,9 +1531,15 @@ export class EditPanels {
             const key = (el as HTMLElement).getAttribute('data-tex')!;
             const ctrl = el as HTMLInputElement | HTMLSelectElement;
             ctrl.addEventListener('change', () => {
-              const v = ctrl instanceof HTMLSelectElement ? ctrl.value : Number(ctrl.value);
-              if (typeof v === 'number' && !Number.isFinite(v)) return; // empty/NaN: keep the current value
-              h.onTextureLayerChange(i, key, v);
+              if (ctrl instanceof HTMLSelectElement) { h.onTextureLayerChange(i, key, ctrl.value); return; }
+              const v = Number(ctrl.value);
+              if (!Number.isFinite(v)) return; // empty/NaN: keep the current value
+              // Goal batch 3: the band rows speak percent — convert to the
+              // doc's metres above datum before the commit.
+              const commit = (key === 'bandLow' || key === 'bandHigh')
+                ? unitsOf(bands.elevLo, bands.elevHi, v)
+                : v;
+              h.onTextureLayerChange(i, key, commit);
             });
           }
           (row.querySelector('[data-tex-remove]') as HTMLButtonElement)
@@ -1513,12 +1550,13 @@ export class EditPanels {
         // cap instead of silently refusing clicks.
         texAddBtn.disabled = layers.length >= TEX_LAYER_MAX;
       };
-      this.rebuildTexRows([]);
+      this.rebuildTexRows([], { spineLength: 1, elevLo: 0, elevHi: 1 });
     }
 
     // ── ROAD TEXTURES (S26 D14): the road-texture layer list — the terrain
     //    kit's road analogue; the band axis is the ARC LENGTH along the
-    //    spine (metres of track), not height. ──
+    //    spine, not height. Goal batch 3: the Start/End rows speak percent
+    //    of the spine length (the doc keeps arc-length metres). ──
     const roadBody = this.bodyEl('track', 'roads');
     if (roadBody) {
       roadBody.innerHTML = `
@@ -1526,7 +1564,7 @@ export class EditPanels {
         <div class="edit-item-row"><span>Layers</span>
           <button data-road-add title="Add a road-texture layer (blended by arc-length band)">Add</button>
         </div>
-        <div class="edit-item-note">Each layer blends its road texture over the base strip between two arc-length positions (metres of track from the spine start — the same way the ground layers blend by height, but along the length of the track). Variation wobbles the band edges with noise; blend softens the fall-off outside the range; the layer's roughness rides along (packed normal/roughness scans contribute). Visual only — wheel friction still reads the generator's surface zones.</div>`;
+        <div class="edit-item-note">Each layer blends its road texture over the base strip between two positions along the track — Start/End are percent of the spine length (0% = the spine start, 50% = the halfway point; the doc keeps arc-length metres). Variation wobbles the band edges with noise; blend softens the fall-off outside the range; the layer's roughness rides along (packed normal/roughness scans contribute). Visual only — wheel friction still reads the generator's surface zones.</div>`;
       const roadListEl = roadBody.querySelector('[data-road-list]') as HTMLElement;
       const roadAddBtn = roadBody.querySelector('[data-road-add]') as HTMLButtonElement;
       roadAddBtn.addEventListener('click', () => h.onRoadLayerAdd());
@@ -1534,18 +1572,21 @@ export class EditPanels {
       // Same no-feedback-loop contract as the ground rows: syncMap
       // re-invokes the builder with the doc's list; programmatic writes
       // fire no events.
-      this.rebuildRoadRows = (layers: RoadLayer[]): void => {
+      this.rebuildRoadRows = (layers: RoadLayer[], bands: BandCtx): void => {
         roadListEl.innerHTML = layers.map((l, i) => {
           const opts = catalog.map((c) =>
             `<option value="${c.id}"${c.id === l.texture ? ' selected' : ''}>${c.name}</option>`).join('');
+          // Goal batch 3: Start/End speak percent of the spine length; the
+          // doc keeps arc-length metres.
+          const bandTitle = 'Percent of the spine length — 0% = the spine start, 100% = the spine end (the doc keeps arc-length metres)';
           return `
           <div class="edit-tex-layer" data-road-layer="${i}">
             <div class="edit-item-row"><span>Layer ${i + 1}</span>
               <select data-road="texture">${opts}</select>
             </div>
             <div class="edit-item-row"><span>Opacity</span><input type="range" data-road="opacity" min="0" max="1" step="0.05" value="${l.opacity}"></div>
-            <div class="edit-item-row"><span>Start m</span><input type="number" data-road="sLow" step="1" value="${l.sLow}" title="Arc-length metres where the band starts (0 = the spine start)"></div>
-            <div class="edit-item-row"><span>End m</span><input type="number" data-road="sHigh" step="1" value="${l.sHigh}" title="Arc-length metres where the band ends"></div>
+            <div class="edit-item-row"><span>Start %</span><input type="number" data-road="sLow" min="0" max="100" step="1" value="${pctOf(0, bands.spineLength, l.sLow)}" title="${bandTitle}"></div>
+            <div class="edit-item-row"><span>End %</span><input type="number" data-road="sHigh" min="0" max="100" step="1" value="${pctOf(0, bands.spineLength, l.sHigh)}" title="${bandTitle}"></div>
             <div class="edit-item-row"><span>Variation</span><input type="range" data-road="variation" min="0" max="1" step="0.05" value="${l.variation}" title="Smooth-noise wobble on the band edges, as a fraction of the band width"></div>
             <div class="edit-item-row"><span>Blend m</span><input type="range" data-road="blend" min="0" max="50" step="0.5" value="${l.blend}" title="How softly the opacity falls to zero outside the band"></div>
             <div class="edit-item-row"><span></span>
@@ -1559,9 +1600,15 @@ export class EditPanels {
             const key = (el as HTMLElement).getAttribute('data-road')!;
             const ctrl = el as HTMLInputElement | HTMLSelectElement;
             ctrl.addEventListener('change', () => {
-              const v = ctrl instanceof HTMLSelectElement ? ctrl.value : Number(ctrl.value);
-              if (typeof v === 'number' && !Number.isFinite(v)) return; // empty/NaN: keep the current value
-              h.onRoadLayerChange(i, key, v);
+              if (ctrl instanceof HTMLSelectElement) { h.onRoadLayerChange(i, key, ctrl.value); return; }
+              const v = Number(ctrl.value);
+              if (!Number.isFinite(v)) return; // empty/NaN: keep the current value
+              // Goal batch 3: the Start/End rows speak percent — convert to
+              // the doc's arc-length metres before the commit.
+              const commit = (key === 'sLow' || key === 'sHigh')
+                ? unitsOf(0, bands.spineLength, v)
+                : v;
+              h.onRoadLayerChange(i, key, commit);
             });
           }
           (row.querySelector('[data-road-remove]') as HTMLButtonElement)
@@ -1571,7 +1618,7 @@ export class EditPanels {
         // Add button dies at the cap instead of silently refusing clicks.
         roadAddBtn.disabled = layers.length >= ROAD_LAYER_MAX;
       };
-      this.rebuildRoadRows([]);
+      this.rebuildRoadRows([], { spineLength: 1, elevLo: 0, elevHi: 1 });
     }
 
     // ── TRACK (S20 D7): the generator's knobs + presets + generate
@@ -1784,9 +1831,11 @@ export class EditPanels {
       (view.kit.sel >= 0 ? ` · sel #${view.kit.sel}` : '');
     // S24 (D13): the TEXTURES rows mirror the doc's layer list (the builder
     // is null when the section body was absent — the census fallback).
-    this.rebuildTexRows?.(view.textureLayers);
+    // Goal batch 3: the band rows map percent onto the view's conversion
+    // context (spine length + ground elevation range).
+    this.rebuildTexRows?.(view.textureLayers, view.bands);
     // S26 (D14): the ROAD TEXTURES rows mirror the doc's road layers.
-    this.rebuildRoadRows?.(view.roadLayers);
+    this.rebuildRoadRows?.(view.roadLayers, view.bands);
   }
 }
 
