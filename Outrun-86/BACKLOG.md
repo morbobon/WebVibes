@@ -634,3 +634,70 @@ the memory was correct, and the regression was found and fixed
   Probe: tools/_diag-roadphoto.mjs throttles the asphalt_02 fetch past the
   boot gate and asserts the built meshes re-bake (5/5).
 
+
+### CLOSED (goal batch 10, 2026-12-20) — texture-scale + dry/wet road-material
+### knobs, shadow triad, real cop nose lights, head-pool audit, lamp spike
+
+- **Ask (operator batch 10):** (1) scale sliders on the road textures;
+  (2) intensity sliders for the material values — bump/gloss/diffuse, dry and
+  wet separately; (3) a range/quality/softness knob set for the item/car/
+  traffic shadows; (4) proper front lights for ALL opponents and cops ("don't
+  use fake geometry"); (5) audit every traffic car's fake front-light ground
+  beam for placement ("some sit under the car"); (6) SPIKE: cars whose meshes
+  don't mark their lamps get front/back fallback lights, rendered from the
+  front with the positions marked by edit-only white spheres, then evaluate.
+- **Shipped (1–3):** per-layer `scale` record key on RoadLayer (0.25..4,
+  normalize + omit-when-empty doc discipline) with a Scale row in the editor
+  ROAD TEXTURES panel, packed into the shared layer uniform c.z (shader
+  tileM = uRoadTileM · C.z). GRAPHICS panel gains a ROAD MATERIAL group — six
+  sliders (bump/gloss/diffuse × dry/wet, 0..2, neutral 1) over a new
+  `RoadMatSave` block: gloss + diffuse ride the shared `uRoadMaterial` vec4
+  and the shader blends dry→wet by `gWRain`; bump blends CPU-side
+  (`setRoadBump`) over the cached materials' `normalScale`
+  (`userData.roadBumpBase`). Shadow triad `shadowRange` (16..128 m frustum
+  half-extent → `sky.setShadowRange`, clamp 8..200), `shadowRes` (512..4096
+  step 512), `shadowSoft` (0..8 PCF radius) in GfxSave — the tier ladder
+  seeds them, but boot passes `applyTier(pref, seedShadows = false)` so saved
+  knob values survive reloads (an explicit tier change re-seeds).
+- **Shipped (4):** the cruisers carry a real per-unit `THREE.SpotLight` nose
+  rig (`police.ts attachHeadlight`: local −Z nose, target 14 m ahead + low,
+  Spot not Point per the rivals round-5 rule) gated by the same
+  `moodLightsOn` window as the hero/rival fleets (`MostWanted.setLightsOn`,
+  main's applyMood + the race-start gate); mid-race spawns read the flag at
+  build. Rivals already rode real Spots (round 5) — verified, no change.
+  Evidence: `tools/_diag-police.mjs` census 3/3 (every live cruiser carries
+  + lights its Spot under the night gate).
+- **Shipped (5):** the audit (`editor.poolPlacement` + the new
+  `editor.rivalPoolPlacement` mirror) found the traffic pool's TRAILING RIM
+  riding 1.32 m OVER the nose uniformly across all 17 variants (centre 4.5 ×
+  z-radius 3.6 vs the 2.2 m template half-length). Fix: centre 4.9 × radius
+  2.6 → rim 2.3 (0.1 m clear), bright core kept in the old throw zone
+  (1.8..3.6 m past the nose). Rivals (rim 1.05 m under): centre 4.2 → 5.4,
+  scale unchanged → rim 2.4 vs the 2.25 m nose. Re-audit: traffic worst gap
+  +0.07, rivals +0.15, 0 errors. LOGGED, out of scope: the HERO pool's rim
+  still sits 0.7 m under its nose — an operator-approved read from rounds
+  3–6, deliberately untouched.
+- **Spike (6):** `src/cars/lampSpike.ts` — `lampCensus()` classifies every
+  bank unit by the fleets' own lens rules (lens tag OR optics/headlight/
+  taillight material name, alphaadd housings excluded) and splits the marked
+  triangles head/tail at the ±0.8 m split plane; `buildLampSheet()` +
+  `renderSheetToDataURL()` render a 5×4 tiled front contact sheet (per-car
+  nose-aware framing, label band per tile) with white spheres on the inferred
+  lamp spots. Result: 8/20 marked (the six pack GLBs + the two rivals), 12
+  unmarked (the eleven `traffic_*_nonwreck` pack bodies + the police Gallo);
+  the inferred spots read plausibly seated in the bumper corners on the
+  sedans, slightly outboard on the wide pickups. The sheet is a detached
+  diagnostic scene (never rides the live world) — that throwaway render is
+  the "edit-mode only" read. Evidence:
+  evidence/goal-batch10/lamp-sheet.jpg + mw-night-chase.jpg (night rig; the
+  cruisers converge from BEHIND a parked player so the chase cam never frames
+  their cones — the census is the police proof). Fallback-light SHIPPING
+  awaits the operator's evaluation of the sheet.
+- **Verification:** tools/_diag-knobs.mjs 15/15 (panel DOM: 6 ROAD MATERIAL
+  + shadow triad sliders; setGfx shadow triad echoes the live sky rig;
+  setRoadMat moves uRoadMaterial; setRoadLayer scale rides c.z; reload keeps
+  every knob — the tier seed must not clobber); _diag-pool both legs;
+  _diag-police 3/3; _diag-lamps census + sheet; _diag-roadphoto 5/5 (batch-9
+  regression); probe-boot errors []; probe-units worst 15 ≤ 16 on city AND
+  nordic; probe-all-tracks all seeded+loaded (benign favicon 404 only);
+  tsc strict clean.

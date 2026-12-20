@@ -1639,6 +1639,7 @@ export class EditPanels {
             <div class="edit-item-row"><span>End %</span><input type="number" data-road="sHigh" min="0" max="100" step="1" value="${pctOf(0, bands.spineLength, l.sHigh)}" title="${bandTitle}"></div>
             <div class="edit-item-row"><span>Variation</span><input type="range" data-road="variation" min="0" max="4" step="0.05" value="${l.variation}" title="Smooth-noise wobble on the band edges, as a fraction of the band width (goal batch 5: raised to 4 — above 1 the edge wanders further than the band is wide)"></div>
             <div class="edit-item-row"><span>Blend m</span><input type="range" data-road="blend" min="0" max="50" step="0.5" value="${l.blend}" title="How softly the opacity falls to zero outside the band"></div>
+            <div class="edit-item-row"><span>Scale</span><input type="range" data-road="scale" min="0.25" max="4" step="0.05" value="${l.scale}" title="Texture scale — multiplier on the shared 6 m photo tile (0.25 = coarse 24 m grain, 4 = fine 1.5 m grain)"></div>
             <div class="edit-item-row"><span>Mask</span>
               <select data-road="mask">${roadMasks.map(([v, label]) =>
                 `<option value="${v}"${l.mask === v ? ' selected' : ''}>${label}</option>`).join('')}</select>

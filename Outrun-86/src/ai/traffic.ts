@@ -441,7 +441,14 @@ const civContactMat = makeCarContactMaterial(0.66);
 // moodLightsOn mood main.ts runs for the hero + rivals. Additive peak stays
 // under the pinned bloom threshold: the pools tint the ribbon, never bloom.
 const civHeadPoolMat = makeHeadPoolMaterial(0xf2dcae, 0.5);
-const _headPoolScale = new THREE.Vector3(1.5, 1, 3.6);
+// Goal batch 10 audit (operator: "some sit under the car"): the pool's
+// TRAILING RIM must clear the nose — the template's 4.4 m span puts it at
+// 2.2 m, and the old hang (centre 4.5 × radius 3.6) rode the rim 1.3 m
+// OVER the front bodywork (probe: uniform −1.32 gap across all 17
+// variants). Centre 4.9 × radius 2.6 lands the rim at 2.3 (0.1 m clear
+// of the bumper) and keeps the bright core (r ≤ 0.35 → 3.99..5.81) in
+// the old beam-throw zone, 1.8..3.6 m past the nose.
+const _headPoolScale = new THREE.Vector3(1.5, 1, 2.6);
 for (const g of [civWheelGeo, civRimGeo, civTrimGeo]) g.userData.shared = true;
 for (const m of [civRubberMat, civRimMat, civChromeMat, civGlassMat, civHeadMat, civTailMatDim, civTailMatBright]) m.userData.shared = true;
 for (const m of [civHeadMat, civTailMatDim, civTailMatBright]) applyLensShade(m);
@@ -1205,8 +1212,10 @@ export class TrafficFleet {
     this.shadowInst!.setMatrixAt(i, _mShadow);
     // Head pool ahead of the nose: same hang as the contact disc (flat to the
     // chassis quaternion so banked corners keep the pool on the surface).
+    // Goal batch 10: the centre sits 4.9 m out (the rim — centre − radius —
+    // clears the 2.2 m nose; see the _headPoolScale comment).
     if (this.headPoolOn && this.headPoolInst) {
-      _off.set(0, 0.08, -4.5).applyQuaternion(_qBase);
+      _off.set(0, 0.08, -4.9).applyQuaternion(_qBase);
       _p.set(x + _off.x, y + _off.y, z + _off.z);
       _mShadow.compose(_p, _qBase, _headPoolScale);
       this.headPoolInst.setMatrixAt(i, _mShadow);
@@ -1444,6 +1453,41 @@ export class TrafficFleet {
       radius: this.glb ? (this.glbWheelR[this.variantOf[i]] ?? 0.32) : 0.32,
       s: c.s, dir: c.dir, lateral: c.lateral,
     }));
+  }
+
+  /** Goal batch 10 audit (operator: "check all traffic cars' fake front-light
+   *  ground beams for placement — some sit under the car"): decompose the
+   *  LIVE head-pool instance matrix against the civvy's chassis pose.
+   *  `fwd` = the pool centre's offset along the chassis forward (local −Z
+   *  nose; the travel heading the render pose carries), `rim` = the pool's
+   *  trailing rim along the same axis (centre − the ellipse's z radius),
+   *  `gap` = rim − the nose (the template half-length 2.2): a NEGATIVE gap
+   *  is the "under the car" read — the pool's faint rim rides over the
+   *  bodywork instead of starting at the bumper. Debug hook — allocates. */
+  poolPlacementProbe(): {
+    i: number; variant: string; dir: 1 | -1; fwd: number; rim: number; gap: number;
+  }[] {
+    const out: { i: number; variant: string; dir: 1 | -1; fwd: number; rim: number; gap: number }[] = [];
+    if (!this.headPoolInst) return out;
+    const pm = new THREE.Matrix4();
+    const pp = new THREE.Vector3(), pq = new THREE.Quaternion(), ps = new THREE.Vector3();
+    const cp = new THREE.Vector3(), cq = new THREE.Quaternion();
+    const fwd = new THREE.Vector3();
+    for (let i = 0; i < this.civilians.length; i++) {
+      const c = this.civilians[i];
+      // The render-pose read at alpha 1 (the current sim pose) — the same
+      // hang place() composes from, one frame stale at worst.
+      c.veh.renderPose(1, cp, cq);
+      this.headPoolInst.getMatrixAt(i, pm);
+      pm.decompose(pp, pq, ps);
+      fwd.set(0, 0, -1).applyQuaternion(cq);
+      const f = pp.clone().sub(cp).dot(fwd);
+      out.push({
+        i, variant: this.variantName(i), dir: c.dir,
+        fwd: f, rim: f - ps.z, gap: f - ps.z - 2.2,
+      });
+    }
+    return out;
   }
 
   /** S25 (D14) probe: GLB spin-wheel instancing census (debug hook).

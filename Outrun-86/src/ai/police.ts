@@ -116,6 +116,10 @@ export class PoliceDirector {
   });
   private readonly blockSpots: number[] = [];
   private strobePhase = 0;
+  /** Goal batch 10: the nose-light mood gate state (setLightsOn). Spawns
+   *  read it at build; the flag persists across heat changes so a re-spawn
+   *  mid-pursuit keeps the night read. */
+  private lightsOn = false;
 
   /** Week 11 accessibility: CVD-safe strobe hues (meta-save setting). */
   setStrobePalette(colorblind: boolean): void { applyStrobePalette(this.mats, colorblind); }
@@ -578,7 +582,7 @@ export class PoliceDirector {
       // spin rims in userData.wheelMeshes; the tyre radius is the spin rate.
       const g = buildCruiserMesh(this.mats);
       g.userData.wheelR = 0.34;
-      return g;
+      return this.attachHeadlight(g);
     }
     const group = new THREE.Group();
     for (const e of unit.meshes) group.add(new THREE.Mesh(e.geo, e.mat));
@@ -616,7 +620,56 @@ export class PoliceDirector {
     const blue = new THREE.Mesh(getStrobeGeo(), this.mats.blue);
     blue.position.set(0.3, roofY + 0.11, barZ);
     group.add(housing, red, blue);
+    return this.attachHeadlight(group);
+  }
+
+  /** Goal batch 10 (operator: "all opponents and cops get proper front
+   *  (point) lights, don't use fake geometry"): a nose-mounted spot cone
+   *  rides the cruiser GROUP — the chassis transform (placeUnit for chase
+   *  units, the fixed spawn pose for roadblocks) carries it, and local −Z
+   *  is the nose (the template-space convention). Spot, not point: the
+   *  rivals.ts round-5 rule — an omnidirectional point at the nose floods
+   *  the cruiser's OWN rear deck from inside. The mood gate (setLightsOn)
+   *  owns visible + intensity; the build applies the CURRENT gate so a
+   *  mid-race spawn reads correctly. */
+  private attachHeadlight(group: THREE.Group): THREE.Group {
+    const hl = new THREE.SpotLight(0xffe9c4, 0, 50, 0.36, 0.35, 1.25);
+    hl.visible = false;
+    hl.position.set(0, 0.8, -2.5); // past the gallo's 4.74 m nose
+    const lt = new THREE.Object3D();
+    // Target far ahead + slightly low so the cone lands on the road past the
+    // bodywork (the rivals.ts place() recipe, in group-local space).
+    lt.position.set(0, -0.5, -14);
+    hl.target = lt;
+    group.add(hl, lt);
+    group.userData.headLight = hl;
+    if (this.lightsOn) { hl.visible = true; hl.intensity = 90; }
     return group;
+  }
+
+  /** Goal batch 10: the cruiser nose-light mood gate — the same night/
+   *  twilight window as the hero/rival rigs (main.ts applyMood). Spawns
+   *  mid-race read the flag at build (attachHeadlight). */
+  setLightsOn(on: boolean): void {
+    this.lightsOn = on;
+    for (const u of this.units) {
+      const hl = u.group.userData.headLight as THREE.SpotLight | undefined;
+      if (hl) { hl.visible = on; hl.intensity = on ? 90 : 0; }
+    }
+  }
+
+  /** Goal batch 10 evidence probe: the nose-light rig census — how many
+   *  live cruisers exist, how many carry a REAL SpotLight on the group (the
+   *  operator's "don't use fake geometry" rule), and how many the mood gate
+   *  currently lights. Debug hook — allocates. */
+  lightsCensus(): { units: number; withSpot: number; lit: number } {
+    let withSpot = 0, lit = 0;
+    for (const u of this.units) {
+      const hl = u.group.userData.headLight as THREE.SpotLight | undefined;
+      if (hl && hl.isSpotLight) withSpot++;
+      if (hl && hl.visible && hl.intensity > 0) lit++;
+    }
+    return { units: this.units.length, withSpot, lit };
   }
 
   private spawnChase(idx: number): void {

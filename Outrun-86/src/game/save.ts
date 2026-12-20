@@ -45,6 +45,26 @@ export interface GfxSave {
   ao: boolean;
   /** Lens flare on/off. */
   flare: boolean;
+  /** Goal batch 10: the shadow-casting key's frustum half-extent in metres
+   *  (16..128, default 64) — the coverage range of every item/car/traffic
+   *  shadow. Larger = more coverage, fewer texels per metre. */
+  shadowRange: number;
+  /** Goal batch 10: shadow-map resolution (512..4096, step 512) — the
+   *  quality knob. The tier ladder seeds it; the slider overrides. */
+  shadowRes: number;
+  /** Goal batch 10: PCF penumbra radius in shadow-map texels (0..8) — the
+   *  softness knob. */
+  shadowSoft: number;
+}
+
+/** Goal batch 10: the road-material intensity knobs — bump / glossiness /
+ *  diffuse with SEPARATE dry and wet numbers (the wet pair blends in under
+ *  rain). Neutral = 1; gloss divides roughness (higher = glossier),
+ *  diffuse multiplies the albedo, bump scales the normal map. */
+export interface RoadMatSave {
+  bumpDry: number; bumpWet: number;
+  glossDry: number; glossWet: number;
+  diffDry: number; diffWet: number;
 }
 
 export interface SettingsSave {
@@ -89,6 +109,8 @@ export interface SettingsSave {
   /** S26d: how the car paint answers the environment (carFill.ts) —
    *  matte / sky (mood IBL) / live (probe map) / mirror (live ×2.2). */
   reflections: CarReflectionVariant;
+  /** Goal batch 10: the road-material intensity knobs (see RoadMatSave). */
+  roadMat: RoadMatSave;
 }
 
 export interface SaveData {
@@ -120,7 +142,17 @@ export const DEFAULT_SETTINGS: SettingsSave = {
   // The GLOBAL mirror of GRAPHICS_DEFAULTS (main.ts) — a fresh save's live
   // state equals "what the game already does", the same contract the doc
   // block ships under.
-  gfx: { exposure: 1.27, bloomStrength: 0.24, ssr: 0.45, haze: 1, aoScale: 1, ao: true, flare: true },
+  gfx: {
+    exposure: 1.27, bloomStrength: 0.24, ssr: 0.45, haze: 1, aoScale: 1, ao: true, flare: true,
+    // Goal batch 10: the shadow knobs' neutrals — the tier ladder's Medium
+    // baseline (2048², ±64 m, sharp PCF 1).
+    shadowRange: 64, shadowRes: 2048, shadowSoft: 1,
+  },
+  // Goal batch 10: the material knobs start neutral (what the game already
+  // did before the sliders existed).
+  roadMat: {
+    bumpDry: 1, bumpWet: 1, glossDry: 1, glossWet: 1, diffDry: 1, diffWet: 1,
+  },
 };
 
 /** The gfx block's parse bounds (generous — the apply path clamps to the
@@ -128,6 +160,9 @@ export const DEFAULT_SETTINGS: SettingsSave = {
 const GFX_NUM_BOUNDS: Record<string, [number, number]> = {
   exposure: [0.2, 2.5], bloomStrength: [0, 1.5], ssr: [0, 1],
   haze: [0, 1], aoScale: [0.25, 1],
+  // Goal batch 10: the shadow knobs (the UI's own ranges; the save only
+  // rejects non-finite garbage).
+  shadowRange: [16, 128], shadowRes: [512, 4096], shadowSoft: [0, 8],
 };
 
 function parseGfx(raw: unknown): GfxSave {
@@ -143,6 +178,25 @@ function parseGfx(raw: unknown): GfxSave {
     exposure: n('exposure'), bloomStrength: n('bloomStrength'),
     ssr: n('ssr'), haze: n('haze'), aoScale: n('aoScale'),
     ao: g.ao !== false, flare: g.flare !== false,
+    shadowRange: n('shadowRange'), shadowRes: n('shadowRes'),
+    shadowSoft: n('shadowSoft'),
+  };
+}
+
+/** Goal batch 10: the road-material knobs' parse — every field 0..2,
+ *  neutral 1; garbage falls back per field. */
+function parseRoadMat(raw: unknown): RoadMatSave {
+  const r = (raw ?? {}) as Partial<Record<keyof RoadMatSave, unknown>>;
+  const d = DEFAULT_SETTINGS.roadMat;
+  const n = (k: keyof RoadMatSave): number => {
+    const v = r[k];
+    if (typeof v !== 'number' || !Number.isFinite(v)) return d[k];
+    return Math.min(2, Math.max(0, v));
+  };
+  return {
+    bumpDry: n('bumpDry'), bumpWet: n('bumpWet'),
+    glossDry: n('glossDry'), glossWet: n('glossWet'),
+    diffDry: n('diffDry'), diffWet: n('diffWet'),
   };
 }
 
@@ -182,6 +236,7 @@ export function loadSave(): SaveData {
         car: s?.car === 'audi' ? 'audi' : 'porsche',
         handling: s?.handling === 'simulation' ? 'simulation' : 'arcade',
         gfx: parseGfx(s?.gfx),
+        roadMat: parseRoadMat(s?.roadMat),
         reflections: s?.reflections === 'matte' || s?.reflections === 'sky'
           || s?.reflections === 'mirror' ? s.reflections : 'live',
       },

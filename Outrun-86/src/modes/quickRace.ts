@@ -49,6 +49,9 @@ export interface RaceFleet {
   /** S25 (D14, AI fleets only): per-rival wheel spin state (debug hook —
    *  allocates, never per-frame); remote fleets ignore it. */
   wheelSpinProbe?(): { spin: number; speed: number; radius: number }[];
+  /** Goal batch 10 (AI fleets only): the head-pool placement audit (mirror
+   *  of TrafficFleet.poolPlacementProbe); remote fleets ignore it. */
+  poolPlacementProbe?(): { i: number; name: string; fwd: number; rim: number; gap: number }[];
 }
 
 export class QuickRace {
@@ -119,6 +122,10 @@ export class QuickRace {
 
   /** S25 (D14) wheel-spin passthrough (AI fleets only; RemoteFleet → null). */
   get rivalWheelSpin() { return this.fleet.wheelSpinProbe?.() ?? null; }
+
+  /** Goal batch 10 head-pool placement passthrough (AI fleets only;
+   *  RemoteFleet → null). */
+  get rivalPoolPlacement() { return this.fleet.poolPlacementProbe?.() ?? null; }
 
   /** M3 (metro soak): worst rival |lateral| (measured racing line); -1 for
    *  remote fleets (no local rivals to census). */

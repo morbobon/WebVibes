@@ -28,5 +28,11 @@ export class MostWanted {
   render(alpha: number): void { this.director.render(alpha); }
   /** Week 11 accessibility passthrough (CVD-safe strobe hues). */
   setStrobePalette(colorblind: boolean): void { this.director.setStrobePalette(colorblind); }
+  /** Goal batch 10 passthrough: the cruiser nose-light mood gate (main's
+   *  applyMood + the race-start gate ride the same window as the hero and
+   *  the rival fleet). */
+  setLightsOn(on: boolean): void { this.director.setLightsOn(on); }
+  /** Goal batch 10 evidence passthrough: the nose-light rig census. */
+  get policeLights() { return this.director.lightsCensus(); }
   dispose(): void { this.director.dispose(); }
 }

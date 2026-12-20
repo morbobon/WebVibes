@@ -623,6 +623,21 @@ export class SkyRig {
     this.sun.shadow.radius = r;
   }
 
+  /**
+   * Goal batch 10: the shadow RANGE — the key's ortho frustum half-extent in
+   * metres (the coverage box every item/car/traffic shadow must land in).
+   * Larger = wider coverage at the same map size = coarser texels per metre;
+   * the ±64 default is the phase-11/draw-distance compromise the operator
+   * signed off on 2026-12-14.
+   */
+  setShadowRange(halfM: number): void {
+    const h = THREE.MathUtils.clamp(halfM, 8, 200);
+    const sc = this.sun.shadow.camera;
+    if (sc.left === -h) return;
+    sc.left = -h; sc.right = h; sc.top = h; sc.bottom = -h;
+    sc.updateProjectionMatrix();
+  }
+
   /** S26f: the live PCF radius (test readback). */
   get shadowRadius(): number { return this.sun.shadow.radius; }
 

@@ -14,17 +14,22 @@
 // save and re-push applyGlobalGfx — "have it work accordingly" is the hook
 // contract, not the panel's.
 
-import type { GfxSave, TierPref } from '../game/save';
+import type { GfxSave, RoadMatSave, TierPref } from '../game/save';
 
 export interface GfxPanelHooks {
   getTier(): TierPref;
   setTier(t: TierPref): void;
   getGfx(): GfxSave;
   setGfx<K extends keyof GfxSave>(k: K, v: GfxSave[K]): void;
+  /** Goal batch 10: the road-material intensity block (dry/wet bump, gloss,
+   *  diffuse) — the ROAD MATERIAL group's six sliders. */
+  getRoadMat(): RoadMatSave;
+  setRoadMat<K extends keyof RoadMatSave>(k: K, v: RoadMatSave[K]): void;
 }
 
 interface SliderDef {
-  key: 'exposure' | 'bloomStrength' | 'ssr' | 'haze' | 'aoScale';
+  key: 'exposure' | 'bloomStrength' | 'ssr' | 'haze' | 'aoScale'
+    | 'shadowRange' | 'shadowRes' | 'shadowSoft';
   label: string;
   min: number; max: number; step: number;
   /** What the slider buys — the note text under the row. */
@@ -37,10 +42,28 @@ const SLIDERS: SliderDef[] = [
   { key: 'ssr', label: 'Reflections', min: 0, max: 1, step: 0.01, hint: '' },
   { key: 'haze', label: 'Haze', min: 0, max: 1, step: 0.01, hint: '' },
   { key: 'aoScale', label: 'AO detail', min: 0.25, max: 1, step: 0.01, hint: '' },
+  // Goal batch 10: the shadow rig's three knobs — range (the frustum half-
+  // extent in metres), quality (map resolution) and softness (PCF radius).
+  { key: 'shadowRange', label: 'Shadow range', min: 16, max: 128, step: 1, hint: '' },
+  { key: 'shadowRes', label: 'Shadow quality', min: 512, max: 4096, step: 512, hint: '' },
+  { key: 'shadowSoft', label: 'Shadow softness', min: 0, max: 8, step: 0.1, hint: '' },
 ];
 
 const TIERS: [TierPref, string][] = [
   ['auto', 'AUTO'], ['low', 'LOW'], ['medium', 'MEDIUM'], ['high', 'HIGH'], ['ultra', 'ULTRA'],
+];
+
+// Goal batch 10: the ROAD MATERIAL group — bump / glossiness / diffuse with
+// SEPARATE dry and wet numbers (the wet pair blends in under rain). All six
+// are 0..2 multipliers, neutral 1. Gloss divides roughness (higher =
+// glossier), diffuse multiplies the albedo, bump scales the normal map.
+const ROAD_MAT_SLIDERS: { key: keyof RoadMatSave; label: string }[] = [
+  { key: 'bumpDry', label: 'Bump · dry' },
+  { key: 'bumpWet', label: 'Bump · wet' },
+  { key: 'glossDry', label: 'Gloss · dry' },
+  { key: 'glossWet', label: 'Gloss · wet' },
+  { key: 'diffDry', label: 'Diffuse · dry' },
+  { key: 'diffWet', label: 'Diffuse · wet' },
 ];
 
 export class GfxPanel {
@@ -50,6 +73,8 @@ export class GfxPanel {
   private readonly hooks: GfxPanelHooks;
   private readonly tierSel: HTMLSelectElement;
   private readonly ctrls = new Map<string, HTMLInputElement>();
+  /** Goal batch 10: the ROAD MATERIAL group's six sliders (data-rm). */
+  private readonly rmCtrls = new Map<keyof RoadMatSave, HTMLInputElement>();
 
   /** Notified whenever the panel opens/closes so the title can gate its keys. */
   setOpenListener(fn: (open: boolean) => void): void { this.onOpenChange = fn; }
@@ -72,6 +97,11 @@ export class GfxPanel {
         <div class="set-row"><label>${s.label}</label>
           <input type="range" data-g="${s.key}" min="${s.min}" max="${s.max}" step="${s.step}">
           <output data-g-out="${s.key}"></output></div>`).join('')}
+        <div class="gfx-note" style="margin-top:10px">ROAD MATERIAL — bump / glossiness / diffuse intensity, dry and wet separately (the wet pair blends in under rain). Neutral = 1.</div>
+        ${ROAD_MAT_SLIDERS.map((s) => `
+        <div class="set-row"><label>${s.label}</label>
+          <input type="range" data-rm="${s.key}" min="0" max="2" step="0.01">
+          <output data-rm-out="${s.key}"></output></div>`).join('')}
         <div class="set-row"><label>Ambient occlusion</label>
           <input type="checkbox" data-g="ao"><span></span></div>
         <div class="set-row"><label>Lens flare</label>
@@ -90,6 +120,15 @@ export class GfxPanel {
       el.addEventListener('input', () => {
         this.hooks.setGfx(s.key, Number(el.value));
         this.syncOut(s.key);
+      });
+    }
+    // Goal batch 10: the ROAD MATERIAL group's six sliders (data-rm).
+    for (const s of ROAD_MAT_SLIDERS) {
+      const el = this.root.querySelector(`[data-rm="${s.key}"]`) as HTMLInputElement;
+      this.rmCtrls.set(s.key, el);
+      el.addEventListener('input', () => {
+        this.hooks.setRoadMat(s.key, Number(el.value));
+        this.syncRmOut(s.key);
       });
     }
     for (const key of ['ao', 'flare'] as const) {
@@ -122,6 +161,13 @@ export class GfxPanel {
     if (el && out) out.textContent = Number(el.value).toFixed(2);
   }
 
+  /** Goal batch 10: the ROAD MATERIAL group's readout. */
+  private syncRmOut(key: keyof RoadMatSave): void {
+    const el = this.rmCtrls.get(key);
+    const out = this.root.querySelector(`[data-rm-out="${key}"]`);
+    if (el && out) out.textContent = Number(el.value).toFixed(2);
+  }
+
   /** Mirror the stored state into the controls (open + external changes). */
   sync(): void {
     this.tierSel.value = this.hooks.getTier();
@@ -130,6 +176,13 @@ export class GfxPanel {
       const el = this.ctrls.get(s.key)!;
       el.value = String(g[s.key]);
       this.syncOut(s.key);
+    }
+    // Goal batch 10: the ROAD MATERIAL group mirrors the saved block.
+    const rm = this.hooks.getRoadMat();
+    for (const s of ROAD_MAT_SLIDERS) {
+      const el = this.rmCtrls.get(s.key)!;
+      el.value = String(rm[s.key]);
+      this.syncRmOut(s.key);
     }
     (this.ctrls.get('ao') as HTMLInputElement).checked = g.ao;
     (this.ctrls.get('flare') as HTMLInputElement).checked = g.flare;

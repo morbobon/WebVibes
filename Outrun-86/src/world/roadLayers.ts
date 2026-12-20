@@ -52,6 +52,10 @@ export interface RoadLayer {
   /** 0..1 — the noise mask's alpha gain: 0 = all black (masked out),
    *  1 = the full patchiness. */
   maskOpacity: number;
+  /** Goal batch 10: the layer's texture SCALE — a multiplier on the shared
+   *  6 m photo tile (0.25 = 24 m per tile, coarse; 4 = 1.5 m, fine grain).
+   *  The shader divides the ribbon metres by 6 × scale per layer. */
+  scale: number;
 }
 
 /** Goal batch 5: the mask mode id packed into the B uniform's y slot (the
@@ -145,6 +149,8 @@ export function normalizeRoadLayer(raw: Partial<RoadLayer>): RoadLayer {
     mask,
     maskScale: isNum(raw.maskScale) ? clamp(raw.maskScale, 0, 1) : 0.25,
     maskOpacity: isNum(raw.maskOpacity) ? clamp(raw.maskOpacity, 0, 1) : 1,
+    // Goal batch 10: the per-layer texture scale (multiplier on the 6 m tile).
+    scale: isNum(raw.scale) ? clamp(raw.scale, 0.25, 4) : 1,
   };
 }
 
@@ -238,9 +244,10 @@ export const roadLayerUniforms = {
   a: { value: Array.from({ length: ROAD_LAYER_MAX }, v4) },
   /** x blend · y mask mode (0 none / 1 noise) · z normal G flip (1 = DirectX) · w spare */
   b: { value: Array.from({ length: ROAD_LAYER_MAX }, v4) },
-  /** Goal batch 5: x maskScale · y maskOpacity (z,w spare) — the terrain
-   *  kit's c packing. A uniform vec4 array costs no texture unit, so the
-   *  16-unit fragment budget (ROAD_LAYER_MAX's cap) is untouched. */
+  /** x maskScale · y maskOpacity · z texture-scale multiplier (goal batch 10)
+   *  · w spare — the terrain kit's c packing. A uniform vec4 array costs no
+   *  texture unit, so the 16-unit fragment budget (ROAD_LAYER_MAX's cap) is
+   *  untouched. */
   c: { value: Array.from({ length: ROAD_LAYER_MAX }, v4) },
   /** Metres of arc length per ribbon-uv.y unit (length / tileCount). */
   sPerV: { value: 24 },
@@ -254,6 +261,13 @@ export const roadLayerUniforms = {
    *  material (base strip + painted layers) with them. Uniform vec2 — zero
    *  texture samplers, the 16-unit fragment budget is untouched. */
   wx: { value: new THREE.Vector2(0, 0) },
+  /** Goal batch 10: the material-intensity knobs — x gloss·dry, y gloss·wet,
+   *  z diffuse·dry, w diffuse·wet (bump rides normalScale on the CPU side).
+   *  main.ts writes these from the saved settings; the shader blends dry→wet
+   *  by the live rain level (gWRain), so a dry ribbon never wears the wet
+   *  numbers. Gloss divides roughness (higher = glossier); diffuse multiplies
+   *  the albedo. Neutral = 1. */
+  mat: { value: new THREE.Vector4(1, 1, 1, 1) },
 };
 
 /** Write one layer list into the shared uniforms — every linked road program
@@ -268,7 +282,8 @@ export function applyRoadLayers(layers: RoadLayer[]): void {
     if (l) {
       roadLayerUniforms.a.value[i].set(l.opacity, l.sLow, l.sHigh, l.variation);
       roadLayerUniforms.b.value[i].set(l.blend, MASK_MODE[l.mask], entry?.nflip ?? 0, 0);
-      roadLayerUniforms.c.value[i].set(l.maskScale, l.maskOpacity, 0, 0);
+      // Goal batch 10: C.z carries the per-layer texture-scale multiplier.
+      roadLayerUniforms.c.value[i].set(l.maskScale, l.maskOpacity, l.scale, 0);
     } else {
       roadLayerUniforms.a.value[i].set(0, 0, 0, 0);
       roadLayerUniforms.b.value[i].set(0, 0, 0, 0);

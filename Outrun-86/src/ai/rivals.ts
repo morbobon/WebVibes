@@ -1077,6 +1077,34 @@ export class RivalFleet {
     return m;
   }
 
+  /** Goal batch 10 audit (mirror of TrafficFleet.poolPlacementProbe):
+   *  decompose the LIVE head-pool instance matrix against each rival's
+   *  chassis pose. `fwd` = the pool centre's offset along the chassis
+   *  forward (local −Z nose), `rim` = centre − the ellipse's z radius,
+   *  `gap` = rim − the nose (the 4.5 m template's half-length 2.25): a
+   *  NEGATIVE gap is the "pool sits under the car" read. Debug hook —
+   *  allocates. */
+  poolPlacementProbe(): { i: number; name: string; fwd: number; rim: number; gap: number }[] {
+    const out: { i: number; name: string; fwd: number; rim: number; gap: number }[] = [];
+    if (!this.headPoolInst) return out;
+    const pm = new THREE.Matrix4();
+    const pp = new THREE.Vector3(), pq = new THREE.Quaternion(), ps = new THREE.Vector3();
+    const cp = new THREE.Vector3(), cq = new THREE.Quaternion();
+    const fwd = new THREE.Vector3();
+    for (let i = 0; i < this.rivals.length; i++) {
+      const r = this.rivals[i];
+      // The render-pose read at alpha 1 (the current sim pose) — the same
+      // hang place() composes from, one frame stale at worst.
+      r.veh.renderPose(1, cp, cq);
+      this.headPoolInst.getMatrixAt(i, pm);
+      pm.decompose(pp, pq, ps);
+      fwd.set(0, 0, -1).applyQuaternion(cq);
+      const f = pp.clone().sub(cp).dot(fwd);
+      out.push({ i, name: r.name, fwd: f, rim: f - ps.z, gap: f - ps.z - 2.25 });
+    }
+    return out;
+  }
+
   /**
    * PHYSICS-AI: compose rival #idx's instance matrices from its chassis pose.
    * The ground-referenced template hangs rideDrop below the chassis origin
@@ -1134,8 +1162,13 @@ export class RivalFleet {
       lt.position.set(x + _off.x, y + _off.y, z + _off.z);
       // Ground pool ahead of the nose: same flat-to-chassis hang as the
       // contact disc so banked corners keep the pool on the surface.
+      // Goal batch 10 audit: the pool's trailing rim (centre − z-radius =
+      // 5.4 − 3.0 = 2.4) must clear the 2.25 m nose — the old hang (4.2 ×
+      // 3.0) rode the rim 1.05 m OVER the front bodywork. Scale unchanged;
+      // the bright core (r ≤ 0.35 → 4.35..6.45) keeps the throw ahead of
+      // the nose.
       if (this.headPoolInst) {
-        _off.set(0, 0.08, -4.2).applyQuaternion(_qBase);
+        _off.set(0, 0.08, -5.4).applyQuaternion(_qBase);
         _p.set(x + _off.x, y + _off.y, z + _off.z);
         _mShadow.compose(_p, _qBase, _headPoolScale);
         this.headPoolInst.setMatrixAt(idx, _mShadow);

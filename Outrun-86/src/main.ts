@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { TrackSpine, ChunkRing, buildRoadChunk, reflectUniforms, loadRoadSurfaceAssets, onRoadPhotosSettled, rebindRoadMaterials } from './world/track';
+import { TrackSpine, ChunkRing, buildRoadChunk, reflectUniforms, loadRoadSurfaceAssets, onRoadPhotosSettled, rebindRoadMaterials, setRoadBump } from './world/track';
 import type { ChunkBuilder } from './world/track';
 import { TRACKS, registerCustomMap, type TrackDef } from './world/trackDef';
 import { buildTerrainChunk, fbm, heightAt } from './world/terrain';
@@ -95,6 +95,7 @@ import { RapierVehicle, KNOBS, chassisShapeFor, DEFAULT_CHASSIS_SHAPE, type Chas
 import { Car } from './cars/controller';
 import { applyEnvironment } from './cars/environment'; // phase 18 car IBL bake
 import { loadCarBank, getCarBank, unitExtents, type CarUnit } from './cars/glbCars'; // phase 23 GLB fleets
+import { lampCensus, buildLampSheet, renderSheetToDataURL, type LampCensusRow } from './cars/lampSpike'; // goal batch 10 spike: lamp-mark census + front sheet
 // night-city crop: mood env response; S26d: the reflection-variant surface
 // (carFill.ts) — matte/sky/live/mirror + the probe gate + stats readback.
 import {
@@ -115,6 +116,7 @@ import { Championship, standingsLine, CHAMP_ROUNDS } from './modes/championship'
 import { LAP_CONFIG, SPRINT_CONFIG, spineIsClosed } from './race/race';
 import {
   loadSave, patchSave, type SaveData, type SettingsSave, type TierPref, type GfxSave,
+  type RoadMatSave,
 } from './game/save';
 import { EngineSynth } from './audio/engine';
 import { ENGINE_PROFILES, heroProfileId } from './audio/engineProfiles'; // S26g2: the voice table
@@ -175,6 +177,10 @@ const GFX_BOUNDS: Record<string, [number, number]> = {
   sunIntensity: [0, 3],
   hemiIntensity: [0, 3],
   envIntensity: [0, 3],
+  // Goal batch 10: the shadow knobs (range/quality/softness).
+  shadowRange: [16, 128],
+  shadowRes: [512, 4096],
+  shadowSoft: [0, 8],
 };
 
 async function boot(): Promise<void> {
@@ -811,6 +817,10 @@ async function boot(): Promise<void> {
     // headlights..." — the civvy fleets' head pools ride the same gate.
     traffic?.setLightsOn(moodLightsOn(id));
     titleTraffic?.setLightsOn(moodLightsOn(id));
+    // Goal batch 10: the police cruisers' nose spots ride the same window
+    // (operator: "all opponents and cops get proper front lights"). mw is
+    // null outside a Most Wanted run — the optional chain covers title/edit.
+    mw?.setLightsOn(moodLightsOn(id));
     // Operator crops 2026-12-14 (night city v1+v2): dark liveries silhouette
     // to pure black under the night rig, but a flat emissive fill "washed the
     // colors like turned-up ambient". Night response = albedo floor at load +
@@ -1086,15 +1096,37 @@ async function boot(): Promise<void> {
     ssrStrength = cl(g.ssr, 'ssr') * capSsr;
     kit.setHazeStrength(cl(g.haze, 'haze'));
     kit.setLensFlare(flareOn);
+    // Goal batch 10: the shadow knobs — range (frustum half-extent), quality
+    // (map resolution) and softness (PCF radius) ride the same save block as
+    // the post knobs, so the panel's three new sliders flow through here.
+    sky.setShadowRange(cl(g.shadowRange, 'shadowRange'));
+    sky.setShadowRes(cl(g.shadowRes, 'shadowRes'));
+    sky.setShadowSoftness(cl(g.shadowSoft, 'shadowSoft'));
   };
 
-  const applyTier = (pref: TierPref): void => {
+  const applyTier = (pref: TierPref, seedShadows = true): void => {
     tierId = pref === 'auto' ? detectTier() : pref;
-    if (tierId === 'low') { sky.setShadowRes(1024); weather.setDensity(0.5); kit.setResStart(2); }
-    else if (tierId === 'medium') { sky.setShadowRes(2048); weather.setDensity(1); kit.setResStart(1); }
-    // S26 (D16): ULTRA — the top tier: 4096² shadows + the full-res baseline.
-    else if (tierId === 'ultra') { sky.setShadowRes(4096); weather.setDensity(1); kit.setResStart(0); }
-    else { sky.setShadowRes(2048); weather.setDensity(1); kit.setResStart(0); }
+    if (tierId === 'low') { weather.setDensity(0.5); kit.setResStart(2); }
+    else if (tierId === 'medium') { weather.setDensity(1); kit.setResStart(1); }
+    // S26 (D16): ULTRA — the top tier: the full-res baseline.
+    else if (tierId === 'ultra') { weather.setDensity(1); kit.setResStart(0); }
+    else { weather.setDensity(1); kit.setResStart(0); }
+    // Goal batch 10: the tier ladder SEEDS the shadow knobs (quality + the
+    // S26f softness) into the save, then applyGlobalGfx pushes them live —
+    // a tier change re-seeds the sliders; moving a slider overrides until
+    // the next tier change. The range knob is the operator's alone (the tier
+    // never touched it before). BOOT passes seedShadows=false so the saved
+    // knob values survive a reload (the save owns them between tier changes).
+    if (seedShadows) {
+      const seedRes = tierId === 'low' ? 1024 : tierId === 'ultra' ? 4096 : 2048;
+      const seedSoft = tierId === 'ultra' ? 3.5 : 1;
+      saveData = patchSave({
+        settings: {
+          ...saveData.settings,
+          gfx: { ...saveData.settings.gfx, shadowRes: seedRes, shadowSoft: seedSoft },
+        },
+      });
+    }
     // Goal batch 8 (operator: "dynamic sharp bumps (at ultra)"): the sharp
     // drop-impact ripples on the wet film are an ULTRA-only fidelity pass.
     reflectUniforms.uImpact.value = tierId === 'ultra' ? 1 : 0;
@@ -1102,7 +1134,6 @@ async function boot(): Promise<void> {
     // penumbra + the volumetric cloud deck; the civvy beam cones + six-spot
     // pool are retired (bloom-only headlights now — traffic.ts setLightsOn).
     const ultra = tierId === 'ultra';
-    sky.setShadowSoftness(ultra ? 3.5 : 1);
     sky.setCloudMode(ultra ? 'volumetric' : 'shell');
     // S26h (H5): the texture-quality gate + the post caps both ride the tier —
     // a tier change re-runs them live (the caps read tierId; setTextureQuality
@@ -1110,7 +1141,7 @@ async function boot(): Promise<void> {
     setTextureQuality(tierId);
     applyGlobalGfx();
   };
-  applyTier(saveData.tier); // boot: shadows/particles/res + gfx caps + texture gate
+  applyTier(saveData.tier, false); // boot: shadows/particles/res + gfx caps + texture gate (saved knob values win)
 
   // ── audio: 100 % Web Audio, created on the first user gesture (§5) ────────
   let audioCtx: AudioContext | null = null;
@@ -1474,6 +1505,9 @@ async function boot(): Promise<void> {
     // head-pool gate now that the fleet is in place (same re-gate the rivals
     // get at line 536).
     traffic?.setLightsOn(moodLightsOn(raceMood));
+    // Goal batch 10: same story for the cruisers — applyMood ran before the
+    // Most Wanted director existed; re-gate its nose spots now.
+    mw?.setLightsOn(moodLightsOn(raceMood));
     // S14 (D6): the race world renders what the map doc saved — no slot means
     // empty items, i.e. the world equals the def. PLAY TRACK hands the session
     // doc straight over (pendingRaceDoc) — no world rebuild for it.
@@ -3094,6 +3128,15 @@ async function boot(): Promise<void> {
       });
       applyGlobalGfx();
     },
+    // Goal batch 10: the ROAD MATERIAL group — the save is the single source;
+    // the frame loop reads settings.roadMat into the shader uniform + the
+    // bump normalScale every frame, so a commit needs no explicit push.
+    getRoadMat: () => ({ ...saveData.settings.roadMat }),
+    setRoadMat: (k, v) => {
+      saveData = patchSave({
+        settings: { ...saveData.settings, roadMat: { ...saveData.settings.roadMat, [k]: v } },
+      });
+    },
   });
   // S26g4: the main-menu SOUND panel — GLOBAL / MUSIC / EFFECTS / AMBIENCE
   // over the meta-save's sound block; the c64 easter egg's audio half rides
@@ -3460,6 +3503,12 @@ async function boot(): Promise<void> {
       // the shader-side weather term tints + roughens EVERY road material
       // (base strip + painted layers) off the ramped intensities.
       roadLayerUniforms.wx.value.set(weather.rainLevel, weather.snowLevel);
+      // Goal batch 10: the material-intensity knobs — gloss/diffuse ride the
+      // shared uniform (the shader blends dry→wet by gWRain), bump blends on
+      // the CPU onto every cached road material's normalScale.
+      const rm = saveData.settings.roadMat;
+      roadLayerUniforms.mat.value.set(rm.glossDry, rm.glossWet, rm.diffDry, rm.diffWet);
+      setRoadBump(rm.bumpDry, rm.bumpWet, weather.rainLevel);
       updateOcean(oceanT);
       updateWind(oceanT); // vegetation wind — shares the monotonic world-anim clock
       // Phase 18 FX — flare gate → haze → skidmarks → smoke. Reads the current
@@ -3736,6 +3785,11 @@ async function boot(): Promise<void> {
         ao: kit.aoOn,
         aoScale: kit.aoScaleNow,
         flare: kit.flareOn,
+        // Goal batch 10: the shadow triad — the frustum half-extent (the
+        // knob's value; setShadowRange takes ±metres), the map size (already
+        // above as shadowRes), and the PCF radius.
+        shadowRange: (sky.sun.shadow.camera.right - sky.sun.shadow.camera.left) / 2,
+        shadowSoft: sky.sun.shadow.radius,
       }),
       setTier: (t: TierPref): void => {
         saveData = patchSave({ tier: t });
@@ -3746,6 +3800,14 @@ async function boot(): Promise<void> {
           settings: { ...saveData.settings, gfx: { ...saveData.settings.gfx, [k]: v } },
         });
         applyGlobalGfx();
+      },
+      /** Goal batch 10: the ROAD MATERIAL knobs over the same save path the
+       *  panel wires (the frame loop drives the shader uniform + bump, so a
+       *  commit needs no explicit push — same as setRoadMat above). */
+      setRoadMat: <K extends keyof RoadMatSave>(k: K, v: RoadMatSave[K]): void => {
+        saveData = patchSave({
+          settings: { ...saveData.settings, roadMat: { ...saveData.settings.roadMat, [k]: v } },
+        });
       },
     },
     editor: {
@@ -3852,8 +3914,8 @@ async function boot(): Promise<void> {
       roadUniformCount: (): number => roadLayerUniforms.count.value,
       /** The full road-layer uniform readout: per-layer a/b/c vec4s (a:
         *  opacity, sLow, sHigh, variation — b: blend, mask mode, nflip, 0 —
-        *  c: maskScale, maskOpacity, 0, 0) + the spine scale (sPerV = metres
-        *  of arc per ribbon-v unit, width, tileM). */
+        *  c: maskScale, maskOpacity, texture-scale, 0) + the spine scale
+        *  (sPerV = metres of arc per ribbon-v unit, width, tileM). */
       roadUniforms: () => ({
         count: roadLayerUniforms.count.value,
         a: roadLayerUniforms.a.value.map((v) => v.toArray()),
@@ -3862,6 +3924,13 @@ async function boot(): Promise<void> {
         sPerV: roadLayerUniforms.sPerV.value,
         width: roadLayerUniforms.width.value,
         tileM: roadLayerUniforms.tileM.value,
+      }),
+      /** Goal batch 10: the material-knob readout — the live uniform vec4
+        *  (gloss dry · gloss wet · diffuse dry · diffuse wet) + the weather
+        *  vec2 the dry→wet blend rides. */
+      roadMaterial: () => ({
+        mat: roadLayerUniforms.mat.value.toArray(),
+        wx: roadLayerUniforms.wx.value.toArray(),
       }),
       /** Goal batch 6: the scenery style bands — the doc list (copies), the
        *  mutation trio (the appliers the STYLES panel wires — every commit
@@ -4129,6 +4198,23 @@ async function boot(): Promise<void> {
         editTraffic
           ? { civilianCount: editTraffic.civilianCount, groups: editTraffic.debugGroups() }
           : { civilianCount: 0, groups: [] },
+      /** Goal batch 10: the head-pool placement audit — per-civvy pool
+       *  centre/rim offsets along the chassis forward + the rim-to-nose gap
+       *  (negative = the pool rides over the bodywork). Live fleet first
+       *  (race → edit → title), −1 rows when no fleet carries pools. */
+      poolPlacement: (): {
+        i: number; variant: string; dir: 1 | -1; fwd: number; rim: number; gap: number;
+      }[] => {
+        const f = traffic ?? editTraffic ?? titleTraffic;
+        return f ? f.poolPlacementProbe() : [];
+      },
+      /** Goal batch 10: the rival-field mirror of poolPlacement — the
+       *  head-pool audit over the live race fleet (null outside a race or
+       *  for fleets without the probe). */
+      rivalPoolPlacement: () => qr?.rivalPoolPlacement ?? null,
+      /** Goal batch 10: the cruiser nose-light rig census (null outside a
+       *  Most Wanted run). */
+      policeLights: () => mw?.policeLights ?? null,
       /** S26 (D15): per-model chassis fit — every bank unit's visual XZ
        *  half-extents vs the derived collider shape (the 0.15 m coverage
        *  band of the plan), plus the default shape the hero rides. */
@@ -4156,6 +4242,16 @@ async function boot(): Promise<void> {
         add('police', bank?.police);
         return { defaultShape: DEFAULT_CHASSIS_SHAPE, rows };
       },
+      /** Goal batch 10 spike: the lamp-mark census — which bank units mark
+       *  their head/tail lamps (lens tag or optics/headlight/taillight
+       *  material name) and the INFERRED lamp positions for the ones that
+       *  mark none. Pure data for the eval write-up. */
+      lampSpike: (): { census: LampCensusRow[] } => ({ census: lampCensus() }),
+      /** Goal batch 10 spike: the front-view contact sheet — every bank car
+       *  in a row, white spheres on the inferred lamp spots of the unmarked
+       *  units, rendered offscreen to a JPEG data URL. Diagnostic only (a
+       *  detached scene — it never rides the live world). */
+      lampSheet: (): string => renderSheetToDataURL(kit.renderer, buildLampSheet()),
       /** S26 (D15): a bare test chassis with an explicit shape (the wall rig
        *  in tools/test-chassis-fit.mjs); undefined shape = hero default. */
       makeChassis: (shape?: ChassisShape): RapierVehicle =>

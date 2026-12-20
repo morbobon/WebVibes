@@ -464,6 +464,19 @@ export async function loadRoadSurfaceAssets(): Promise<void> {
 const photoSettledCbs: Array<() => void> = [];
 /** Has the Poly Haven scan settled (gen > 0)? */
 export function roadPhotosSettled(): boolean { return roadPhoto.gen > 0; }
+/**
+ * Goal batch 10: the bump-intensity knob (dry/wet). Three's normal chunk
+ * consumes `normalScale` as a per-MATERIAL uniform, so the rain blend lives
+ * on the CPU: per frame main.ts writes the dry→wet blend onto every cached
+ * road material's normalScale, scaled from each bake's neutral base.
+ */
+export function setRoadBump(mulDry: number, mulWet: number, rain: number): void {
+  const k = mulDry + (mulWet - mulDry) * rain;
+  for (const m of surfaceMats.values()) {
+    const b = (m.userData.roadBumpBase as number | undefined) ?? 1;
+    m.normalScale.set(b * k, b * k);
+  }
+}
 /** Register a settle callback; fires immediately when already settled. */
 export function onRoadPhotosSettled(cb: () => void): void {
   photoSettledCbs.push(cb);
@@ -772,6 +785,9 @@ function injectRoadLayerShader(
   // Goal batch 9 (BACKLOG: "all road textures react to rain and snow"): the
   // ramped weather intensities (rain, snow) — the shader-side term below.
   shader.uniforms.uRoadWeather = U.wx;
+  // Goal batch 10: the material-intensity knobs (gloss dry/wet, diffuse
+  // dry/wet) — blended by the live rain level in the fragment below.
+  shader.uniforms.uRoadMaterial = U.mat;
 
   // Vertex: the ribbon UVs carry the arc length + the lateral metres.
   shader.vertexShader = shader.vertexShader
@@ -814,7 +830,11 @@ vRoadU = uv.x * uRoadWidthM;`);
     }
     float w = clamp(A.x * e * m, 0.0, 1.0);
     if (w > 0.001) {
-      vec2 luv = vec2(vRoadU, vRoadS) / uRoadTileM;
+      // Goal batch 10: the per-layer texture scale — the shared 6 m photo
+      // tile multiplied by the layer's scale (C.z), so one layer can run
+      // coarse paving grain while another keeps fine asphalt.
+      float tileM = uRoadTileM * uRoadLayerC[${li}].z;
+      vec2 luv = vec2(vRoadU, vRoadS) / tileM;
       diffuseColor.rgb = mix(diffuseColor.rgb, texture2D(uRoadLayerAlbedo[${li}], luv).rgb, w);
       gRoadRL += texture2D(uRoadLayerNR[${li}], luv).a * w;
       gRoadRW += w;
@@ -834,6 +854,7 @@ uniform vec4 uRoadLayerB[${ROAD_LAYER_MAX}];
 uniform vec4 uRoadLayerC[${ROAD_LAYER_MAX}]; // goal batch 5: mask scale/opacity
 uniform float uRoadTileM;
 uniform vec2 uRoadWeather; // goal batch 9: x rain 0..1 · y snow 0..1
+uniform vec4 uRoadMaterial; // goal batch 10: gloss dry · gloss wet · diffuse dry · diffuse wet
 float gRoadRL;
 float gRoadRW;
 float gWRain; // weather term scratch (map_fragment assigns, roughness reads)
@@ -867,7 +888,11 @@ if (gWRain > 0.001) {
 }
 if (gWSnow > 0.001) {
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.85, 0.92), gWSnow * 0.8);
-}`)
+}
+// Goal batch 10: the diffuse knob — dry numbers when dry, wet numbers under
+// rain (the same blend the weather term above rides). Neutral = 1.
+diffuseColor.rgb *= mix(uRoadMaterial.z, uRoadMaterial.w, gWRain);
+`)
     .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 if (gRoadRW > 0.001) {
   roughnessFactor = mix(roughnessFactor, gRoadRL / gRoadRW, clamp(gRoadRW, 0.0, 1.0));
@@ -881,7 +906,11 @@ if (gWRain > 0.001) {
 }
 if (gWSnow > 0.001) {
   roughnessFactor = mix(roughnessFactor, 0.93, gWSnow);
-}`);
+}
+// Goal batch 10: the glossiness knob — divides roughness (higher = glossier),
+// dry numbers when dry, wet numbers under rain. Neutral = 1.
+roughnessFactor /= clamp(mix(uRoadMaterial.x, uRoadMaterial.y, gWRain), 0.1, 4.0);
+`);
 }
 
 function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMaterial {
@@ -1077,6 +1106,9 @@ vec2 reflectBump(vec2 wp) {
     m.userData.roadSurf = surf;
     m.userData.roadWidth = roadWidth;
     m.userData.roadGen = roadPhoto.gen;
+    // Goal batch 10: the bump knob's neutral base (photo scans carry stronger
+    // relief than the procedural normal) — setRoadBump scales from here.
+    m.userData.roadBumpBase = photo ? 0.8 : 0.55;
     m.userData.shared = true;
     surfaceMats.set(key, m);
   }
