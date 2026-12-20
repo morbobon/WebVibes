@@ -16,6 +16,11 @@ import { VIEW_LAYERS } from '../edit/viewLayers'; // S22 (D9): the registry driv
 import type { GeneratorKnobs } from '../world/roadGenerator'; // S20 (D7): ROAD section knobs
 import { textureCatalog, TEX_LAYER_MAX, type TextureLayer } from '../world/terrainLayers'; // S24 (D13): TEXTURES section
 import { roadCatalog, ROAD_LAYER_MAX, type RoadLayer } from '../world/roadLayers'; // S26 (D14): ROAD TEXTURES section
+// Goal batch 6: the SCENERY panel's STYLES section — per-segment scenery style
+// bands (vegetation belt + roadside dressing family) over track/elevation slices.
+import {
+  SCENERY_STYLE_IDS, SCENERY_STYLE_MAX, SCENERY_STYLE_NAMES, type SceneryStyleBand,
+} from '../world/sceneryStyles';
 import { SONGS, SONG_IDS } from '../audio/songs'; // S26g4: SOUND section song row
 import { AMBIENCE_TYPES } from '../audio/ambience'; // S26g4: SOUND section ambience row
 import type { SettingsSave } from '../game/save'; // S26g4: SOUND section patch type
@@ -202,6 +207,12 @@ export interface MapPanelHandlers {
   onRoadLayerAdd(): void;
   onRoadLayerChange(i: number, key: string, value: string | number): void;
   onRoadLayerRemove(i: number): void;
+  /** Goal batch 6: the STYLES section — add a scenery style band, commit one
+   *  control of a band (the `elevOn` checkbox toggles the elevation slice),
+   *  remove a band. Style changes rebuild the world (geometry, not uniforms). */
+  onSceneryStyleAdd(): void;
+  onSceneryStyleChange(i: number, key: string, value: string | number | boolean): void;
+  onSceneryStyleRemove(i: number): void;
 }
 
 /** Goal batch 3 (operator 2026-12-20): the percent-band conversion context.
@@ -261,6 +272,8 @@ export interface MapView {
   textureLayers: TextureLayer[];
   /** S26 (D14): the ROAD TEXTURES section mirrors the doc's road layers. */
   roadLayers: RoadLayer[];
+  /** Goal batch 6: the STYLES section mirrors the doc's scenery style bands. */
+  sceneryStyles: SceneryStyleBand[];
   /** Goal batch 3: the percent-band conversion context (spine length +
    *  ground elevation range) the band rows map 0-100% onto. */
   bands: BandCtx;
@@ -312,10 +325,13 @@ const SECTIONS: Record<EditPanelId, Array<[string, string]>> = {
     ['roads', 'ROAD TEXTURES'],
   ],
   // D16: item add controls + backdrop + environment map.
+  // Goal batch 6: STYLES — the per-segment scenery style bands (the operator's
+  // "add a section to scenery ... like for the terrain").
   scenery: [
     ['item', 'ITEM'],
     ['backdrop', 'BACKDROP'],
     ['envmap', 'ENV MAP'],
+    ['styles', 'STYLES'],
   ],
   // D16: per-selection transform controls + the dressing readout.
   properties: [
@@ -407,6 +423,8 @@ export class EditPanels {
   /** S26 (D14): the ROAD TEXTURES row builder — wireMapSections closes over
    *  the handlers; syncMap re-invokes it with the doc's road-layer list. */
   private rebuildRoadRows: ((layers: RoadLayer[], bands: BandCtx) => void) | null = null;
+  // Goal batch 6: the STYLES rows mirror the doc's scenery style bands.
+  private rebuildStyleRows: ((styles: SceneryStyleBand[], bands: BandCtx) => void) | null = null;
   // S10 (Editor panel): the map dropdown — built-ins + registered customs.
   private mapSelEl: HTMLSelectElement | null = null;
   private mapSelProvider: (() => string[]) | null = null;
@@ -1659,6 +1677,71 @@ export class EditPanels {
       this.rebuildRoadRows([], { spineLength: 1, elevLo: 0, elevHi: 1 });
     }
 
+    // ── SCENERY / STYLES (goal batch 6): the per-segment scenery style bands
+    //    — the operator's "add a section to scenery ... like for the terrain".
+    //    Same no-feedback-loop contract as the road rows: syncMap re-invokes
+    //    the builder with the doc's list; programmatic writes fire no events. ──
+    const stBody = this.bodyEl('scenery', 'styles');
+    if (stBody) {
+      stBody.innerHTML = `
+        <div data-style-list></div>
+        <div class="edit-item-row"><span>Bands</span>
+          <button data-style-add title="Add a scenery style band (vegetation mix + roadside dressing family over a track/elevation slice)">Add</button>
+        </div>
+        <div class="edit-item-note">Each band dresses a slice of the track in a scenery STYLE — the vegetation mix (species, density, scale, tints) plus the roadside dressing family (city skyline, suburban green belt, countryside farm, beach palms, desert rocks, or none). Start/End are percent of the spine length; the optional elevation slice restricts the band to a height range (both percents of the track's lowest-to-highest terrain). The doc keeps arc-length/elevation metres. Style changes rebuild the world.</div>`;
+      const styleListEl = stBody.querySelector('[data-style-list]') as HTMLElement;
+      const styleAddBtn = stBody.querySelector('[data-style-add]') as HTMLButtonElement;
+      styleAddBtn.addEventListener('click', () => h.onSceneryStyleAdd());
+      this.rebuildStyleRows = (styles: SceneryStyleBand[], bands: BandCtx): void => {
+        styleListEl.innerHTML = styles.map((b, i) => {
+          const opts = SCENERY_STYLE_IDS.map((id) =>
+            `<option value="${id}"${id === b.style ? ' selected' : ''}>${SCENERY_STYLE_NAMES[id]}</option>`).join('');
+          // Goal batch 3 idiom: the rows speak percent; the doc keeps metres.
+          const bandTitle = 'Percent of the spine length — 0% = the spine start, 100% = the spine end (the doc keeps arc-length metres)';
+          const elevTitle = 'Percent of the ground elevation range (lowest → highest terrain around the track); the doc keeps metres';
+          const hasElev = b.elevLo !== undefined && b.elevHi !== undefined;
+          return `
+          <div class="edit-tex-layer" data-style-band="${i}">
+            <div class="edit-item-row"><span>Band ${i + 1}</span>
+              <select data-style="style">${opts}</select>
+            </div>
+            <div class="edit-item-row"><span>Start %</span><input type="number" data-style="sLow" min="0" max="100" step="1" value="${pctOf(0, bands.spineLength, b.sLow)}" title="${bandTitle}"></div>
+            <div class="edit-item-row"><span>End %</span><input type="number" data-style="sHigh" min="0" max="100" step="1" value="${pctOf(0, bands.spineLength, b.sHigh)}" title="${bandTitle}"></div>
+            <div class="edit-item-row"><span>By elevation</span><input type="checkbox" data-style="elevOn"${hasElev ? ' checked' : ''} title="Restrict the band to an elevation slice of the track"></div>
+            <div class="edit-item-row"><span>Elev low %</span><input type="number" data-style="elevLo" min="0" max="100" step="1" value="${hasElev ? pctOf(bands.elevLo, bands.elevHi, b.elevLo!) : 0}" title="${elevTitle}"${hasElev ? '' : ' disabled'}></div>
+            <div class="edit-item-row"><span>Elev high %</span><input type="number" data-style="elevHi" min="0" max="100" step="1" value="${hasElev ? pctOf(bands.elevLo, bands.elevHi, b.elevHi!) : 100}" title="${elevTitle}"${hasElev ? '' : ' disabled'}></div>
+            <div class="edit-item-row"><span></span>
+              <button data-style-remove title="Remove this band">Remove</button>
+            </div>
+          </div>`;
+        }).join('');
+        for (const row of styleListEl.querySelectorAll('[data-style-band]')) {
+          const i = Number((row as HTMLElement).getAttribute('data-style-band'));
+          for (const el of row.querySelectorAll('[data-style]')) {
+            const key = (el as HTMLElement).getAttribute('data-style')!;
+            const ctrl = el as HTMLInputElement | HTMLSelectElement;
+            ctrl.addEventListener('change', () => {
+              if (ctrl instanceof HTMLSelectElement) { h.onSceneryStyleChange(i, key, ctrl.value); return; }
+              if (ctrl instanceof HTMLInputElement && ctrl.type === 'checkbox') {
+                h.onSceneryStyleChange(i, key, ctrl.checked); return;
+              }
+              const v = Number(ctrl.value);
+              if (!Number.isFinite(v)) return; // empty/NaN: keep the current value
+              // Goal batch 3 idiom: percent → the doc's metres before commit.
+              const commit = (key === 'sLow' || key === 'sHigh')
+                ? unitsOf(0, bands.spineLength, v)
+                : unitsOf(bands.elevLo, bands.elevHi, v);
+              h.onSceneryStyleChange(i, key, commit);
+            });
+          }
+          (row.querySelector('[data-style-remove]') as HTMLButtonElement)
+            .addEventListener('click', () => h.onSceneryStyleRemove(i));
+        }
+        styleAddBtn.disabled = styles.length >= SCENERY_STYLE_MAX;
+      };
+      this.rebuildStyleRows([], { spineLength: 1, elevLo: 0, elevHi: 1 });
+    }
+
     // ── TRACK (S20 D7): the generator's knobs + presets + generate
     //    (S27 D16: the ROAD section rides the TRACK panel) ──
     const rdBody = this.bodyEl('track', 'track');
@@ -1874,6 +1957,8 @@ export class EditPanels {
     this.rebuildTexRows?.(view.textureLayers, view.bands);
     // S26 (D14): the ROAD TEXTURES rows mirror the doc's road layers.
     this.rebuildRoadRows?.(view.roadLayers, view.bands);
+    // Goal batch 6: the STYLES rows mirror the doc's scenery style bands.
+    this.rebuildStyleRows?.(view.sceneryStyles, view.bands);
   }
 }
 

@@ -87,6 +87,9 @@ import type { Noise2D } from '../render/textures';
 import { getContactGeometry } from './lightPool';
 import { zoneMixAt, zoneAt } from './zones';
 import type { VegMix, ZoneParams, ZoneResolver } from './zones';
+// Goal batch 6: the scenery style bands blend a style's belt params over the
+// zone-resolved base per cell (sceneryStyles.ts owns the band maths).
+import type { SceneryVegOverlay } from './sceneryStyles';
 import {
   getTreeGeometry, TREE_VARIANT_COUNTS, getFarBillboardGeometry,
 } from './treeModels';
@@ -756,6 +759,10 @@ function speciesAsset(
 function buildCandidates(
   def: TrackDef, spine: TrackSpine, i0: number, i1: number,
   rnd: () => number, resolve: ZoneResolver,
+  // Goal batch 6: the optional scenery style overlay — blends the style's
+  // belt params over the zone-resolved base at each cell's (t, elev). Absent =
+  // the base passes through (the byte-identical no-band world).
+  overlay?: SceneryVegOverlay,
 ): Candidate[] {
   const out: Candidate[] = [];
   const len = spine.samples.length;
@@ -767,7 +774,13 @@ function buildCandidates(
     const raw = i0 + Math.round(a / def.sampleSpacing);
     const idx = ((raw % len) + len) % len; // seam-safe wrap
     const sm = spine.samples[idx];
-    const params = resolve(sm.t);
+    // Goal batch 6: the zone-resolved base, then any scenery style band over
+    // it at this cell's (t, elevation). The band's elevation slice reads the
+    // TERRAIN height at the track centre (the bandCtxNow axis family), not the
+    // ribbon harmonic. No overlay = base untouched.
+    const params = overlay
+      ? overlay(sm.t, heightAt(sm.x, sm.z, def, 0, sm.bank, sm.elev), resolve(sm.t))
+      : resolve(sm.t);
     const jA = (rnd() - 0.5) * ALONG_STEP * 0.7;
     for (const side of [1, -1]) {
       for (let lat0 = latMin; lat0 <= latMax; lat0 += LAT_STEP) {
@@ -1053,6 +1066,9 @@ function placeFar(
 export function buildVegetationChunk(
   def: TrackDef, spine: TrackSpine, chunkIndex: number,
   zoneResolver?: ZoneResolver,
+  // Goal batch 6: the scenery style overlay (blends style belt params over the
+  // zone base per cell). Absent = the pre-batch-6 world, byte for byte.
+  styleOverlay?: SceneryVegOverlay,
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = 'vegetation';
@@ -1065,7 +1081,7 @@ export function buildVegetationChunk(
 
   const resolve = zoneResolver ?? ((t: number) => zoneMixAt(def.id, t));
   const candRnd = mulberry32(def.seed + chunkIndex * 7919 + 77); // cell jitter stream
-  const cands = buildCandidates(def, spine, i0, i1, candRnd, resolve);
+  const cands = buildCandidates(def, spine, i0, i1, candRnd, resolve, styleOverlay);
   if (cands.length === 0) return group;
 
   // TREES-REALISM: static distance bands for the tree species. The car always

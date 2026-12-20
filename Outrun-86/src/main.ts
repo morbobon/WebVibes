@@ -78,6 +78,12 @@ import {
   roadCatalog, roadLayerMapsLoaded, roadLayerUniforms,
   ROAD_LAYER_MAX, type RoadLayer,
 } from './world/roadLayers'; // S26 (D14): road-texture layers (arc-length bands)
+import {
+  defaultSceneryStyleBand, makeSceneryVegOverlay, normalizeSceneryStyleBand,
+  propFamilyAt, sceneryStyleAt, SCENERY_STYLE_MAX,
+  type SceneryPropFamily, type SceneryStyleBand, type SceneryVegOverlay,
+} from './world/sceneryStyles'; // Goal batch 6: per-segment scenery style bands
+import { zoneMixAt } from './world/zones'; // Goal batch 6: the __outrun scenery readout's base params
 import { ChaseCam } from './render/cameraRig';
 import { Loop, STEP } from './core/loop';
 import { Input } from './core/input';
@@ -552,6 +558,13 @@ async function boot(): Promise<void> {
       applySetRoadLayer(i, { [key]: value } as Partial<RoadLayer>);
     },
     onRoadLayerRemove: (i) => { applyRemoveRoadLayer(i); },
+    // Goal batch 6: the STYLES section — add / per-control commit / remove.
+    // Style bands change GEOMETRY (dressing family + scatter mix), so every
+    // commit rebuilds the world (the knob-handler pattern, not the uniform
+    // mirror's) — the appliers below bind names declared further down.
+    onSceneryStyleAdd: () => { applyAddSceneryStyle(); },
+    onSceneryStyleChange: (i, key, value) => { applySetSceneryStyle(i, key, value); },
+    onSceneryStyleRemove: (i) => { applyRemoveSceneryStyle(i); },
   });
   // S11: the FILE section — every action routes through main's appliers
   // (single source; the closures bind names declared below, event-time only).
@@ -585,6 +598,17 @@ async function boot(): Promise<void> {
   // defaults are generic, so mirror the live spine from frame 1 (the same
   // discipline rebuildWorld follows; boot builds the ring inline).
   setRoadLayerScale(spine.length, spine.def.roadWidth);
+  // Goal batch 6: the scenery style bands the live world renders — mirrored
+  // from the doc by rebuildWorld/applyWorldDoc (every mode boundary routes
+  // through the mirror, so chunks stream in styled). Empty = the pre-batch-6
+  // world: 'track' dressing family + base zone params, byte for byte.
+  let sceneryBands: SceneryStyleBand[] = [];
+  let sceneryVegOverlay: SceneryVegOverlay | undefined;
+  const mirrorSceneryBands = (doc: MapDoc | null): void => {
+    sceneryBands = doc?.sceneryStyles ?? [];
+    sceneryVegOverlay = sceneryBands.length > 0
+      ? makeSceneryVegOverlay(sceneryBands, spine.length) : undefined;
+  };
   // S15 (D5): the dressing deltas the live scatter renders — set by
   // applyWorldDoc (title/race) and enterEdit (session), rewritten into the
   // instance matrices by applyDressingDeltas on every chunk build + edit.
@@ -598,13 +622,34 @@ async function boot(): Promise<void> {
   // constructed above (line ~178) but the world only exists here; nothing
   // can place an item between the two (edit mode boots after main()).
   itemLayer.setPhysics(physics);
+  /** Goal batch 6: the dominant scenery style's dressing family over a chunk —
+   *  its mid sample's (t, terrain elevation at the track centre — the
+   *  bandCtxNow axis family) against the mirrored band list. 'track' when no
+   *  band covers the chunk (the builder's default chain). */
+  const sceneryFamilyAtChunk = (sp: TrackSpine, chunkIndex: number): SceneryPropFamily => {
+    const per = sp.samplesPerChunk();
+    const mid = Math.min(sp.samples.length - 1, chunkIndex * per + (per >> 1));
+    const sm = sp.samples[mid];
+    const elev = heightAt(sm.x, sm.z, sp.def, 0, sm.bank, sm.elev);
+    return propFamilyAt(sceneryBands, sm.t, elev, sp.length);
+  };
   const builder: ChunkBuilder = (def, sp, chunkIndex) => {
     const road = buildRoadChunk(def, sp, chunkIndex);
     const terrain = buildTerrainChunk(def, sp, chunkIndex);
     // Per-track roadside dressing (TDD §4.2 track table). Kit-road maps
     // (Metro rebuild) get nothing: the drive surface IS the kit network
     // (kitRoads.ts attaches it once per load, M2).
+    // Goal batch 6: a scenery style band over the chunk's mid sample picks the
+    // dressing family (city skyline / countryside farm / beach / desert / none);
+    // no band = 'track' = the def.id chain below (byte-identical world).
+    const styleProps: SceneryPropFamily = sceneryBands.length > 0
+      ? sceneryFamilyAtChunk(sp, chunkIndex) : 'track';
     const props = def.kitRoads ? { group: new THREE.Group() }
+      : styleProps === 'city' ? buildCityPropsChunk(def, sp, chunkIndex)
+      : styleProps === 'countryside' ? buildHighlandPropsChunk(def, sp, chunkIndex)
+      : styleProps === 'beach-bay' ? buildBayPropsChunk(def, sp, chunkIndex)
+      : styleProps === 'desert' ? buildDesertPropsChunk(def, sp, chunkIndex)
+      : styleProps === 'none' ? { group: new THREE.Group() }
       : def.id === 'city' ? buildCityPropsChunk(def, sp, chunkIndex)
       : def.id === 'bay' ? buildBayPropsChunk(def, sp, chunkIndex)
       : def.id === 'highland' ? buildHighlandPropsChunk(def, sp, chunkIndex)
@@ -631,7 +676,9 @@ async function boot(): Promise<void> {
     // Drag joined the vegetation bank 2026-12-14 (operator: "add some
     // vegetation and fog or whatever" — the widened 110 m band carries a
     // sparse meadow fringe + far silhouettes along the runoff).
-    const veg = buildVegetationChunk(def, sp, chunkIndex);
+    // Goal batch 6: the scenery style overlay blends style belt params over
+    // the zone base per cell (undefined = the base passes through).
+    const veg = buildVegetationChunk(def, sp, chunkIndex, undefined, sceneryVegOverlay);
     group.add(veg);
     // S15 (D5): stable keys over the fresh scatter, then the active deltas —
     // idempotent global rewrite, so a streamed-in chunk renders edited.
@@ -2140,6 +2187,48 @@ async function boot(): Promise<void> {
     syncMapNow();
   };
 
+  // ── Goal batch 6: scenery style bands ─────────────────────────────────────
+  /** Add a band (the panel's Add defaults to the city quarter-to-half window;
+   *  the __outrun hook can seed a raw record). Style bands change GEOMETRY
+   *  (dressing family + scatter mix), so every commit rebuilds the world —
+   *  rebuildWorld mirrors the bands into the chunk builders + re-streams. */
+  const applyAddSceneryStyle = (raw?: Partial<SceneryStyleBand>): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const bands = editDoc.sceneryStyles ?? (editDoc.sceneryStyles = []);
+    if (bands.length >= SCENERY_STYLE_MAX) return;
+    bands.push(raw ? normalizeSceneryStyleBand(raw) : defaultSceneryStyleBand(spine.length));
+    rebuildWorld(spine.def, editDoc);
+    syncMapNow();
+  };
+  const applySetSceneryStyle = (i: number, key: string, value: string | number | boolean): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const bands = editDoc.sceneryStyles ?? [];
+    if (i < 0 || i >= bands.length) return;
+    const cur = bands[i];
+    if (key === 'elevOn') {
+      // Toggle the elevation slice: off drops the pair (the band goes
+      // elevation-agnostic); on seeds the FULL terrain range (bandCtxNow) so
+      // the two rows read 0%/100% — a no-restriction slice the operator can
+      // narrow.
+      const ctx = bandCtxNow();
+      bands[i] = value
+        ? normalizeSceneryStyleBand({ ...cur, elevLo: ctx.elevLo, elevHi: ctx.elevHi })
+        : normalizeSceneryStyleBand({ style: cur.style, sLow: cur.sLow, sHigh: cur.sHigh });
+    } else {
+      bands[i] = normalizeSceneryStyleBand({ ...cur, [key]: value } as Partial<SceneryStyleBand>);
+    }
+    rebuildWorld(spine.def, editDoc);
+    syncMapNow();
+  };
+  const applyRemoveSceneryStyle = (i: number): void => {
+    if (!editDoc || mode !== 'edit') return;
+    const bands = editDoc.sceneryStyles;
+    if (!bands || i < 0 || i >= bands.length) return;
+    bands.splice(i, 1);
+    rebuildWorld(spine.def, editDoc);
+    syncMapNow();
+  };
+
   /** The S24 diffuse probe: aim a temporary camera straight down at the
    *  point, hide the occluder layers, drop every shadow-receive for the
    *  read (streaming casters make a shadowed read flip — see below), render
@@ -2355,6 +2444,8 @@ async function boot(): Promise<void> {
       textureLayers: editDoc.textureLayers ?? [],
       // S26 (D14): the ROAD TEXTURES section mirrors the doc's road layers.
       roadLayers: editDoc.roadLayers ?? [],
+      // Goal batch 6: the STYLES section mirrors the doc's scenery style bands.
+      sceneryStyles: editDoc.sceneryStyles ?? [],
       // Goal batch 3: the percent-band conversion context (spine length +
       // ground elevation range) the band rows map 0-100% onto.
       bands: bandCtxNow(),
@@ -2422,6 +2513,11 @@ async function boot(): Promise<void> {
     // race/title paths share (boot, title menu, race start, non-edit rebuild).
     mirrorLayerUniforms();
     mirrorRoadLayerUniforms();
+    // Goal batch 6: the doc's scenery style bands ride too — the no-rebuild
+    // race path (PLAY TRACK hands the session doc straight over), so chunks
+    // streamed in mid-race dispatch through the mirrored bands. Idempotent
+    // with rebuildWorld's mirror (same doc, same result).
+    mirrorSceneryBands(doc);
   };
 
   // ── S11 (§3.12/§3.19): the FILE menu actions ──────────────────────────────
@@ -2815,6 +2911,10 @@ async function boot(): Promise<void> {
     // road program reads the new values on its next compile (the
     // setTerrainModel/setGradingGap pattern above).
     setRoadLayerScale(spine.length, def.roadWidth);
+    // Goal batch 6: the scenery style bands follow the spine — the overlay's
+    // metre axis is the NEW spine length, and the fresh ring's chunks dispatch
+    // their dressing family + belt mix through the mirror below.
+    mirrorSceneryBands(doc);
     // S18 (D2): the grid's extent follows the spine — when the track moved,
     // re-derive it from the doc's PNG (seq-guarded; same-def rebuilds never
     // hit this, and the quantisation round-trip is a fixed point).
@@ -3729,6 +3829,41 @@ async function boot(): Promise<void> {
         width: roadLayerUniforms.width.value,
         tileM: roadLayerUniforms.tileM.value,
       }),
+      /** Goal batch 6: the scenery style bands — the doc list (copies), the
+       *  mutation trio (the appliers the STYLES panel wires — every commit
+       *  rebuilds the world), and the world-state readout (dominant style +
+       *  dressing family + blended vegetation mix at a spine fraction). */
+      sceneryStyles: (): SceneryStyleBand[] =>
+        (mode === 'edit' && editDoc) ? editDoc.sceneryStyles?.map((b) => ({ ...b })) ?? [] : [],
+      addSceneryStyle: (raw?: Partial<SceneryStyleBand>): void => { applyAddSceneryStyle(raw); },
+      setSceneryStyle: (i: number, patch: Record<string, string | number | boolean>): void => {
+        for (const [k, v] of Object.entries(patch)) applySetSceneryStyle(i, k, v);
+      },
+      removeSceneryStyle: (i: number): void => { applyRemoveSceneryStyle(i); },
+      /** The world state at spine fraction t (0..1) + elevation (terrain
+       *  metres at the track centre — the band's slice axis): the dominant
+       *  style, its dressing family, the vegetation mix the spawner sees
+       *  there (base zone params, style-blended when a band covers the
+       *  point), and the centre terrain height at t (seed for slice tests). */
+      sceneryAt: (t: number, elev: number): {
+        style: string | null; family: string; elevAt: number;
+        veg: { grass: number; bush: number; conifer: number; broadleaf: number; rock: number };
+      } => {
+        const n = spine.samples.length;
+        const sm = spine.samples[Math.min(n - 1, Math.max(0, Math.round(t * (n - 1))))];
+        const elevAt = heightAt(sm.x, sm.z, spine.def, 0, sm.bank, sm.elev);
+        const base = zoneMixAt(spine.def.id, t);
+        const blended = sceneryVegOverlay ? sceneryVegOverlay(t, elev, base) : base;
+        return {
+          style: sceneryStyleAt(sceneryBands, t, elev, spine.length),
+          family: propFamilyAt(sceneryBands, t, elev, spine.length),
+          elevAt,
+          veg: { ...blended.vegMix },
+        };
+      },
+      /** Goal batch 6: the mirrored band list the LIVE chunks dispatch on
+       *  (drift guard — equals sceneryStyles().length in edit). */
+      sceneryMirrorCount: (): number => sceneryBands.length,
       /** The S24 diffuse probe: the display-referred pixel at a world point
         *  (the rig re-aims, hides occluders, renders + reads back, restores).
         *  Plural: a batch of points, one readback rig pass each. */

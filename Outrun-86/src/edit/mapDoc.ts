@@ -31,6 +31,9 @@ import {
 import {
   parseRoadLayers, type RoadLayer,
 } from '../world/roadLayers'; // S26 (D14): the road-texture layer list (arc-length bands)
+import {
+  parseSceneryStyles, type SceneryStyleBand,
+} from '../world/sceneryStyles'; // Goal batch 6: the scenery style band list (arc-length + optional elevation slices)
 
 export const MAP_FORMAT = 'outrun86.map';
 export const MAP_VERSION = 1;
@@ -125,6 +128,12 @@ export interface MapDoc {
    *  track), not height. Same omit-when-empty discipline: absent/empty = no
    *  road layers (pre-S26 docs round-trip byte-stable). */
   roadLayers?: RoadLayer[];
+  /** Goal batch 6: the scenery style band list — each band dresses a slice of
+   *  the track (arc-length metres + optional elevation metres) in a scenery
+   *  style (vegetation belt + roadside dressing family). Same omit-when-empty
+   *  discipline: absent/empty = no style bands (pre-batch-6 docs round-trip
+   *  byte-stable). Every record is normalizeSceneryStyleBand-shaped. */
+  sceneryStyles?: SceneryStyleBand[];
   /** S20 (D7): the road generator's knobs — present = the spine came from
    *  the generator (the track block carries the generated def's points).
    *  Absent = the built-in track def untouched (pre-S20 docs round-trip). */
@@ -350,6 +359,10 @@ export function serialize(doc: MapDoc): string {
     // normalizeRoadLayer-shaped, so the key order is canonical.
     ...(doc.roadLayers && doc.roadLayers.length
       ? { roadLayers: doc.roadLayers } : {}),
+    // Goal batch 6: same omit-when-empty discipline; records are already
+    // normalizeSceneryStyleBand-shaped, so the key order is canonical.
+    ...(doc.sceneryStyles && doc.sceneryStyles.length
+      ? { sceneryStyles: doc.sceneryStyles } : {}),
     // S20 (D7): the generator knobs serialize through clampKnobs — a fixed
     // key order + clamped values, so save→load is byte-stable.
     ...(doc.road ? { road: clampKnobs(doc.road) } : {}),
@@ -575,6 +588,7 @@ export function parse(json: string, takenSlugs: Set<string>): ParseResult {
     terrain: parseTerrain(raw.terrain),
     textureLayers: parseTextureLayers(raw.textureLayers),
     roadLayers: parseRoadLayers(raw.roadLayers),
+    sceneryStyles: parseSceneryStyles(raw.sceneryStyles),
     road: parseRoad(raw.road),
     kitPieces: parseKitPieces(raw.kitPieces),
     crossings: parseCrossings(raw.crossings),

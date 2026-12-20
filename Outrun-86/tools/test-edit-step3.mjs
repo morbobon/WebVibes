@@ -51,11 +51,11 @@ try {
     assert(sides.left, 'EDITOR + MAP sit on the left half of the viewport');
     assert(sides.right, 'TERRAIN/TRACK/SCENERY/PROPERTIES sit on the right half');
     // 3. All sections start collapsed (no .open, bodies not rendered).
-    // 18 = seven panels: editor file/view/settings + map title/
+    // 19 = seven panels: editor file/view/settings + map title/
     // map-settings/graphics + terrain terrain/textures + track track/
-    // roads (S26 D14) + scenery item/backdrop/envmap + properties props +
-    // sound global/music/effects/ambience (S26g4).
-    assert(st.sections.length === 18, `18 sections scaffolded (got ${st.sections.length})`);
+    // roads (S26 D14) + scenery item/backdrop/envmap/styles (goal batch 6) +
+    // properties props + sound global/music/effects/ambience (S26g4).
+    assert(st.sections.length === 19, `19 sections scaffolded (got ${st.sections.length})`);
     assert(st.sections.every((s) => !s.open && !s.bodyVisible), 'all sections collapsed by default');
 
     // 4. Header clicks toggle a section open/closed (editor:file, map:graphics).
