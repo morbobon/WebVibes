@@ -278,6 +278,8 @@ export interface MapView {
   roadLayers: RoadLayer[];
   /** Goal batch 11: the ROAD TEXTURES section's pinned BASE STRIP record. */
   roadBase: RoadBase;
+  /** Goal batch 12: the STYLES section's pinned Track-default label. */
+  sceneryDefault: string;
   /** Goal batch 6: the STYLES section mirrors the doc's scenery style bands. */
   sceneryStyles: SceneryStyleBand[];
   /** Goal batch 3: the percent-band conversion context (spine length +
@@ -430,7 +432,7 @@ export class EditPanels {
    *  the handlers; syncMap re-invokes it with the doc's road-layer list. */
   private rebuildRoadRows: ((layers: RoadLayer[], bands: BandCtx, base: RoadBase) => void) | null = null;
   // Goal batch 6: the STYLES rows mirror the doc's scenery style bands.
-  private rebuildStyleRows: ((styles: SceneryStyleBand[], bands: BandCtx) => void) | null = null;
+  private rebuildStyleRows: ((styles: SceneryStyleBand[], bands: BandCtx, defaultLabel: string) => void) | null = null;
   // S10 (Editor panel): the map dropdown — built-ins + registered customs.
   private mapSelEl: HTMLSelectElement | null = null;
   private mapSelProvider: (() => string[]) | null = null;
@@ -1715,15 +1717,24 @@ export class EditPanels {
     const stBody = this.bodyEl('scenery', 'styles');
     if (stBody) {
       stBody.innerHTML = `
+        <div class="edit-tex-layer" data-style-default>
+          <div class="edit-item-row"><span>Track default</span>
+            <span data-style-default-label title="The dressing the track carries where no style band covers it — the track's own prop builder (the world's pre-batch-6 look)">—</span>
+          </div>
+        </div>
         <div data-style-list></div>
         <div class="edit-item-row"><span>Bands</span>
           <button data-style-add title="Add a scenery style band (vegetation mix + roadside dressing family over a track/elevation slice)">Add</button>
         </div>
-        <div class="edit-item-note">Each band dresses a slice of the track in a scenery STYLE — the vegetation mix (species, density, scale, tints) plus the roadside dressing family (city skyline, suburban green belt, countryside farm, beach palms, desert rocks, or none). Start/End are percent of the spine length; the optional elevation slice restricts the band to a height range (both percents of the track's lowest-to-highest terrain). The doc keeps arc-length/elevation metres. Style changes rebuild the world.</div>`;
+        <div class="edit-item-note">The pinned row above is what the selected track wears by default. Each band below dresses a slice of the track in a scenery STYLE — the vegetation mix (species, density, scale, tints) plus the roadside dressing family (city skyline, suburban green belt, countryside farm, beach palms, desert rocks, or none) — overriding the default over its slice. Start/End are percent of the spine length; the optional elevation slice restricts the band to a height range (both percents of the track's lowest-to-highest terrain). The doc keeps arc-length/elevation metres. Style changes rebuild the world.</div>`;
+      const styleDefaultEl = stBody.querySelector('[data-style-default-label]') as HTMLElement;
       const styleListEl = stBody.querySelector('[data-style-list]') as HTMLElement;
       const styleAddBtn = stBody.querySelector('[data-style-add]') as HTMLButtonElement;
       styleAddBtn.addEventListener('click', () => h.onSceneryStyleAdd());
-      this.rebuildStyleRows = (styles: SceneryStyleBand[], bands: BandCtx): void => {
+      this.rebuildStyleRows = (styles: SceneryStyleBand[], bands: BandCtx, defaultLabel: string): void => {
+        // Goal batch 12: refresh the pinned Track-default label (programmatic —
+        // no events, the no-feedback-loop contract).
+        styleDefaultEl.textContent = defaultLabel;
         styleListEl.innerHTML = styles.map((b, i) => {
           const opts = SCENERY_STYLE_IDS.map((id) =>
             `<option value="${id}"${id === b.style ? ' selected' : ''}>${SCENERY_STYLE_NAMES[id]}</option>`).join('');
@@ -1770,7 +1781,7 @@ export class EditPanels {
         }
         styleAddBtn.disabled = styles.length >= SCENERY_STYLE_MAX;
       };
-      this.rebuildStyleRows([], { spineLength: 1, elevLo: 0, elevHi: 1 });
+      this.rebuildStyleRows([], { spineLength: 1, elevLo: 0, elevHi: 1 }, '—');
     }
 
     // ── TRACK (S20 D7): the generator's knobs + presets + generate
@@ -1989,7 +2000,7 @@ export class EditPanels {
     // S26 (D14): the ROAD TEXTURES rows mirror the doc's road layers.
     this.rebuildRoadRows?.(view.roadLayers, view.bands, view.roadBase);
     // Goal batch 6: the STYLES rows mirror the doc's scenery style bands.
-    this.rebuildStyleRows?.(view.sceneryStyles, view.bands);
+    this.rebuildStyleRows?.(view.sceneryStyles, view.bands, view.sceneryDefault);
   }
 }
 

@@ -370,8 +370,10 @@ function applyDomeUniforms(mat: THREE.ShaderMaterial, d: NonNullable<Mood['dome'
   );
 }
 
-/** Elevation/azimuth (deg) → unit direction, three's Sky-addon convention. */
-function sunDir(elevationDeg: number, azimuthDeg: number, out: THREE.Vector3): THREE.Vector3 {
+/** Elevation/azimuth (deg) → unit direction, three's Sky-addon convention.
+ *  Exported (goal batch 12): the ocean grades its glint direction off the
+ *  same helper, so the water's sun and the sky's sun can never disagree. */
+export function sunDir(elevationDeg: number, azimuthDeg: number, out: THREE.Vector3): THREE.Vector3 {
   const phi = THREE.MathUtils.degToRad(90 - elevationDeg);
   const theta = THREE.MathUtils.degToRad(azimuthDeg);
   return out.setFromSphericalCoords(1, phi, theta);

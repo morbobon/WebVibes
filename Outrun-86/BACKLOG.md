@@ -756,3 +756,51 @@ the memory was correct, and the regression was found and fixed
   falloff); the viaduct census/pillar placement must follow the modified
   deck; doc discipline = omit-when-neutral.
 - **Status:** OPEN (todo) — not scheduled.
+
+### CLOSED (goal batch 12, 2026-12-20) — three track-switch defects (operator
+### crop: "the ocean looks super weird (edit mode). and styles are not shown
+### for the track selected. and the spline/road editing handles (teal thingy)
+### is not reset when changing tracks")
+
+- **Ocean mood grade:** the shared ocean material pinned its sunset palette
+  forever (horizon/zenith/glint tuned for the Bay's sunset sky), so the
+  editor's neutral grey room — and every other mood — mirrored a sky that
+  wasn't there. `setOceanMood(id)` (ocean.ts, called from applyMood beside
+  sky.setMood) grades horizon/zenith off the mood's dome palette (sunset,
+  the addon sky, keeps its tuned values), rides the sun direction through
+  sky.ts's sunDir off the addon sky's sun (addon moods) or the key light —
+  the old hardcoded vector even had the sunset azimuth backwards, so the
+  glint sat opposite the visible sun — and darkens the deep water at night.
+  sky.ts exports sunDir so the water and the sky can never disagree again.
+  Readout: __outrun.gfx.ocean() (hex + sunDir).
+- **STYLES pinned row:** stock docs carry no sceneryStyles, so a stock
+  track opened in edit showed an EMPTY band list while the world visibly
+  dressed it through the builder's def.id chain. The STYLES section now
+  carries a pinned "Track default" row (editPanels + view.sceneryDefault via
+  main's sceneryDefaultLabel: city → City skyline, bay → Beach / Bay, …)
+  above the band list; the note points restyling at bands (additive, the
+  world stays byte-identical with zero bands — seeding full-span bands was
+  rejected: tracks carry MIXED zones, so a blanket band would repaint the
+  non-matching zone slices).
+- **Handle reset on switch:** selectMap ran loadTrack BEFORE swapping
+  editDoc, so rebuildWorld's edit-mode readers — nodeEditor.refresh() (the
+  handles' getPoints), spawnEditTraffic (traffic block) and applyKitDoc —
+  saw the PREVIOUS doc: the teal handles parked at the old track's node
+  coordinates on the new spine. The doc now swaps first (plus the
+  enterEdit-missing re-seeds: genKnobs, sculpt grid, traffic flag), and
+  NodeEditor.positions() + editor.handlePositions() give the witness.
+- **Verification:** tools/_diag-switch.mjs 10/10 (sunset grade on title,
+  neutral grade + neutral glint in edit; pinned row reads City skyline on
+  city and Beach / Bay after the dropdown switch; handle count 10 → 14 with
+  every handle exactly on the new doc's node, worst shift 487.65 m;
+  evidence/goal-batch12/edit-bay-styles.jpg); probe-boot + _diag-knobs +
+  _diag-base + probe-all-tracks green; tsc strict clean.
+
+### OPEN (observation, batch 12) — resumed doc points vs the stock spine on
+### enter/switch: docForTrackId resumes a track's OWN slot (user-saved node
+### edits), but enterEdit reuses the live spine and selectMap rebuilds from
+### TRACKS[id] — a saved edit therefore shows handles/doc points off the
+### stock ribbon until the first drag commits (applyTrackPoints re-splines
+### from the doc). Fix shape: rebuild from docDefToTrack(editDoc.track) on
+### enter + switch (the applyTrackPoints path), or re-apply the doc spine
+### after the resume. Not scheduled.

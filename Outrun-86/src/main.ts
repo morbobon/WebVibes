@@ -49,7 +49,7 @@ import {
   applyDressingDeltas, dressingCensus, dressingKeys, dressingPosition, dressingPositionHash,
   dressingRotY, emptyDressingEdits, registerChunkKeys, unregisterChunk, type DressingEdits,
 } from './world/dressing'; // S15 (D5): dressing override layer
-import { updateOcean } from './render/shaders/ocean';
+import { updateOcean, setOceanMood, oceanMoodReadout } from './render/shaders/ocean';
 import { WeatherSystem } from './world/weather';
 import { addRidgeImpostor, ridgeSetMood, setSkirtMood, addSkirtHaze } from './render/effects/impostors';
 import { SkyRig, MOODS, type MoodId } from './render/sky';
@@ -629,6 +629,19 @@ async function boot(): Promise<void> {
     sceneryVegOverlay = sceneryBands.length > 0
       ? makeSceneryVegOverlay(sceneryBands, spine.length) : undefined;
   };
+  /** Goal batch 12 (operator: "styles are not shown for the track selected"):
+   *  the track's DEFAULT dressing as a human label — the pinned STYLES row's
+   *  readout. Mirrors the builder's def.id chain (main.ts's styleProps ===
+   *  'track' branch): what the track wears where no style band covers it. */
+  const sceneryDefaultLabel = (def: TrackDef): string =>
+    def.kitRoads ? 'Kit-road network'
+    : def.id === 'city' ? 'City skyline'
+    : def.id === 'bay' ? 'Beach / Bay'
+    : def.id === 'highland' ? 'Countryside'
+    : def.id === 'nordic' ? 'Nordic pines'
+    : def.id === 'desert' ? 'Desert'
+    : def.id === 'drag' ? 'Drag strip'
+    : 'Track dressing';
   // S15 (D5): the dressing deltas the live scatter renders — set by
   // applyWorldDoc (title/race) and enterEdit (session), rewritten into the
   // instance matrices by applyDressingDeltas on every chunk build + edit.
@@ -804,6 +817,10 @@ async function boot(): Promise<void> {
     lastMood = id;
     sky.setMood(id);
     ridgeSetMood(ridge, id);
+    // Goal batch 12: the ocean mirrors the sky — grade its horizon/zenith/
+    // glint off the same mood (the fixed sunset palette read as a pink wall
+    // under the editor's neutral room and every other mood's dome).
+    setOceanMood(id);
     // Operator backdrop crop 2026-12-14: skirt disc + valley wall grade with
     // the mood (ground tone pulled toward the fog colour) so the horizon band
     // reads in the fog family instead of static dark olive.
@@ -2524,6 +2541,9 @@ async function boot(): Promise<void> {
       roadBase: editDoc.roadBase ?? ROAD_BASE_DEFAULT,
       // Goal batch 6: the STYLES section mirrors the doc's scenery style bands.
       sceneryStyles: editDoc.sceneryStyles ?? [],
+      // Goal batch 12: the pinned Track-default row's label (what the track
+      // wears with no band over a slice).
+      sceneryDefault: sceneryDefaultLabel(def),
       // Goal batch 3: the percent-band conversion context (spine length +
       // ground elevation range) the band rows map 0-100% onto.
       bands: bandCtxNow(),
@@ -3112,9 +3132,22 @@ async function boot(): Promise<void> {
       editPanels.refreshMapSelect(id);
       return true;
     }
-    loadTrack(id, true);
+    // Goal batch 12 (operator: "the spline/road editing handles are not
+    // reset when changing tracks"): the session doc swaps BEFORE the world
+    // rebuild. rebuildWorld's edit-mode readers — nodeEditor.refresh() (the
+    // handles' getPoints), spawnEditTraffic (the doc's traffic block) and
+    // applyKitDoc — ran against the PREVIOUS doc, so the teal handles parked
+    // at the old track's node coordinates on the new spine and the fleet
+    // re-spawned with the old traffic settings. The doc-owned re-seeds below
+    // mirror enterEdit's list (genKnobs, sculpt grid, traffic flag).
     if (mode === 'edit') {
       editDoc = docForTrackId(id); // S11: the shared resume tier (own slot > registry > fresh)
+      editTrafficVisible = editDoc.mapSettings.traffic.enabled; // S9: the doc flag seeds the session
+    }
+    loadTrack(id, true);
+    if (mode === 'edit' && editDoc) {
+      if (editDoc.road) genKnobs = clampKnobs(editDoc.road); // S20 (D7): the ROAD knobs follow the doc
+      sculptLoadFromDoc(); // S18 (D2): the new doc's sculpt decodes in (no sculpt = grid clears)
       mirrorLayerUniforms(); // S24: the resumed doc's layers ride the shaders (drift fix)
       mirrorRoadLayerUniforms(); // S26 (D14): ditto (drift fix)
       itemLayer.setItems(editDoc.items);
@@ -3829,6 +3862,11 @@ async function boot(): Promise<void> {
           settings: { ...saveData.settings, roadMat: { ...saveData.settings.roadMat, [k]: v } },
         });
       },
+      /** Goal batch 12: the ocean mood grade — the shared material's live
+       *  horizon/zenith/deep + sun direction. Proves applyMood's
+       *  setOceanMood call lands (the palette used to pin sunset forever). */
+      ocean: (): { horizon: string; zenith: string; deep: string; sunDir: number[] } =>
+        oceanMoodReadout(),
     },
     editor: {
       enter: (): void => { enterEdit(); },
@@ -4108,6 +4146,9 @@ async function boot(): Promise<void> {
         const p = (editDoc?.track.points ?? [])[i];
         return p ? [p[0], nodeYOf(p[0], p[1]), p[1]] : [0, 0, 0];
       },
+      /** Goal batch 12: the ACTUAL handle mesh positions — the track-switch
+       *  reset witness (must equal nodePosition(i) over the current doc). */
+      handlePositions: (): [number, number, number][] => nodeEditor.positions(),
       moveNode: (i: number, x: number, z: number): void => {
         if (!editDoc || mode !== 'edit') return;
         const pts = editDoc.track.points;

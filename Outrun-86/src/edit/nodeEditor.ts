@@ -77,6 +77,13 @@ export class NodeEditor {
     }
   }
 
+  /** Goal batch 12: the live handle positions — the diag readout that proves
+   *  a track switch re-syncs them (rebuildWorld's refresh used to read the
+   *  PREVIOUS doc's points, parking the handles at the old track's nodes). */
+  positions(): [number, number, number][] {
+    return this.handles.map((m) => [m.position.x, m.position.y, m.position.z]);
+  }
+
   private onDown(e: PointerEvent): void {
     if (!this.enabled || e.button !== 0) return;
     // Grab ONLY when the pointer ray actually hits a handle mesh: a screen-

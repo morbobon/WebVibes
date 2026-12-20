@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TrackDef } from '../../world/trackDef';
 import type { TrackSpine } from '../../world/track';
+import { MOODS, sunDir, type MoodId } from '../sky';
 
 // TDD §3.6 #2 — the no-SSR ocean: one shared ShaderMaterial, three sine waves
 // displacing y in the vertex stage, and a fragment that fakes the reflection
@@ -130,8 +131,9 @@ export const oceanMaterial: THREE.ShaderMaterial = new THREE.ShaderMaterial({
   fog: false, // manual distance blend in-shader (see header note)
   uniforms: {
     uTime: { value: 0 },
-    // Fixed low sunset sun, matching the SkyRig 'sunset' mood (4° elevation,
-    // 205° azimuth) so the glint lands where the sky's sun sits.
+    // Initial values = the sunset tuning; setOceanMood grades every uniform
+    // per mood from then on (goal batch 12 — the old fixed sunset read wrong
+    // under every other mood, the editor's neutral room included).
     uSunDir: { value: new THREE.Vector3(-0.4, 0.12, 0.9).normalize() },
     uHorizon: { value: new THREE.Color(0xff8a5c) },
     uZenith: { value: new THREE.Color(0x2a1e4e) },
@@ -143,6 +145,51 @@ oceanMaterial.userData.shared = true;
 /** Per-frame clock tick — mutates one uniform, zero allocation. */
 export function updateOcean(timeSec: number): void {
   oceanMaterial.uniforms.uTime.value = timeSec;
+}
+
+/** Goal batch 12: the diag readout — the shared material's live grade (hex
+ *  strings + the sun direction), so a test can prove applyMood's
+ *  setOceanMood call lands without spelunking the scene graph. */
+export function oceanMoodReadout(): {
+  horizon: string; zenith: string; deep: string; sunDir: number[];
+} {
+  const u = oceanMaterial.uniforms;
+  return {
+    horizon: `#${(u.uHorizon.value as THREE.Color).getHexString()}`,
+    zenith: `#${(u.uZenith.value as THREE.Color).getHexString()}`,
+    deep: `#${(u.uDeep.value as THREE.Color).getHexString()}`,
+    sunDir: (u.uSunDir.value as THREE.Vector3).toArray(),
+  };
+}
+
+/** Goal batch 12 (operator: "the ocean looks super weird — edit mode"): the
+ *  shared material used to pin the SUNSET palette forever, so the editor's
+ *  neutral grey room (and every non-sunset mood) mirrored a sky that wasn't
+ *  there — pink/violet water under a grey dome. setOceanMood grades the
+ *  uniforms to the active mood:
+ *    • horizon/zenith — the dome palette (every dome mood carries one);
+ *      sunset is the addon sky (no dome) and keeps its tuned values;
+ *    • sun direction — the addon sky's sun for addon moods, the key light
+ *      otherwise, through sky.ts's sunDir so the glint rides the VISIBLE sun
+ *      (the old hardcoded vector even had the sunset azimuth backwards);
+ *    • deep water — the tuned teal, darkened for night.
+ *  main.ts's applyMood calls this beside sky.setMood, so every mode
+ *  boundary (title/race/edit, track swap, mood pick) lands the grade. */
+export function setOceanMood(id: MoodId): void {
+  const m = MOODS[id];
+  const u = oceanMaterial.uniforms;
+  if (m.dome) {
+    (u.uHorizon.value as THREE.Color).setHex(m.dome.horizon);
+    (u.uZenith.value as THREE.Color).setHex(m.dome.zenith);
+  } else {
+    // Sunset — the addon sky's tuned sea palette stays.
+    (u.uHorizon.value as THREE.Color).setHex(0xff8a5c);
+    (u.uZenith.value as THREE.Color).setHex(0x2a1e4e);
+  }
+  const elev = m.addon ? m.addon.elevation : m.sun.elevationDeg;
+  const azim = m.addon ? m.addon.azimuth : m.sun.azimuthDeg;
+  sunDir(elev, azim, u.uSunDir.value as THREE.Vector3);
+  (u.uDeep.value as THREE.Color).setHex(id === 'night' ? 0x07222e : 0x0e3a4a);
 }
 
 /**
