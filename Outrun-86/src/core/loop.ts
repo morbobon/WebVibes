@@ -12,6 +12,11 @@ export class Loop {
   private acc = 0;
   private last = -1;
   private rafId = 0;
+  /** Goal batch 4 (sim menu): the simulation-rate multiplier. Scales the
+   *  accumulator so sim steps (and therefore physics + AI) run slower/faster;
+   *  0 freezes the sim while the render pass (camera, interpolation) keeps
+   *  running at real time. Default 1 = real time. */
+  timeScale = 1;
 
   constructor(
     private readonly sim: SimStep,
@@ -31,7 +36,7 @@ export class Loop {
     const frameDt = this.last < 0 ? STEP : Math.min((now - this.last) / 1000, MAX_FRAME);
     this.last = now;
 
-    this.acc += frameDt;
+    this.acc += frameDt * this.timeScale; // sim menu scales the sim rate, not render
     let steps = 0;
     while (this.acc >= STEP && steps < MAX_STEPS) {
       this.sim(STEP);

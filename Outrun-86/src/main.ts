@@ -405,6 +405,16 @@ async function boot(): Promise<void> {
   // entry, the VIEW checkbox owns it afterwards (the rebuild re-applies it to
   // the fresh fleet: the session toggle survives a track switch).
   let editTrafficVisible = true;
+  // Goal batch 4 (sim menu): the sim-rate session state — pause flag + speed
+  // multiplier (0..2, step 0.1). applySimRate pushes them into the Loop's
+  // timeScale; the render pass (camera, interpolation) stays real time, so
+  // the editor camera keeps flying while the sim is frozen.
+  let simPaused = false;
+  let simSpeed = 1;
+  const applySimRate = (): void => {
+    loop.timeScale = simPaused ? 0 : simSpeed; // `loop` is initialized below; events fire after boot
+    syncEditPanels();
+  };
   /** The exclusive visibility presets (VIEW section row + toolbar dropdown).
    *  S26i (operator 2026-12-18): the preset owns the traffic flag too —
    *  "All" shows the fleet; Terrain/Track mode hides it. The toolbar's
@@ -437,6 +447,8 @@ async function boot(): Promise<void> {
       controlMode: editorCam.controlMode,
       viewMode: viewModeOf(states),
       trafficOn: editTrafficVisible, // S26i: the toolbar checkbox is Traffic now
+      simPaused,                      // goal batch 4: the glyph mirrors pause
+      simSpeed,                       // goal batch 4: the slider mirrors speed
     });
   };
   // S22 (D9): the VIEW section — the visibility registry as checkboxes.
@@ -478,6 +490,16 @@ async function boot(): Promise<void> {
       editTrafficVisible = on;
       editTraffic?.setVisible(on);
       syncEditPanels(); // the VIEW row mirrors the toolbar toggle
+    },
+    // Goal batch 4 (sim menu): pause/resume + speed. Both route through
+    // applySimRate so the Loop and the toolbar never drift apart.
+    onSimPauseToggle: () => {
+      simPaused = !simPaused;
+      applySimRate();
+    },
+    onSimSpeed: (s) => {
+      simSpeed = THREE.MathUtils.clamp(Number.isFinite(s) ? s : 1, 0, 2);
+      applySimRate();
     },
   });
   // Edit mode (S9): the Map panel sections — the doc-facing controls (plan
@@ -2637,6 +2659,13 @@ async function boot(): Promise<void> {
     // dip's busy-skip would fire titleToMenu unmasked + twice.
     if (mode !== 'edit' || editPending) return;
     editPending = true;
+    // Goal batch 4 (sim menu): the sim rate is an edit-session control — a
+    // pause/slowdown must not leak into the title or a race.
+    if (simPaused || simSpeed !== 1) {
+      simPaused = false;
+      simSpeed = 1;
+      loop.timeScale = 1;
+    }
     editTraffic?.dispose();
     editTraffic = null;
     editDoc = null; // S4: the session doc dies with the state (slots persist)
@@ -3534,6 +3563,11 @@ async function boot(): Promise<void> {
     /** Edit mode (S1): enter/exit + fleet handle. `editor` is the growing
      *  automation surface (plan §7) — one entry per build step. */
     enterEdit, exitEdit,
+    /** Goal batch 4 (sim menu): the edit-session sim rate — paused flag +
+     *  speed multiplier (0..2). Reading reflects the Loop's live timeScale. */
+    get sim() {
+      return { paused: simPaused, speed: simSpeed, timeScale: loop.timeScale };
+    },
     /** Pointer diagnostic (operator 2026-12-16): ring + readout, F9 toggles. */
     pointerViz,
     /** M3 (metro soak): dispose EVERY traffic fleet (title attract / drive /

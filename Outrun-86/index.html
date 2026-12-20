@@ -126,6 +126,16 @@
   .edit-toolbar button { padding: 2px 8px; color: #9aa4b5; letter-spacing: 0.08em; }
   .edit-toolbar button:hover { color: #59ffc2; border-color: #59ffc2; }
   .edit-toolbar select { padding: 1px 2px; }
+  /* Goal batch 4 (sim menu): the sim controls ride to the right of the
+     existing ones as their own group — divider + neon-accented slider.
+     The pause button keeps a fixed width so the ⏸/▶ glyph swap never
+     shifts the row. */
+  .edit-sim-group {
+    display: flex; gap: 6px; align-items: center;
+    padding-left: 8px; border-left: 1px solid #2a3140;
+  }
+  .edit-toolbar [data-sim-pp] { min-width: 30px; text-align: center; }
+  .edit-toolbar [data-sim-speed] { width: 90px; accent-color: #59ffc2; cursor: pointer; }
   /* S26h (H3): the VIEW preset row — three slim buttons above the toggles. */
   .edit-view-presets { gap: 4px; }
   .edit-view-presets button { flex: 1 1 auto; min-width: 0; padding: 2px 4px; }

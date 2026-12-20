@@ -43,7 +43,9 @@ try {
         controls: [...el.querySelectorAll('select, input, button')].map((c) => c.dataset.tbMode !== undefined ? 'mode'
           : c.dataset.tbView !== undefined ? 'view'
             : c.dataset.tbTraffic !== undefined ? 'traffic'
-              : c.hasAttribute('data-play-track') ? 'play' : '?'),
+              : c.hasAttribute('data-sim-pp') ? 'sim-pp'
+                : c.hasAttribute('data-sim-speed') ? 'sim-speed'
+                  : c.hasAttribute('data-play-track') ? 'play' : '?'),
       };
     });
     assert(bar !== null, 'the toolbar exists');
@@ -53,8 +55,8 @@ try {
       assert(bar.height <= 44, `the toolbar is slim (height ${bar.height.toFixed(0)}px ≤ 44)`);
       assert(bar.hasPlay && !bar.playInEditorPanel,
         'PLAY TRACK moved to the toolbar (gone from the EDITOR panel)');
-      assert(JSON.stringify(bar.controls) === JSON.stringify(['play', 'mode', 'view', 'traffic']),
-        `the toolbar carries play + control + view-mode + traffic (S26i) (got ${bar.controls.join(',')})`);
+      assert(JSON.stringify(bar.controls) === JSON.stringify(['play', 'mode', 'view', 'traffic', 'sim-pp', 'sim-speed']),
+        `the toolbar carries play + control + view-mode + traffic + sim menu (goal batch 4) (got ${bar.controls.join(',')})`);
     }
 
     // ── 2. The entry defaults: FULL draw distance + neutral light. ────────

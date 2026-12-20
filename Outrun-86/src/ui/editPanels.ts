@@ -114,18 +114,27 @@ export interface ToolbarHandlers {
   onControlMode(mode: string): void;
   onViewMode(mode: string): void;
   onTraffic(on: boolean): void;
+  /** Goal batch 4 (sim menu): pause/resume toggle + speed (0..2). */
+  onSimPauseToggle(): void;
+  onSimSpeed(speed: number): void;
 }
 
 export interface ToolbarView {
   controlMode: string;
   viewMode: 'all' | 'terrain' | 'track' | 'custom';
   trafficOn: boolean;
+  /** Goal batch 4 (sim menu): paused flag + speed multiplier. */
+  simPaused: boolean;
+  simSpeed: number;
 }
 
 interface ToolbarEls {
   modeSel: HTMLSelectElement;
   viewSel: HTMLSelectElement;
   trafficCb: HTMLInputElement;
+  /** Goal batch 4 (sim menu): pause button + speed slider. */
+  simPp: HTMLButtonElement;
+  simSpeed: HTMLInputElement;
 }
 
 /** What main.ts must supply for the FILE section (S11; plan §3.12/§3.19).
@@ -466,6 +475,16 @@ export class EditPanels {
           `</select>` +
         `</label>` +
         `<label><input type="checkbox" data-tb-traffic checked> Traffic</label>` +
+        // Goal batch 4 (sim menu): a second menu to the RIGHT of the
+        // existing controls — pause/resume + a speed slider (0..2, step 0.1;
+        // 0 ≈ paused, 1 real time, 2 double). Grouped + dividered so it
+        // reads as its own menu; the button glyph mirrors the paused state.
+        `<span class="edit-sim-group">` +
+          `<button data-sim-pp title="Pause the simulation">⏸</button>` +
+          `<label>Speed` +
+            `<input type="range" data-sim-speed min="0" max="2" step="0.1" value="1" title="Simulation speed — 0 paused, 1 real time, 2 double">` +
+          `</label>` +
+        `</span>` +
       `</div>` +
       // Persistent controls line (operator 2026-12-16: mouse input felt dead
       // in edit mode — mouse-look hid behind the X key with no on-screen cue).
@@ -1012,11 +1031,16 @@ export class EditPanels {
     const modeSel = this.root.querySelector('[data-tb-mode]') as HTMLSelectElement | null;
     const viewSel = this.root.querySelector('[data-tb-view]') as HTMLSelectElement | null;
     const trafficCb = this.root.querySelector('[data-tb-traffic]') as HTMLInputElement | null;
-    if (!modeSel || !viewSel || !trafficCb) return;
+    const simPp = this.root.querySelector('[data-sim-pp]') as HTMLButtonElement | null;
+    const simSpeed = this.root.querySelector('[data-sim-speed]') as HTMLInputElement | null;
+    if (!modeSel || !viewSel || !trafficCb || !simPp || !simSpeed) return;
     modeSel.addEventListener('change', () => h.onControlMode(modeSel.value));
     viewSel.addEventListener('change', () => h.onViewMode(viewSel.value));
     trafficCb.addEventListener('change', () => h.onTraffic(trafficCb.checked));
-    this.toolbarEls = { modeSel, viewSel, trafficCb };
+    // Goal batch 4 (sim menu): pause toggle + speed slider.
+    simPp.addEventListener('click', () => h.onSimPauseToggle());
+    simSpeed.addEventListener('input', () => h.onSimSpeed(Number(simSpeed.value)));
+    this.toolbarEls = { modeSel, viewSel, trafficCb, simPp, simSpeed };
   }
 
   /** S26h (H3): mirror the session state into the toolbar. The Custom
@@ -1028,6 +1052,11 @@ export class EditPanels {
     els.modeSel.value = view.controlMode;
     els.viewSel.value = view.viewMode;
     els.trafficCb.checked = view.trafficOn;
+    // Goal batch 4 (sim menu): the glyph mirrors the paused state, the slider
+    // mirrors the speed. Programmatic writes fire no events.
+    els.simPp.textContent = view.simPaused ? '▶' : '⏸';
+    els.simPp.title = view.simPaused ? 'Resume the simulation' : 'Pause the simulation';
+    els.simSpeed.value = String(view.simSpeed);
   }
 
   /** enterEdit sync: mirror the session state into the controls (traffic +
