@@ -592,3 +592,27 @@ the memory was correct, and the regression was found and fixed
   requests matching "street"; city + bay chunk rebuild clean (0
   errCount, no flips); tsc strict clean.
 
+### OPEN — road textures must react to rain and snow (operator 2026-12-20,
+### goal-batch-6 session: "ensure that all road texures are reacting to rain
+### and snow somehow - be that by switching to another material/shader - or
+### to another variant of the same texture")
+
+- **Ask:** every road-texture layer (the painted layers of the ROAD TEXTURES
+  kit, not just the base strip) must visibly change with precipitation —
+  via a material/shader switch or a per-texture variant.
+- **Current state:** the layer kit (roadLayers.ts + the track.ts blend)
+  paints each layer's albedo/roughness over the base strip regardless of
+  weather. The wet-road mirror/SSR/puddle kit gates on `weather.rainLevel`
+  (the 2026-12-14 wet-road rule) and snow tracks carry surface-zone base
+  tints (#12), but a PAINTED layer itself does not react.
+- **Candidate shapes:** (a) a per-layer wet variant (darker albedo + lower
+  roughness + the rain bump) blended by rainLevel; (b) a per-layer snow
+  variant (albedo toward the surface snow tint + roughness up) blended by
+  snowfall; (c) a shader-side weather term tinting/roughening every layer
+  uniformly. Constraints: stay inside the 16-unit fragment budget
+  (ROAD_LAYER_MAX = 3; probe-units per track) and the byte-stable doc
+  discipline (any new record key omit-when-optional).
+- **Status:** OPEN — filed 2026-12-20; rides with the rain rework batch
+  (rain depth/shading + wet-surface high-frequency bump + dynamic drop
+  bumps at ultra), the next scheduled build.
+
