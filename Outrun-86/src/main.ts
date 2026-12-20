@@ -1086,6 +1086,9 @@ async function boot(): Promise<void> {
     // S26 (D16): ULTRA — the top tier: 4096² shadows + the full-res baseline.
     else if (tierId === 'ultra') { sky.setShadowRes(4096); weather.setDensity(1); kit.setResStart(0); }
     else { sky.setShadowRes(2048); weather.setDensity(1); kit.setResStart(0); }
+    // Goal batch 8 (operator: "dynamic sharp bumps (at ultra)"): the sharp
+    // drop-impact ripples on the wet film are an ULTRA-only fidelity pass.
+    reflectUniforms.uImpact.value = tierId === 'ultra' ? 1 : 0;
     // Operator goal 2026-12-20: the ULTRA fidelity pass keeps the soft PCF
     // penumbra + the volumetric cloud deck; the civvy beam cones + six-spot
     // pool are retired (bloom-only headlights now — traffic.ts setLightsOn).
@@ -3441,6 +3444,9 @@ async function boot(): Promise<void> {
       weather.update(frameDt, camera.position, car.renderPos); // particles follow the car; splash rides the road under it
       oceanT += frameDt;
       reflectUniforms.uTime.value = oceanT; // wet-road reflection bump drift
+      // Goal batch 8: the wet-film bump/ripple amplitude rides the live rain
+      // (a dry ribbon keeps uWet 0 → no water wobble on the reflection taps).
+      reflectUniforms.uWet.value = weather.rainLevel;
       updateOcean(oceanT);
       updateWind(oceanT); // vegetation wind — shares the monotonic world-anim clock
       // Phase 18 FX — flare gate → haze → skidmarks → smoke. Reads the current
@@ -3624,7 +3630,11 @@ async function boot(): Promise<void> {
       // with the shower — light rain keeps the tuned 0.45 SSR / 0.75 mirror,
       // a full downpour reaches ~1.2× (still under the 0.55 SSR close-up
       // verdict that read milky, per the phase-17 note).
-      const rainBoost = 0.85 + 0.35 * weather.rainLevel;
+      // Goal batch 8 (operator: "let the reflection be proportional to the
+      // amount of rain"): the affine boost is widened so a light shower keeps
+      // a modest film while a downpour reaches a clearly stronger mirror —
+      // the read scales with the shower instead of hovering near flat.
+      const rainBoost = 0.70 + 0.60 * weather.rainLevel;
       // Street-light road streaks ride the same rain truth (operator: the
       // dry-dusk wash on the edge line).
       setStreetStreakRain(weather.rainLevel);

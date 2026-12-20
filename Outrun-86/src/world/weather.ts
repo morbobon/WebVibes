@@ -52,11 +52,14 @@ const HALF_W = BOX_W / 2;
 const HALF_H = BOX_H / 2;
 const HALF_D = BOX_D / 2;
 
-// 2200 drops in the 56×36×56 camera box ≈ 0.019 drops/m³. The mid-round
-// bumps (3200–4400) read as whiteout stick-storms on top of additive
-// blending; the density that works with the final alpha lives here. Still
-// one instanced draw call; setDensity() halves .count on Low.
-const RAIN_COUNT = 2200;
+// Goal batch 8 (operator: "smaller/denser while more transparent"): the base
+// field is denser than the old 2200 so a full-intensity downpour actually
+// reads heavy — but every drop is SMALLER (thinner/shorter streak) and MORE
+// TRANSPARENT (lower uOpacity) than the whiteout-prone 2026-12 rounds, so the
+// denser field doesn't stack into a stick-storm. Intensity scales the drawn
+// count (update()), so 0..1 spans "almost none" → "VERY heavy". Still one
+// instanced draw call; setDensity() halves .count on Low.
+const RAIN_COUNT = 3000;
 const SPLASH_COUNT = 160;
 const SNOW_COUNT = 1200;
 
@@ -89,6 +92,7 @@ attribute float aRand;
 varying float vFade;
 varying float vTrail;
 varying float vRnd;
+varying float vShade;
 varying vec2 vQuad;
 void main() {
   // Bounded sawtooth fall: each drop cycles the box height at its own
@@ -128,7 +132,9 @@ void main() {
   float spd = length(uVel);
   float stretch = 1.0 + min(spd, 45.0) * 0.014;
   float zc = max(0.5, -mv.z);
-  float wid = (0.0035 + aRand * 0.0030) * zc * (1.0 + min(spd, 45.0) * 0.005);
+  // Goal batch 8: finer streaks (thinner width) — the denser field carries
+  // the volume, each drop stays a fine slash.
+  float wid = (0.0024 + aRand * 0.0020) * zc * (1.0 + min(spd, 45.0) * 0.005);
   // Screen-constant streak length: a world-space quad projects longer the
   // closer it is, so near drops became 20%-of-screen slashes (operator crop
   // 2026-12-15). Scaling world length by view depth (ref 8 m) keeps every
@@ -146,6 +152,10 @@ void main() {
   vFade = smoothstep(0.9, 2.8, -mv.z) * (1.0 - smoothstep(36.0, 52.0, -mv.z));
   // Per-drop alpha variation so the field never reads as stamped confetti.
   vRnd = 0.7 + 0.6 * aRand;
+  // Goal batch 8 (operator: "toned with shading and have more depth"):
+  // aerial-perspective shade — far drops dim toward ~55% so the field has a
+  // depth gradient instead of a flat sheet of equal-brightness streaks.
+  vShade = 1.0 - 0.45 * smoothstep(6.0, 44.0, -mv.z);
   // Quad-local coords for the fragment-side soft profile. The soft fade
   // MUST be per-fragment: a quad has only 4 corner vertices, all sitting
   // at |x| = 0.5 where the width fade is exactly 0 — a per-vertex vSoft
@@ -160,6 +170,7 @@ uniform float uOpacity;
 varying float vFade;
 varying float vTrail;
 varying float vRnd;
+varying float vShade;
 varying vec2 vQuad;
 void main() {
   // Soft smear profile, per-fragment: fade across the width (hard quad
@@ -167,7 +178,11 @@ void main() {
   // a hard cap.
   float soft = (1.0 - smoothstep(0.18, 0.5, abs(vQuad.x)))
              * (1.0 - smoothstep(0.44, 0.5, vQuad.y));
-  gl_FragColor = vec4(0.62, 0.72, 0.86, uOpacity * vFade * vTrail * vRnd * soft);
+  // vShade (aerial perspective) rides the alpha: far drops contribute less
+  // added luminance, giving the field depth. Additive blending keeps the
+  // night read (the 2026-12-15 lesson) — "more transparent" here means a
+  // lower added-luminance ceiling, which the batch-8 base opacity drops.
+  gl_FragColor = vec4(0.62, 0.72, 0.86, uOpacity * vFade * vTrail * vRnd * vShade * soft);
 }
 `;
 
@@ -316,10 +331,11 @@ export class WeatherSystem {
       head[i3 + 1] = (rnd() * 2 - 1) * HALF_H;
       head[i3 + 2] = (rnd() * 2 - 1) * HALF_D;
       speed[i] = 16 + rnd() * 8; // 16–24 m/s fall
-      len[i] = 0.26 + rnd() * 0.29; // 0.26–0.55 m at the 8 m reference depth
-                                    // (lenScale below keeps on-screen length
-                                    // ~constant; world-constant streaks read
-                                    // as white slashes up close)
+      // Goal batch 8: finer drops — the streak is shorter at the 8 m
+      // reference depth (lenScale below keeps on-screen length ~constant;
+      // world-constant streaks read as white slashes up close). Smaller +
+      // denser + more transparent is the operator's rain read.
+      len[i] = 0.18 + rnd() * 0.20;
       rand[i] = rnd(); // phase, jitter, width variation — all frozen
     }
     this.rainGeo.setAttribute('aHead', new THREE.InstancedBufferAttribute(head, 3));
@@ -506,13 +522,24 @@ export class WeatherSystem {
       // (four corner vertices, all zeros), fixed per-fragment; the
       // whiteout-stick rounds were too much alpha+count on top of additive
       // over an already-lit city.
-      ru.uOpacity.value = 0.42 * this.rainIntensity;
+      // Goal batch 8 (operator: "slider for intensity from 0..1 almost none
+      // to VERY heavy"): intensity drives DENSITY (drawn count) as well as
+      // per-drop alpha. The count floor keeps light rain from reading empty;
+      // a full downpour draws the whole (smaller, finer) field. The opacity
+      // base is lower than the old 0.42 ("more transparent") with a floor so
+      // a light shower still registers on night asphalt.
+      const densK = 0.15 + 0.85 * this.rainIntensity;
+      this.rain.count = Math.max(1, Math.round(this.activeRain * densK));
+      ru.uOpacity.value = 0.30 * (0.45 + 0.55 * this.rainIntensity);
       // Splash decals ride the slick road just under the car; tire spray
-      // scales with speed (0.5× parked → full at ~35 m/s).
+      // scales with speed (0.5× parked → full at ~35 m/s). Goal batch 8:
+      // "subtle rain drop splash/rings" — the ring alpha base is trimmed so
+      // they read as impact sparkle, not strobes.
       this.splash.visible = true;
+      this.splash.count = Math.max(1, Math.round(this.activeSplash * (0.35 + 0.65 * this.rainIntensity)));
       const su = this.splashMat.uniforms;
       su.uTime.value = this.time;
-      su.uOpacity.value = this.rainIntensity * (0.5 + 0.5 * Math.min(1, speed / 35));
+      su.uOpacity.value = 0.75 * this.rainIntensity * (0.5 + 0.5 * Math.min(1, speed / 35));
       // Chassis origin rides ~0.65 m above the road; drop the ring plane onto it.
       if (carPos) this.splash.position.set(carPos.x, carPos.y - 0.62, carPos.z);
       else this.splash.position.set(cx, cy - 3.4, cz);

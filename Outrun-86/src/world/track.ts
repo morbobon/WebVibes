@@ -635,6 +635,14 @@ export const reflectUniforms = {
   // world-anchored procedural ripple now wobbles both taps (main.ts drives
   // this off the monotonic world-anim clock; one float write per frame).
   uTime: { value: 0 },
+  // Goal batch 8 (operator: "high frequency bump maps on wet surfaces" +
+  // "dynamic sharp bumps (at ultra) to mimic the drops hitting"): uWet is the
+  // live rain wetness 0..1 (main drives it off weather.rainLevel while the
+  // slick gate is open) and scales the ripple/bump amplitude so a dry ribbon
+  // never wears water wobble; uImpact is the quality gate (1 on ULTRA, else
+  // 0) that switches on the sharp transient drop-impact ripples.
+  uWet: { value: 0 },
+  uImpact: { value: 0 },
 };
 
 /** Tileable fbm value-noise puddle mask (module lazy singleton, shared).
@@ -852,6 +860,11 @@ function roadMaterial(surf: SurfaceId, roadWidth: number): THREE.MeshStandardMat
         shader.uniforms.tPuddle = reflectUniforms.tPuddle;
         shader.uniforms.uPuddleScales = reflectUniforms.uPuddleScales;
         shader.uniforms.uTime = reflectUniforms.uTime;
+        // Goal batch 8: wetness + ULTRA impact gate ride the shared uniforms
+        // (main drives uWet off weather.rainLevel while the slick gate is
+        // open; uImpact is the quality tier).
+        shader.uniforms.uWet = reflectUniforms.uWet;
+        shader.uniforms.uImpact = reflectUniforms.uImpact;
         shader.vertexShader = shader.vertexShader
           .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
           .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
@@ -866,6 +879,8 @@ uniform float uReflectStrength;
 uniform float uSsrStrength;
 uniform vec2 uResolution;
 uniform float uTime;
+uniform float uWet;
+uniform float uImpact;
 // Tileable value-noise pair for the reflection bump: two octaves of
 // ground-anchored ripple, finite-differenced into a wobble vector that
 // perturbs the mirror/SSR tap UVs ("add bumpmaps to the reflection").
@@ -895,7 +910,26 @@ vec2 reflectBump(vec2 wp) {
   float e2 = 0.5;
   bx += 0.5 * (rNoise(bp2 + vec2(e2, 0.0)) - rNoise(bp2 - vec2(e2, 0.0)));
   bz += 0.5 * (rNoise(bp2 + vec2(0.0, e2)) - rNoise(bp2 - vec2(0.0, e2)));
-  return vec2(bx, bz);
+  // Goal batch 8 (operator: "high frequency bump maps on wet surfaces"): a
+  // third, much finer octave (w*6.5) so the wet film carries high-frequency
+  // relief instead of only the two slow undulations above.
+  vec2 bp3 = w * 6.5 - vec2(uTime * 0.52, uTime * 0.41);
+  float e3 = 0.40;
+  bx += 0.25 * (rNoise(bp3 + vec2(e3, 0.0)) - rNoise(bp3 - vec2(e3, 0.0)));
+  bz += 0.25 * (rNoise(bp3 + vec2(0.0, e3)) - rNoise(bp3 - vec2(0.0, e3)));
+  // Goal batch 8 (operator: "dynamic sharp bumps (at ultra) to mimic the
+  // drops hitting"): a fast-drifting fine lattice thresholded into narrow
+  // spikes — individual drops striking the film. uImpact (ULTRA gate) switches
+  // the whole term off below ULTRA so lower tiers keep the calm film.
+  vec2 bp4 = w * 9.0 + vec2(uTime * 1.9, uTime * 1.5);
+  float e4 = 0.30;
+  float ix = rNoise(bp4 + vec2(e4, 0.0)) - rNoise(bp4 - vec2(e4, 0.0));
+  float iz = rNoise(bp4 + vec2(0.0, e4)) - rNoise(bp4 - vec2(0.0, e4));
+  float spike = uImpact * smoothstep(0.22, 0.55, abs(ix) + abs(iz));
+  bx += spike * ix * 1.6;
+  bz += spike * iz * 1.6;
+  // Wetness scales the whole wobble: a dry ribbon never wears water ripple.
+  return vec2(bx, bz) * uWet;
 }
 `)
           // Puddle film mask (world XZ — ground-fixed, two scales so the tile
