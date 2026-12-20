@@ -224,9 +224,9 @@ try {
     });
     assert(ui.sec && ui.rows === 2,
       `the Add button builds a row per layer (${ui.rows} rows, section ${ui.sec})`);
-    assert(JSON.stringify(ui.controls) === JSON.stringify(['texture', 'opacity', 'sLow', 'sHigh', 'variation', 'blend'])
+    assert(JSON.stringify(ui.controls) === JSON.stringify(['texture', 'opacity', 'sLow', 'sHigh', 'variation', 'blend', 'mask', 'maskScale', 'maskOpacity'])
       && ui.options >= 12,
-      `the row carries every control + the catalogue (${JSON.stringify(ui.controls)}, ${ui.options} options)`);
+      `the row carries every control + the catalogue incl. the goal-batch-5 mask trio (${JSON.stringify(ui.controls)}, ${ui.options} options)`);
     assert(Math.abs(ui.docHigh - ui.expectHigh) < 0.01,
       `the sHigh% commit lands in the doc as metres (${ui.docHigh} ≈ ${ui.expectHigh} = 50% of the spine)`);
     assert(ui.rowsAfter === 1 && ui.docAfter === 1,

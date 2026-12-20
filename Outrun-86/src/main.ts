@@ -3716,13 +3716,15 @@ async function boot(): Promise<void> {
       /** Drift guard readout: the LIVE road-layer uniform count (mirrors on
         *  every doc mutation AND swap path — same contract as texUniformCount). */
       roadUniformCount: (): number => roadLayerUniforms.count.value,
-      /** The full road-layer uniform readout: per-layer a/b vec4s (a: opacity,
-        *  sLow, sHigh, variation — b: blend, 0, nflip, 0) + the spine scale
-        *  (sPerV = metres of arc per ribbon-v unit, width, tileM). */
+      /** The full road-layer uniform readout: per-layer a/b/c vec4s (a:
+        *  opacity, sLow, sHigh, variation — b: blend, mask mode, nflip, 0 —
+        *  c: maskScale, maskOpacity, 0, 0) + the spine scale (sPerV = metres
+        *  of arc per ribbon-v unit, width, tileM). */
       roadUniforms: () => ({
         count: roadLayerUniforms.count.value,
         a: roadLayerUniforms.a.value.map((v) => v.toArray()),
         b: roadLayerUniforms.b.value.map((v) => v.toArray()),
+        c: roadLayerUniforms.c.value.map((v) => v.toArray()),
         sPerV: roadLayerUniforms.sPerV.value,
         width: roadLayerUniforms.width.value,
         tileM: roadLayerUniforms.tileM.value,

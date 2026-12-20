@@ -37,11 +37,26 @@ export interface RoadLayer {
   sLow: number;
   /** Metres of arc length — the band's upper edge. */
   sHigh: number;
-  /** 0..1 — smooth-noise wobble on the band edges (perlin-style). */
+  /** 0..4 — smooth-noise wobble on the band edges (perlin-style), as a
+   *  fraction of the FULL band width. Goal batch 5: the ceiling widened from
+   *  1 to 4 ("variation should allow much higher values") — above 1 the edge
+   *  wanders further than the band is wide, which is the point. */
   variation: number;
   /** Metres — how softly the opacity falls to 0 outside the range. */
   blend: number;
+  /** Goal batch 5: the alpha mask, mirroring the terrain kit's noise mask
+   *  (roads have no sea level, so hydrology is deliberately absent). */
+  mask: 'none' | 'noise';
+  /** 0..1 — the noise mask's patch scale: 0 ≈ 3 m cells, 1 ≈ 30 m. */
+  maskScale: number;
+  /** 0..1 — the noise mask's alpha gain: 0 = all black (masked out),
+   *  1 = the full patchiness. */
+  maskOpacity: number;
 }
+
+/** Goal batch 5: the mask mode id packed into the B uniform's y slot (the
+ *  terrain kit's MASK_MODE, minus hydrology — a road ribbon has no datum). */
+const MASK_MODE: Record<RoadLayer['mask'], number> = { none: 0, noise: 1 };
 
 /** Hard cap — the shader's uniform arrays are sized to this.
  *  BUDGET (S26k, operator 2026-12-19: "the road disappears once in a while,
@@ -118,13 +133,18 @@ export function normalizeRoadLayer(raw: Partial<RoadLayer>): RoadLayer {
   let sLow = isNum(raw.sLow) ? clamp(raw.sLow, ...S_RANGE) : 0;
   let sHigh = isNum(raw.sHigh) ? clamp(raw.sHigh, ...S_RANGE) : 150;
   if (sLow > sHigh) { const t = sLow; sLow = sHigh; sHigh = t; }
+  const mask = raw.mask === 'noise' ? 'noise' : 'none';
   return {
     texture,
     opacity: isNum(raw.opacity) ? clamp(raw.opacity, 0, 1) : 1,
     sLow: r2(sLow),
     sHigh: r2(sHigh),
-    variation: isNum(raw.variation) ? clamp(raw.variation, 0, 1) : 0,
+    variation: isNum(raw.variation) ? clamp(raw.variation, 0, 4) : 0,
     blend: isNum(raw.blend) ? clamp(raw.blend, 0, 50) : 2,
+    // Goal batch 5: the terrain kit's mask trio (key order = serialised order).
+    mask,
+    maskScale: isNum(raw.maskScale) ? clamp(raw.maskScale, 0, 1) : 0.25,
+    maskOpacity: isNum(raw.maskOpacity) ? clamp(raw.maskOpacity, 0, 1) : 1,
   };
 }
 
@@ -216,8 +236,12 @@ export const roadLayerUniforms = {
   nr: { value: Array.from({ length: ROAD_LAYER_MAX }, (): THREE.Texture => whiteTex) },
   /** x opacity · y sLow · z sHigh · w variation */
   a: { value: Array.from({ length: ROAD_LAYER_MAX }, v4) },
-  /** x blend · y spare · z normal G flip (1 = DirectX file) · w spare */
+  /** x blend · y mask mode (0 none / 1 noise) · z normal G flip (1 = DirectX) · w spare */
   b: { value: Array.from({ length: ROAD_LAYER_MAX }, v4) },
+  /** Goal batch 5: x maskScale · y maskOpacity (z,w spare) — the terrain
+   *  kit's c packing. A uniform vec4 array costs no texture unit, so the
+   *  16-unit fragment budget (ROAD_LAYER_MAX's cap) is untouched. */
+  c: { value: Array.from({ length: ROAD_LAYER_MAX }, v4) },
   /** Metres of arc length per ribbon-uv.y unit (length / tileCount). */
   sPerV: { value: 24 },
   /** Ribbon width in metres (uv.x spans it). */
@@ -237,10 +261,12 @@ export function applyRoadLayers(layers: RoadLayer[]): void {
     roadLayerUniforms.nr.value[i] = l ? roadLayerNR(l.texture) : whiteTex;
     if (l) {
       roadLayerUniforms.a.value[i].set(l.opacity, l.sLow, l.sHigh, l.variation);
-      roadLayerUniforms.b.value[i].set(l.blend, 0, entry?.nflip ?? 0, 0);
+      roadLayerUniforms.b.value[i].set(l.blend, MASK_MODE[l.mask], entry?.nflip ?? 0, 0);
+      roadLayerUniforms.c.value[i].set(l.maskScale, l.maskOpacity, 0, 0);
     } else {
       roadLayerUniforms.a.value[i].set(0, 0, 0, 0);
       roadLayerUniforms.b.value[i].set(0, 0, 0, 0);
+      roadLayerUniforms.c.value[i].set(0, 0, 0, 0);
     }
   }
   roadLayerUniforms.count.value = n;

@@ -673,6 +673,7 @@ function injectRoadLayerShader(
   shader.uniforms.uRoadLayerNR = U.nr;
   shader.uniforms.uRoadLayerA = U.a;
   shader.uniforms.uRoadLayerB = U.b;
+  shader.uniforms.uRoadLayerC = U.c; // goal batch 5: mask scale/opacity
   shader.uniforms.uRoadSPerV = U.sPerV;
   shader.uniforms.uRoadWidthM = U.width;
   shader.uniforms.uRoadTileM = U.tileM;
@@ -696,15 +697,27 @@ vRoadU = uv.x * uRoadWidthM;`);
     blocks.push(`
   if (uRoadLayerCount > ${li}) {
     vec4 A = uRoadLayerA[${li}];
+    vec4 B = uRoadLayerB[${li}];
     float wob = (rlNoise(vec2(vRoadS / 12.0 + ${(li * 7.31).toFixed(2)}, ${(li * 3.17).toFixed(2)})) - 0.5)
               * 2.0 * A.w * (A.z - A.y);
     float lo = A.y + wob;
     float hi = A.z + wob;
-    float bl = uRoadLayerB[${li}].x;
+    float bl = B.x;
     float e = bl > 0.001
       ? smoothstep(lo - bl, lo, vRoadS) * (1.0 - smoothstep(hi, hi + bl, vRoadS))
       : step(lo, vRoadS) * step(vRoadS, hi);
-    float w = clamp(A.x * e, 0.0, 1.0);
+    // Goal batch 5: the terrain kit's patchy noise mask (two octaves, the
+    // second keeping the 0.41 ratio). A road ribbon has no sea level, so only
+    // mode 1 (noise) exists; mode 0 leaves m at 1 (the layer unmasked).
+    float m = 1.0;
+    if (int(B.y + 0.5) == 1) {
+      float ps = mix(3.0, 30.0, uRoadLayerC[${li}].x);
+      vec2 rp = vec2(vRoadU, vRoadS);
+      float fb = rlNoise(rp / ps) * 0.62
+               + rlNoise(rp / (ps * 0.41) + 11.1) * 0.38;
+      m = smoothstep(0.38, 0.62, fb) * uRoadLayerC[${li}].y;
+    }
+    float w = clamp(A.x * e * m, 0.0, 1.0);
     if (w > 0.001) {
       vec2 luv = vec2(vRoadU, vRoadS) / uRoadTileM;
       diffuseColor.rgb = mix(diffuseColor.rgb, texture2D(uRoadLayerAlbedo[${li}], luv).rgb, w);
@@ -723,6 +736,7 @@ uniform sampler2D uRoadLayerAlbedo[${ROAD_LAYER_MAX}];
 uniform sampler2D uRoadLayerNR[${ROAD_LAYER_MAX}];
 uniform vec4 uRoadLayerA[${ROAD_LAYER_MAX}];
 uniform vec4 uRoadLayerB[${ROAD_LAYER_MAX}];
+uniform vec4 uRoadLayerC[${ROAD_LAYER_MAX}]; // goal batch 5: mask scale/opacity
 uniform float uRoadTileM;
 float gRoadRL;
 float gRoadRW;

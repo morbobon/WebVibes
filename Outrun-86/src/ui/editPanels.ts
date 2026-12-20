@@ -1593,7 +1593,7 @@ export class EditPanels {
         <div class="edit-item-row"><span>Layers</span>
           <button data-road-add title="Add a road-texture layer (blended by arc-length band)">Add</button>
         </div>
-        <div class="edit-item-note">Each layer blends its road texture over the base strip between two positions along the track — Start/End are percent of the spine length (0% = the spine start, 50% = the halfway point; the doc keeps arc-length metres). Variation wobbles the band edges with noise; blend softens the fall-off outside the range; the layer's roughness rides along (packed normal/roughness scans contribute). Visual only — wheel friction still reads the generator's surface zones.</div>`;
+        <div class="edit-item-note">Each layer blends its road texture over the base strip between two positions along the track — Start/End are percent of the spine length (0% = the spine start, 50% = the halfway point; the doc keeps arc-length metres). Variation wobbles the band edges with noise (up to 4× the band width); blend softens the fall-off outside the range; the mask gates alpha with patchy noise (scale sets the patch size, opacity scales the mask's alpha); the layer's roughness rides along (packed normal/roughness scans contribute). Visual only — wheel friction still reads the generator's surface zones.</div>`;
       const roadListEl = roadBody.querySelector('[data-road-list]') as HTMLElement;
       const roadAddBtn = roadBody.querySelector('[data-road-add]') as HTMLButtonElement;
       roadAddBtn.addEventListener('click', () => h.onRoadLayerAdd());
@@ -1601,6 +1601,9 @@ export class EditPanels {
       // Same no-feedback-loop contract as the ground rows: syncMap
       // re-invokes the builder with the doc's list; programmatic writes
       // fire no events.
+      // Goal batch 5: the road mask choices — the terrain kit's noise mask,
+      // minus hydrology (a road ribbon has no sea-level datum).
+      const roadMasks: [string, string][] = [['none', 'None'], ['noise', 'Noise']];
       this.rebuildRoadRows = (layers: RoadLayer[], bands: BandCtx): void => {
         roadListEl.innerHTML = layers.map((l, i) => {
           const opts = catalog.map((c) =>
@@ -1616,8 +1619,14 @@ export class EditPanels {
             <div class="edit-item-row"><span>Opacity</span><input type="range" data-road="opacity" min="0" max="1" step="0.05" value="${l.opacity}"></div>
             <div class="edit-item-row"><span>Start %</span><input type="number" data-road="sLow" min="0" max="100" step="1" value="${pctOf(0, bands.spineLength, l.sLow)}" title="${bandTitle}"></div>
             <div class="edit-item-row"><span>End %</span><input type="number" data-road="sHigh" min="0" max="100" step="1" value="${pctOf(0, bands.spineLength, l.sHigh)}" title="${bandTitle}"></div>
-            <div class="edit-item-row"><span>Variation</span><input type="range" data-road="variation" min="0" max="1" step="0.05" value="${l.variation}" title="Smooth-noise wobble on the band edges, as a fraction of the band width"></div>
+            <div class="edit-item-row"><span>Variation</span><input type="range" data-road="variation" min="0" max="4" step="0.05" value="${l.variation}" title="Smooth-noise wobble on the band edges, as a fraction of the band width (goal batch 5: raised to 4 — above 1 the edge wanders further than the band is wide)"></div>
             <div class="edit-item-row"><span>Blend m</span><input type="range" data-road="blend" min="0" max="50" step="0.5" value="${l.blend}" title="How softly the opacity falls to zero outside the band"></div>
+            <div class="edit-item-row"><span>Mask</span>
+              <select data-road="mask">${roadMasks.map(([v, label]) =>
+                `<option value="${v}"${l.mask === v ? ' selected' : ''}>${label}</option>`).join('')}</select>
+            </div>
+            <div class="edit-item-row"><span>Noise scale</span><input type="range" data-road="maskScale" min="0" max="1" step="0.05" value="${l.maskScale}" title="The Perlin mask's patch size: 0 ≈ 3 m cells, 1 ≈ 30 m (Noise mask only)"></div>
+            <div class="edit-item-row"><span>Mask opacity</span><input type="range" data-road="maskOpacity" min="0" max="1" step="0.05" value="${l.maskOpacity}" title="The Perlin mask's alpha gain: 0 = all black (the layer is masked out), 1 = the full patchiness (Noise mask only)"></div>
             <div class="edit-item-row"><span></span>
               <button data-road-remove title="Remove this layer">Remove</button>
             </div>
