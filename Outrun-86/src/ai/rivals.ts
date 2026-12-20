@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrackSpine } from '../world/track';
 import { mulberry32 } from '../world/terrain';
-import { splitLightGeo, isLightMesh, type TrafficPlayer, type CivvySnap } from './traffic';
+import { splitLightGeo, isLightMesh, laneOffset, type TrafficPlayer, type CivvySnap } from './traffic';
 import { getCarBank, unitExtents, type CarUnit } from '../cars/glbCars';
 import type { PhysicsWorld } from '../physics/world';
 import { RapierVehicle, chassisShapeFor, type ChassisShape, type Controls } from '../physics/vehicle';
@@ -654,29 +654,69 @@ export class RivalFleet {
     }
   }
 
-  /** Standing grid: everyone on the start line, lateral stagger (fair sprint).
-   *  RIGHT-HAND TRAFFIC (operator 2026-12-14): the grid lives on the PLAYER's
-   *  carriageway — the NEGATIVE half of the ribbon (the spine side vector is
-   *  the LEFT normal of travel); the positive half belongs to the oncoming
-   *  civvy flow. The old full-width stagger ([0.43, −0.43, 0.8, −0.8, 1.0]·half)
-   *  parked two of three rivals IN the oncoming lanes — they welded to the
-   *  opposing queue at the line and jammed the start (operator probe). Slots
-   *  spread evenly from three metres off the centre line out to 0.9 m
-   *  inside the road edge; the step shrinks when the field outgrows the band.
-   *  The inner edge moved −1.4 → −3.0 after the GO crop of 2026-12-14: the
-   *  player stages on the CENTRE line (reset() lateral 0), so a −1.4 slot
-   *  parked the inner rival 1.4 m from a 1.9 m-wide shell — the grid welded
-   *  side-on at launch instead of running. */
+  /** Standing grid (operator goal 2026-12-20: "cars spawn in the same place
+   *  ... causing them to jump around"). RIGHT-HAND TRAFFIC (2026-12-14): the
+   *  grid lives on the PLAYER's carriageway — the NEGATIVE half of the ribbon
+   *  (the spine side vector is the LEFT normal of travel); the positive half
+   *  belongs to the oncoming civvy flow. The old evenly-spread row could
+   *  (a) stack rivals ON TOP of each other when the band shrank below the
+   *  shell width (metropol/minimal: 0.55-1.05 m steps for 1.9 m-wide shells —
+   *  the solver ejected them and the field jumped), and (b) park a rival ON
+   *  a same-way civvy lane centre (minimal: slot −3.0 == lane −3.0), so the
+   *  cruising flow rear-ended/side-swiped the standing grid at GO.
+   *  The new grid: candidate laterals are scored by their distance to the
+   *  nearest same-way LANE centre (a grid car between lanes reads as a slow
+   *  leader the civvy flow queues behind — the 1.4 m same-lane gate — instead
+   *  of brushing past it), the best candidates fill row 0 with ≥ SLOT_MIN
+   *  separation, and overflow staggers a row BEHIND the line (ROW_GAP). The
+   *  player stages on the CENTRE line; the innermost slot keeps the player
+   *  shell clear. */
   reset(startArc: number): void {
-    const half = this.spine.def.roadWidth / 2;
+    const def = this.spine.def;
+    const half = def.roadWidth / 2;
     const n = this.rivals.length;
-    const inner = -3.0;
-    const edge = -half + 0.9;
-    const step = n > 1 ? Math.min(2.3, (inner - edge) / (n - 1)) : 0;
+    // Shell + solver clearance: chassis halfX 0.95 per side + margin.
+    const SHELL = 0.95;
+    const SLOT_MIN = 2 * (SHELL + 0.3);          // 2.5 m — rival-rival centres
+    const ROW_GAP = 9;                            // m behind the line per row
+    const hi = -(2 * SHELL + 0.3);                // −2.2: player-shell clearance
+    const lo = -(half - SHELL - 0.35);            // road-edge clearance
+    // Same-way civvy lane centres (negative side = the player's carriageway).
+    const perDir = Math.max(1, Math.floor(def.lanes / 2));
+    const laneC: number[] = [];
+    for (let k = 0; k < perDir; k++) laneC.push(laneOffset(def, 1, k));
+    const laneDist = (lat: number): number => {
+      let d = Infinity;
+      for (const c of laneC) d = Math.min(d, Math.abs(lat - c));
+      return d;
+    };
+    // Candidate slots on a 0.25 m lattice, best lane-clearance first.
+    const cands: number[] = [];
+    for (let lat = hi; lat >= lo - 1e-6; lat -= 0.25) cands.push(lat);
+    cands.sort((a, b) => laneDist(b) - laneDist(a));
+    // Greedy rows: row 0 fills with well-separated best candidates; when the
+    // row runs out of separation the next rival takes the best slot a ROW_GAP
+    // further behind the line (closed spines wrap through sampleAt; open ones
+    // clamp at the mouth — the field is ≤ 5 wide, the margin holds).
+    const cells: { arc: number; lateral: number }[] = [];
+    let row = 0;
+    let used: number[] = [];
+    for (let i = 0; i < n; i++) {
+      let pick = cands.find((lat) => used.every((u) => Math.abs(u - lat) >= SLOT_MIN));
+      if (pick === undefined) {
+        row++;
+        used = [];
+        pick = cands[0];
+      }
+      used.push(pick);
+      let arc = startArc - row * ROW_GAP;
+      if (!def.closed && arc < 1) arc = 1;
+      cells.push({ arc, lateral: pick });
+    }
     this.started = false;
     this.clock = 0;
     this.rivals.forEach((r, i) => {
-      r.lateral = inner - i * step;
+      r.lateral = cells[i].lateral;
       r.lateralTarget = r.lateral;
       r.speed = 0;
       r.targetSpeed = 0;
@@ -691,7 +731,7 @@ export class RivalFleet {
       // PHYSICS-AI: stage the chassis on the ribbon at the grid slot; the
       // projection re-derives s/lateral from the placed pose (the director's
       // first feed reads r.s, so it must be exact).
-      r.veh.placeAt(startArc, r.lateral);
+      r.veh.placeAt(cells[i].arc, r.lateral);
       this.project(r);
       this.place(r, i, 1);
     });

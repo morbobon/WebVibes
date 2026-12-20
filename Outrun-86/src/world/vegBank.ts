@@ -169,8 +169,17 @@ function configureMaterial(src: THREE.Material): THREE.MeshStandardMaterial {
 }
 
 /** Boot pass (piggybacked by propAssets.loadWorldProps). Never throws: a
- *  dead file degrades to "absent" and every slot stays procedural. */
-export async function loadVegBank(): Promise<boolean> {
+ *  dead file degrades to "absent" and every slot stays procedural.
+ *  Memoised: main.ts re-arms the boot cap's miss path (blob-tree guard) by
+ *  calling this again after the ring exists — the SAME in-flight promise
+ *  answers, no second fetch. */
+let bankPromise: Promise<boolean> | null = null;
+export function loadVegBank(): Promise<boolean> {
+  bankPromise ??= doLoadVegBank();
+  return bankPromise;
+}
+
+async function doLoadVegBank(): Promise<boolean> {
   try {
     const loader = new GLTFLoader();
     const gltf = await loader.loadAsync('models/props/veg-bank.glb');

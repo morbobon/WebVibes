@@ -108,7 +108,7 @@ const FOLLOW_A = 7.0;                     // m/s² — car-follow braking curve
  *  laterals (the driver's right) and the opposing flow at positive ones.
  *  Before the flip, same-way civvies drove on the player's left while the
  *  opposing stream ran up the player's own side (operator photo evidence). */
-function laneOffset(def: { roadWidth: number; lanes: number }, dir: 1 | -1, k: number): number {
+export function laneOffset(def: { roadWidth: number; lanes: number }, dir: 1 | -1, k: number): number {
   return -dir * (def.roadWidth / def.lanes) * (k + 0.5);
 }
 
@@ -185,22 +185,6 @@ const poleMat = new THREE.MeshStandardMaterial({ color: 0x2b3038, metalness: 0.5
 const housingMat = new THREE.MeshStandardMaterial({ color: 0x14181e, roughness: 0.9 });
 poleMat.userData.shared = true;
 housingMat.userData.shared = true;
-
-// S26f: the ULTRA beam cone — an open cone with the apex pre-baked at the
-// bumper (local −Z nose): apex z −1, base 7 m ahead, so the car matrix alone
-// carries the pose. Additive + depth-write off: the beams layer without
-// occluding. Shared (userData.shared) like the lamp geos — chunk teardown
-// never disposes them.
-const BEAM_GEO = new THREE.ConeGeometry(1.0, 7, 10, 1, true);
-BEAM_GEO.rotateX(Math.PI / 2);    // apex +y → +z, base → −z (opens nose-ward)
-BEAM_GEO.translate(0, 0, -4.5);   // apex → z −1 (bumper), base → z −8
-BEAM_GEO.userData.shared = true;
-const BEAM_MAT = new THREE.MeshBasicMaterial({
-  color: 0xfff0d0, transparent: true, opacity: 0.085,
-  blending: THREE.AdditiveBlending, depthWrite: false,
-  side: THREE.DoubleSide, fog: false,
-});
-BEAM_MAT.userData.shared = true;
 
 // ── parametric car silhouette (realism pass, CARS batch) ────────────────────
 // Side profile in (length, height): front at −x, ground at y=0 — the instance
@@ -426,7 +410,21 @@ const civGlassMat = new THREE.MeshPhysicalMaterial({
 // bit towards yellow"): the cool 0xcfe6ff blue-white reads clinical against
 // the night rigs — nudge it to a warm halogen cream (yellow lean, not amber)
 // and warm the ground-pool disc to match so the two reads stay coherent.
+// Operator goal 2026-12-20 ("ultra settings have these weird geometric light
+// cones — remove them and drop the real lights from traffic — just add bloom
+// to their headlights"): the S26f beam cones + the six-spot civvy pool are
+// GONE (the pool made opposing drivers look like they switched their lights
+// on at close range — only the six nearest carried a real light). The night
+// read is now pure emissive: setLightsOn lifts the head lens past the
+// pinned 1.0 bloom threshold (the warm 0xffeecf tint carries ~0.87
+// luminance, so 1.5 → ~1.30 — centre blooms, the 0.75 lensShade corners
+// sit at ~0.98 and stay crisp) and drops back to the unlit 0.7 by day.
 const civHeadMat = new THREE.MeshStandardMaterial({ color: 0x1a2028, metalness: 0.2, roughness: 0.12, emissive: 0xffeecf, emissiveIntensity: 0.7 });
+/** Head-lens emissive pair: unlit (day) vs the bloom-band lit value —
+ *  setLightsOn swaps between them (shared material, house pattern: the
+ *  traffic-light phase mats mutate the same way). */
+const HEAD_LENS_OFF = 0.7;
+const HEAD_LENS_ON = 1.5;
 // Contact shadow under every civvy: the sun shadow-map dies at dusk/night and
 // ungrounded cars read as floating (operator 2026-12-14 round 3) — car-kit
 // ground shadow, one opacity for the whole fleet.
@@ -507,7 +505,19 @@ export interface TrafficOpts {
    *  pool falls back to the full pool (a renamed pack must not spawn void —
    *  same robustness rule as the unknown-name default above). */
   types?: ('city' | 'countryside')[];
+  /** Operator goal 2026-12-20 ("cars spawn in the same place ... causing
+   *  them to jump around"): the START-LINE keep-clear arc. A same-way civvy
+   *  spawned inside ±GRID_AVOID of this arc reaches the standing grid during
+   *  the countdown and side-swipes the field at GO — the spawn pattern is
+   *  reflected outside the window instead (order-preserving per side, so no
+   *  two civvies ever land on one point). Omitted = title/edit fleets (no
+   *  grid to protect); the race fleet passes the start arc. */
+  avoidArc?: number;
 }
+
+/** Start-line keep-clear half-window (m): ~3.5 s of approach at the cruise
+ *  band — the countdown (3 s) + launch covers it before the field clears. */
+const GRID_AVOID = 70;
 
 export class TrafficFleet {
   private readonly scene: THREE.Scene;
@@ -562,15 +572,6 @@ export class TrafficFleet {
   private shadowInst: THREE.InstancedMesh | null = null;
   private headPoolInst: THREE.InstancedMesh | null = null;
   private headPoolOn = false;
-  /** S26f: the ULTRA beam cones (one instanced cone per civvy) + the tier
-   *  gate (setBeams). The mood gate (headPoolOn) ANDs with it — beams ride
-   *  night/twilight/sunset like the head pools. */
-  private beamInst: THREE.InstancedMesh | null = null;
-  private beamsOn = false;
-  /** S26f: the spot-pool anchors — [x,y,z, fx,fy,fz] per civvy (bumper pose
-   *  + nose-forward), written by place(), read by main's six-nearest pick.
-   *  Allocated once with the fleet; zero per-frame allocation. */
-  private anchors = new Float32Array(0);
   /** S8 §3.13 show/hide gate: setVisible flips every owned instanced mesh
    *  AND gates update() (frozen fleet = frozen AI; the shared world keeps
    *  integrating the last queued forces until they bleed off). */
@@ -807,11 +808,63 @@ export class TrafficFleet {
     // street, 1 on the drag strip — the old (i>>1)%2 could park a civvy in a
     // lane the road does not have).
     const perDir = Math.max(1, Math.floor(spine.def.lanes / 2));
+    const closedSpine = spine.def.closed;
+    const Lsp = spine.length;
+    // Start-line keep-clear + spawn separation (operator goal 2026-12-20:
+    // "cars spawn in the same place ... causing them to jump around"). Two
+    // contracts, one greedy pass per same-way lane:
+    //  1. KEEP-CLEAR — a same-way civvy inside ±GRID_AVOID of the race start
+    //     arc reaches the standing grid during the countdown and side-swipes
+    //     the field at GO; its desired arc reflects outside the window. The
+    //     old pure reflection (d → sign(d)·(GRID_AVOID+|d|)) landed reflected
+    //     civvies ON TOP of the residents 70-140 m out (probe: minimal pairs
+    //     2-4 / 38-40 at 0.2 m — the reflected band [70,140] IS resident
+    //     territory), so the reflection is only a DESIRED arc now.
+    //  2. SEPARATION — the walk tries the desired arc, then ±9 m steps until
+    //     the arc sits outside the window AND no placed same-lane civvy is
+    //     within MIN_GAP (the recycle occupancy-guard pattern, applied at
+    //     spawn). Opposing flow rides the OTHER half of the ribbon and never
+    //     touches the grid; adjacent lanes sit ≥ a lane-width apart, so the
+    //     per-lane lists are the only separation that matters.
+    const MIN_GAP = 10;
+    const avoid = opts.avoidArc;
+    const placedLane: number[][] = Array.from({ length: perDir }, () => []);
+    const wrapArc = (s: number): number =>
+      closedSpine ? ((s % Lsp) + Lsp) % Lsp : THREE.MathUtils.clamp(s, 4, Lsp - 4);
+    const deltaArc = (a: number, b: number): number => {
+      let g = a - b;
+      if (closedSpine) { g = ((g % Lsp) + Lsp) % Lsp; if (g > Lsp / 2) g -= Lsp; }
+      return g;
+    };
     for (let i = 0; i < civvyCount; i++) {
       const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
       const k0 = ((i >> 1) % perDir);
       const lat = laneOffset(spine.def, dir, k0);
-      const s0 = (i / civvyCount) * spine.length;
+      let s0 = (i / civvyCount) * Lsp;
+      if (avoid !== undefined && dir === 1) {
+        let want = s0;
+        const dw = deltaArc(want, avoid);
+        if (Math.abs(dw) < GRID_AVOID) {
+          want = avoid + (dw >= 0 ? 1 : -1) * (GRID_AVOID + Math.abs(dw));
+        }
+        want = wrapArc(want);
+        const list = placedLane[k0];
+        let pick = -1;
+        for (let step = 0; step <= 18 && pick < 0; step++) {
+          const signs = step === 0 ? [0] : [1, -1];
+          for (const sgn of signs) {
+            const c = wrapArc(want + sgn * step * 9);
+            if (Math.abs(deltaArc(c, avoid)) < GRID_AVOID) continue;
+            if (list.some((o) => Math.abs(deltaArc(c, o)) < MIN_GAP)) continue;
+            pick = c;
+            break;
+          }
+        }
+        // Last resort (a fully packed lane): the desired arc anyway — the
+        // countdown + cruise pace separates them within seconds.
+        s0 = pick >= 0 ? pick : want;
+        list.push(s0);
+      }
       // PHYSICS-TRAFFIC: stage a dynamic chassis on the ribbon at the spawn
       // slot (placeAt zeroes velocity + resyncs the FX baselines). Oncoming
       // civvies FACE their travel dir (flip) — otherwise pure pursuit steers
@@ -836,9 +889,6 @@ export class TrafficFleet {
       });
       this.place(i, 1);
     }
-    // S26f: the anchor buffer lands AFTER the spawn loop (the loop's own
-    // place() calls skip the write while it is still empty).
-    this.anchors = new Float32Array(this.civilians.length * 6);
     this.flush();
   }
 
@@ -1130,14 +1180,6 @@ export class TrafficFleet {
     c.veh.renderPose(alpha, _poseI, _quatI);
     _qBase.copy(_quatI);
     const x = _poseI.x, y = _poseI.y - c.veh.rideDrop, z = _poseI.z;
-    // S26f: the spot-pool anchor — bumper pose + nose-forward (main's six-
-    // nearest pick rides these; the empty buffer skips the spawn-loop calls).
-    if (this.anchors.length > i * 6) {
-      const a6 = i * 6;
-      this.anchors[a6] = x; this.anchors[a6 + 1] = y + 0.55; this.anchors[a6 + 2] = z;
-      _off.set(0, 0, -1).applyQuaternion(_qBase);
-      this.anchors[a6 + 3] = _off.x; this.anchors[a6 + 4] = _off.y; this.anchors[a6 + 5] = _off.z;
-    }
     // Rear-lens cull (player-pool light unification): the bright front lens
     // must not bleed through the see-through shell glass when the camera sits
     // behind the car's tail plane — the occlusion artifact behind the "lights
@@ -1239,12 +1281,6 @@ export class TrafficFleet {
         tailOff?.setMatrixAt(slot, _m);
       }
     }
-    // S26f: the beam cone rides the car matrix (apex pre-baked at the
-    // bumper); zero-scale while the tier or mood gate is closed so a
-    // re-open never flashes a stale pose.
-    if (this.beamInst) {
-      this.beamInst.setMatrixAt(i, this.beamsOn && this.headPoolOn ? _m : _mZero);
-    }
   }
 
   private flush(): void {
@@ -1260,49 +1296,25 @@ export class TrafficFleet {
     for (const inst of this.tailBrightInsts) if (inst) inst.instanceMatrix.needsUpdate = true;
     if (this.shadowInst) this.shadowInst.instanceMatrix.needsUpdate = true;
     if (this.headPoolInst) this.headPoolInst.instanceMatrix.needsUpdate = true;
-    if (this.beamInst) this.beamInst.instanceMatrix.needsUpdate = true; // S26f
   }
 
   /** Mood gate (main.ts applyMood): head pools ride night/twilight/sunset,
-   *  the same moods that open the hero + rival headlight gate. */
+   *  the same moods that open the hero + rival headlight gate. Operator
+   *  goal 2026-12-20: the head LENSES join the gate — lit swaps the shared
+   *  civHeadMat emissive into the bloom band (>1.0), unlit drops it back.
+   *  (The S26f beam cones + main's six-spot civvy pool are retired: the
+   *  pool made opposing drivers look like they switched lights on at close
+   *  range; bloom-only is the night read now.) */
   setLightsOn(on: boolean): void {
     this.headPoolOn = on;
     if (this.headPoolInst) this.headPoolInst.visible = on;
-    this.syncBeamVis(); // S26f: the beams AND with the mood gate
+    civHeadMat.emissiveIntensity = on ? HEAD_LENS_ON : HEAD_LENS_OFF;
   }
 
-  /**
-   * S26f: the ULTRA beam-cone gate (main's applyTier). Created on, disposed
-   * off — the fleet owns the instanced mesh for its whole lifetime.
-   */
-  setBeams(on: boolean): void {
-    this.beamsOn = on;
-    if (on && !this.beamInst) {
-      const cap = Math.max(1, this.civilians.length);
-      this.beamInst = new THREE.InstancedMesh(BEAM_GEO, BEAM_MAT, cap);
-      this.beamInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      this.beamInst.frustumCulled = false; // instances move every frame
-      this.beamInst.renderOrder = 2;
-      this.scene.add(this.beamInst);
-    } else if (!on && this.beamInst) {
-      this.scene.remove(this.beamInst);
-      this.beamInst.dispose();
-      this.beamInst = null;
-    }
-    this.syncBeamVis();
-  }
-
-  /** S26f: the beam gate state (main's ultraFx readback). */
-  get beams(): boolean { return this.beamsOn; }
-
-  /** S26f: the spot-pool anchor buffer (main's six-nearest pick). */
-  get anchorArray(): Float32Array { return this.anchors; }
-
-  private syncBeamVis(): void {
-    if (this.beamInst) {
-      this.beamInst.visible = this.beamsOn && this.headPoolOn && this.fleetVisible;
-    }
-  }
+  /** Test readback (goal 2026-12-20): the shared head-lens emissive — the
+   *  bloom gate's live value (HEAD_LENS_OFF by day, HEAD_LENS_ON past the
+   *  pinned 1.0 bloom threshold at night). */
+  get headLens(): number { return civHeadMat.emissiveIntensity; }
 
   // ── S8 (§3.13/§3.14): show/hide, picking, type-group probes ────────────────
 
@@ -1317,7 +1329,6 @@ export class TrafficFleet {
       ...this.headInsts, ...this.tailDimInsts, ...this.tailBrightInsts,
       ...this.lightInsts,
       this.headPoolInst,
-      this.beamInst, // S26f: nullable — null entries are skipped by callers
     ];
   }
 
@@ -1328,10 +1339,9 @@ export class TrafficFleet {
   setVisible(v: boolean): void {
     this.fleetVisible = v;
     for (const inst of this.allInsts()) {
-      if (inst && inst !== this.headPoolInst && inst !== this.beamInst) inst.visible = v;
+      if (inst && inst !== this.headPoolInst) inst.visible = v;
     }
     if (this.headPoolInst) this.headPoolInst.visible = v && this.headPoolOn;
-    this.syncBeamVis(); // S26f: beams ride v && beamsOn && headPoolOn
   }
 
   /** Test probe (build-plan S8 test 1): owned-mesh census. `visible` counts
@@ -1552,7 +1562,7 @@ export class TrafficFleet {
     this.glbWheelR.length = 0;
     const all = [...this.bodyInsts, ...this.glassInsts];
     for (const inst of [this.wheelInst, this.rimInst, this.trimInst,
-      this.shadowInst, this.headPoolInst, this.beamInst]) { // S26f
+      this.shadowInst, this.headPoolInst]) {
       if (inst) all.push(inst);
     }
     if (all.length) {

@@ -31,6 +31,7 @@ import {
 import { SculptInput } from './edit/sculptInput'; // S18 (D2): brush pointer plumbing
 import { buildPropsChunk } from './world/props';
 import { loadWorldProps } from './world/propAssets';
+import { loadVegBank, isVegBankReady } from './world/vegBank';
 import { buildCityPropsChunk, setStreetStreakRain } from './world/cityProps';
 import { buildBayPropsChunk } from './world/bayProps';
 import { buildHighlandPropsChunk } from './world/highlandProps';
@@ -635,6 +636,20 @@ async function boot(): Promise<void> {
     camera,
     (c) => unregisterChunk(c), // S15 (D5): streamed-out scatter drops its keys
   );
+  // Goal 2026-12-20 (blob-trees): the boot asset race caps at 3.5 s — a slow
+  // CDN can land veg-bank.glb AFTER the first chunks built, and those chunks
+  // would carry the procedural fallback silhouette for as long as they stay
+  // resident. One-shot guard: the memoised bank promise (loadVegBank never
+  // re-fetches) re-streams the ring the moment the bank resolves, so every
+  // chunk re-resolves its tree slots from the library. Absent bank = the
+  // procedural fallback stays, by design.
+  if (!isVegBankReady()) {
+    void loadVegBank().then((ok) => {
+      if (!ok) return;
+      ring.disposeAll();
+      for (let k = 0; k < 12; k++) ring.update();
+    });
+  }
   // Screen-change fade (operator 2026-12-14 round 3): starts COVERED so the
   // boot reveal fades the whole app in; every screen change dips through it.
   const fade = new Fade();
@@ -945,28 +960,13 @@ async function boot(): Promise<void> {
   // impulses from passing civvies while the menu is up (civvies still read it
   // as a lane obstacle — they brake and change lanes around it).
   let titleTraffic: TrafficFleet | null = null;
-  // S26f: the ULTRA fidelity pass state — the beam-cone gate + the six-spot
-  // civvy pool (real light riding the nearest civvies; created on ULTRA,
-  // removed off). The selection scratch is closure-level: zero per-frame alloc.
-  let ultraBeams = false;
-  const spotPool: { light: THREE.SpotLight; target: THREE.Object3D }[] = [];
-  const spotSelI = new Int32Array(6);
-  const spotSelD = new Float64Array(6);
-  const setUltraSpots = (on: boolean): void => {
-    if (on && spotPool.length === 0) {
-      for (let i = 0; i < 6; i++) {
-        const light = new THREE.SpotLight(0xffe9c4, 0, 55, 0.36, 0.4, 1.25);
-        light.visible = false;
-        const target = new THREE.Object3D();
-        light.target = target; // the detached-default trap (rivals.ts note)
-        scene.add(light, target);
-        spotPool.push({ light, target });
-      }
-    } else if (!on && spotPool.length > 0) {
-      for (const s of spotPool) scene.remove(s.light, s.target);
-      spotPool.length = 0;
-    }
-  };
+  // Operator goal 2026-12-20: the S26f ULTRA civvy light rig is RETIRED —
+  // the beam cones ("weird geometric light cones") and the six-spot nearest
+  // pool (real lights that made opposing drivers look like they switched
+  // their lights on at close range — only the six nearest carried one).
+  // The night read is bloom-only now: traffic.ts setLightsOn lifts the head
+  // lenses past the pinned 1.0 bloom threshold. ULTRA keeps its shadow
+  // penumbra + volumetric clouds below.
 
   /** S26 (D16): push the GLOBAL graphics block (the main-menu panel's knobs,
    *  persisted in the meta-save) into the live systems — the same wiring
@@ -1017,16 +1017,12 @@ async function boot(): Promise<void> {
     // S26 (D16): ULTRA — the top tier: 4096² shadows + the full-res baseline.
     else if (tierId === 'ultra') { sky.setShadowRes(4096); weather.setDensity(1); kit.setResStart(0); }
     else { sky.setShadowRes(2048); weather.setDensity(1); kit.setResStart(0); }
-    // S26f: the ULTRA fidelity pass — soft PCF penumbra on the 4096² map,
-    // the volumetric cloud deck, the civvy beam cones + six-spot pool. Every
-    // lower tier restores the sharp/shell/bare baseline (reversible).
+    // Operator goal 2026-12-20: the ULTRA fidelity pass keeps the soft PCF
+    // penumbra + the volumetric cloud deck; the civvy beam cones + six-spot
+    // pool are retired (bloom-only headlights now — traffic.ts setLightsOn).
     const ultra = tierId === 'ultra';
-    ultraBeams = ultra;
     sky.setShadowSoftness(ultra ? 3.5 : 1);
     sky.setCloudMode(ultra ? 'volumetric' : 'shell');
-    setUltraSpots(ultra);
-    traffic?.setBeams(ultra);
-    titleTraffic?.setBeams(ultra);
     // S26h (H5): the texture-quality gate + the post caps both ride the tier —
     // a tier change re-runs them live (the caps read tierId; setTextureQuality
     // refreshes the cached anisotropy in place).
@@ -1165,7 +1161,6 @@ async function boot(): Promise<void> {
     // The menu rides sunset on every track (titleMood), so the attract
     // fleet's head pools open at spawn; applyMood re-gates on every switch.
     titleTraffic?.setLightsOn(true);
-    titleTraffic?.setBeams(ultraBeams); // S26f: the fresh fleet rides the tier
   };
   // Edit mode (build S1): traffic-only ambience fleet — the title pattern
   // (built WITHOUT a vehicle ref so the parked hero never takes bump
@@ -1244,6 +1239,12 @@ async function boot(): Promise<void> {
   let drag: DragRace | null = null;
   let champ: Championship | null = null;
   let resultShown = false;
+  // Operator goal 2026-12-20 (PLAY TRACK): the session doc the race world
+  // renders. The editor's spine IS the doc's geometry (applyTrackPoints
+  // re-splines on every drag commit), so PLAY TRACK no longer re-keys the
+  // spine through a full world rebuild for an identical ribbon — it hands
+  // runMode the doc directly. Consumed (and cleared) by runMode.
+  let pendingRaceDoc: MapDoc | null = null;
   let sendAcc = 0; // 20 Hz snapshot accumulator (Week 7)
   let oceanT = 0;  // ocean wave clock (Week 8)
 
@@ -1290,7 +1291,12 @@ async function boot(): Promise<void> {
     siren?.resume();
     activeModeId = modeId;
     mode = 'drive';
-    applyMood(spine.def.mood);
+    // Operator goal 2026-12-20 (PLAY TRACK): consume the pending session doc
+    // — the race renders IT (mood + world), not the spine id's slot doc.
+    const raceDoc = pendingRaceDoc;
+    pendingRaceDoc = null;
+    const raceMood = (raceDoc?.track.mood ?? spine.def.mood) as MoodId;
+    applyMood(raceMood);
     restoreView(true);               // S22: a race never inherits editor toggles
     applyWeather(spine.def.id); // phase 24: the race restores its track weather
     setDocTitle();
@@ -1373,20 +1379,24 @@ async function boot(): Promise<void> {
       qr.start(playerArc());
       // applyMood ran before the fleet existed (it only reaches the OLD qr) —
       // re-apply the rival light gate now that the new field is in place.
-      qr.setRivalLights(moodLightsOn(spine.def.mood));
+      // (raceMood: a PLAY TRACK race rides the session doc's mood.)
+      qr.setRivalLights(moodLightsOn(raceMood));
     }
     // Phase 18 — civvies + opposing flow ride along on EVERY stage track
     // (rural cruise band, roadWidth-derived lanes/counts, light grid city-only).
     // (Championship rounds already line traffic up inside startRound.)
-    if (spine.def.id !== 'drag' && !traffic) traffic = new TrafficFleet(scene, spine, { physics, groundCheck: (ch) => ring.hasChunk(ch) });
+    // Operator goal 2026-12-20: the race fleet keeps its spawn pattern clear
+    // of the start line (avoidArc) — a same-way civvy spawned on top of the
+    // standing grid side-swipes the field at GO.
+    if (spine.def.id !== 'drag' && !traffic) traffic = new TrafficFleet(scene, spine, { physics, groundCheck: (ch) => ring.hasChunk(ch), avoidArc: playerArc() });
     // applyMood ran before the race fleet existed (line 455); open the civvy
     // head-pool gate now that the fleet is in place (same re-gate the rivals
     // get at line 536).
-    traffic?.setLightsOn(moodLightsOn(spine.def.mood));
-    traffic?.setBeams(ultraBeams); // S26f: the fresh fleet rides the tier
+    traffic?.setLightsOn(moodLightsOn(raceMood));
     // S14 (D6): the race world renders what the map doc saved — no slot means
-    // empty items, i.e. the world equals the def.
-    applyWorldDoc(docForTrackId(spine.def.id));
+    // empty items, i.e. the world equals the def. PLAY TRACK hands the session
+    // doc straight over (pendingRaceDoc) — no world rebuild for it.
+    applyWorldDoc(raceDoc ?? docForTrackId(spine.def.id));
   };
 
   /** Championship: line up round N's race on its venue track (§6.2). */
@@ -1396,8 +1406,9 @@ async function boot(): Promise<void> {
     if (spine.def.id !== trackId) rebuildWorld(TRACKS[trackId]);
     qr?.dispose(); qr = null;
     traffic?.dispose();
-    traffic = spine.def.id !== 'drag' ? new TrafficFleet(scene, spine, { physics, groundCheck: (ch) => ring.hasChunk(ch) }) : null;
-    traffic?.setBeams(ultraBeams); // S26f: the fresh fleet rides the tier
+    // avoidArc: the round's start line stays clear of the spawn pattern
+    // (operator goal 2026-12-20 — the race fleet's keep-clear window).
+    traffic = spine.def.id !== 'drag' ? new TrafficFleet(scene, spine, { physics, groundCheck: (ch) => ring.hasChunk(ch), avoidArc: playerArc() }) : null;
     mode = 'drive';
     activeModeId = 'championship';
     applyMood(spine.def.mood);
@@ -2424,6 +2435,27 @@ async function boot(): Promise<void> {
     editPanels.refreshSlotList(); // the slot list just changed
   };
 
+  /** SLOT-ONLY persistence — the store + register + undo snapshot WITHOUT the
+   *  browser download. Operator goal 2026-12-20: PLAY TRACK used to ride
+   *  saveCurrentMap, so every play test dropped a map-<slug>.json into the
+   *  Downloads folder ("it always makes the track download for no reason").
+   *  The download belongs to the SAVE button; the race world only ever reads
+   *  the slot (D6). Returns false on a duplicate-name rejection (the hint
+   *  already surfaced). */
+  const persistCurrentMap = (): boolean => {
+    if (!editDoc) return false;
+    try {
+      saveDocCore();
+    } catch (e) {
+      editPanels.showHint(e instanceof Error ? e.message : String(e));
+      return false;
+    }
+    lastSaveDoc = structuredClone(editDoc); // §3.19 single-level undo
+    registerDocMap(editDoc);
+    editPanels.refreshSlotList(); // the slot list just changed
+    return true;
+  };
+
   /** SAVE AS…: name prompt → re-derive the slug → save under the new name.
    *  Cancel / empty: nothing changes. Two S11-review hardenings:
    *  - the collision set excludes the doc's OWN slug, not name-matching
@@ -2589,15 +2621,18 @@ async function boot(): Promise<void> {
   };
 
   /** Operator 2026-12-17: the EDITOR panel's PLAY TRACK — the edited map goes
-   *  live as a quick race: register + save (the race world renders the saved
-   *  doc — D6), swap the spine onto the registered id, then leave edit
-   *  straight into the race (no title hop). */
+   *  live as a quick race. Operator goal 2026-12-20 ("it always makes the
+   *  track download for no reason" + "takes a VERY long time to run"): the
+   *  slot write is download-free (persistCurrentMap), and the spine is NOT
+   *  re-keyed through a full world rebuild — the editor's spine IS the doc's
+   *  geometry (applyTrackPoints re-splines on every drag commit), so the old
+   *  loadTrack re-rebuilt an identical ribbon chunk-for-chunk. The session doc
+   *  rides straight into the race via pendingRaceDoc (runMode renders it). */
   const playTrack = (): void => {
     if (mode !== 'edit' || !editDoc) return;
-    const id = `${CUSTOM_PREFIX}${editDoc.meta.slug}`;
     registerDocMap(editDoc); // idempotent per id (TRACKS + title list + dropdown)
-    if (spine.def.id !== id) loadTrack(id, true);
-    saveCurrentMap(); // the slot write = what the race world applies (D6)
+    if (!persistCurrentMap()) return; // slot write = what the race world applies (D6)
+    pendingRaceDoc = structuredClone(editDoc); // editDoc dies with the session
     clearWorldSel();
     exitEdit(() => { runMode('quickRace'); });
   };
@@ -3188,58 +3223,9 @@ async function boot(): Promise<void> {
       crossTraffic.render(alpha);
       qr?.renderRivals(alpha);
       mw?.render(alpha);
-      // S26f: the ULTRA spot pool rides the six nearest civvies of the LIVE
-      // fleet (race: traffic, title: titleTraffic) — the fleet's place()
-      // wrote the anchors this frame. Intensity gates on the mood light flag.
-      if (spotPool.length > 0) {
-        const fleet = mode === 'title' ? titleTraffic : mode === 'drive' ? traffic : null;
-        if (fleet && moodLightsOn(spine.def.mood)) {
-          const an = fleet.anchorArray;
-          const n = an.length / 6;
-          let cnt = 0;
-          for (let i = 0; i < n; i++) {
-            const dx = an[i * 6] - camera.position.x;
-            const dy = an[i * 6 + 1] - camera.position.y;
-            const dz = an[i * 6 + 2] - camera.position.z;
-            const dd = dx * dx + dy * dy + dz * dz;
-            if (cnt < 6) {
-              spotSelI[cnt] = i; spotSelD[cnt] = dd; cnt++;
-              if (cnt === 6) { // insertion-sort the six slots once full
-                for (let a = 1; a < 6; a++) {
-                  const ki = spotSelI[a], kd = spotSelD[a];
-                  let b = a - 1;
-                  while (b >= 0 && spotSelD[b] > kd) {
-                    spotSelD[b + 1] = spotSelD[b]; spotSelI[b + 1] = spotSelI[b]; b--;
-                  }
-                  spotSelD[b + 1] = kd; spotSelI[b + 1] = ki;
-                }
-              }
-            } else if (dd < spotSelD[5]) {
-              let b = 5;
-              while (b > 0 && spotSelD[b - 1] > dd) {
-                spotSelD[b] = spotSelD[b - 1]; spotSelI[b] = spotSelI[b - 1]; b--;
-              }
-              spotSelD[b] = dd; spotSelI[b] = i;
-            }
-          }
-          for (let k = 0; k < 6; k++) {
-            const s = spotPool[k];
-            if (k < cnt) {
-              const a6 = spotSelI[k] * 6;
-              s.light.position.set(an[a6], an[a6 + 1] + 0.35, an[a6 + 2]);
-              s.target.position.set(an[a6] + an[a6 + 3] * 22, an[a6 + 1] - 1.6,
-                an[a6 + 2] + an[a6 + 5] * 22);
-              s.light.visible = true;
-              s.light.intensity = 90;
-            } else {
-              s.light.visible = false;
-              s.light.intensity = 0;
-            }
-          }
-        } else {
-          for (const s of spotPool) { s.light.visible = false; s.light.intensity = 0; }
-        }
-      }
+      // Operator goal 2026-12-20: the S26f six-nearest spot pool is retired
+      // (real lights on the nearest civvies read as headlights switching on
+      // at close range) — traffic headlights are bloom-only emissive now.
       // Reflection probe sweep (one face/frame; PMREM swap on completion).
       // S26d: gated on the variant — matte/sky never sample the probe map,
       // so the 6-render sweep + PMREM would be spent on a map nothing reads.
@@ -4109,17 +4095,15 @@ async function boot(): Promise<void> {
     ambienceResolve: (trackId: string): string => autoAmbience(trackId),
     /** S26g3: a dev horn blast through the live synth (test leg 3). */
     debugHonk: (level: number): void => { honk?.blast(level); },
-    /** S26f: the ULTRA fidelity surface — PCF penumbra radius, cloud deck
-     *  mode, spot-pool size, beam-cone gate. Pure state readbacks (the
-     *  SwiftShader gate never pixel-verifies ULTRA; the zero-error legs
-     *  catch any GLSL failure — both cloud branches compile at init). */
+    /** Operator goal 2026-12-20: the ULTRA fidelity surface — PCF penumbra
+     *  radius + cloud deck mode. (The S26f spot-pool size + beam-cone gate
+     *  are retired: traffic headlights are bloom-only emissive now.) Pure
+     *  state readbacks (the SwiftShader gate never pixel-verifies ULTRA; the
+     *  zero-error legs catch any GLSL failure — both cloud branches compile
+     *  at init). */
     ultraFx: () => ({
       shadowRadius: sky.shadowRadius,
       cloudMode: sky.cloudMode,
-      poolSize: spotPool.length,
-      beamsOn: ultraBeams && (mode === 'title'
-        ? (titleTraffic?.beams ?? true)
-        : (traffic?.beams ?? true)),
     }),
     /** S26d: car reflection variant surface — stats read the LIVE carFill
      *  registry (map assignment + env response per material). */
@@ -4130,6 +4114,9 @@ async function boot(): Promise<void> {
     get audioLevels() { return mix?.levels ?? null; },
     /** Week 14 test hook: launch a mode directly (multi-tab MP evidence). */
     start(modeId: ModeId): void { title.exit(); startMode(modeId); },
+    /** Goal 2026-12-20 dev hook: race → title (the pause-menu quit path,
+     *  headless-reachable — the probe track loop swaps worlds between legs). */
+    toTitle(): void { backToTitle(); },
     /** Dev hook: swap the title track (lab scenarios use it for flat arenas). */
     loadTrack,
     /** Metro rebuild M2: the kit-road network probes (piece census + the
