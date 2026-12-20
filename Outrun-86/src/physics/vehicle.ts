@@ -4,6 +4,11 @@ import type { PhysicsWorld } from './world';
 import { SURFACE_FRICTION } from './world';
 import type { SurfaceId } from '../world/trackDef';
 import type { RibbonFrame, TrackSpine } from '../world/track';
+// Goal batch 7: the ground gap ELEVATES the track — every seating below rides
+// the lifted road frame (the ribbon collider itself lifts with buildRoadChunk,
+// so the suspension rays find it; the SEATINGS must start above it too or the
+// car spawns inside/below the ribbon on any gap > ~1).
+import { getGroundGap } from '../world/viaduct';
 
 // Feel knobs (TDD §5.1) — data, not code: Week-2 tuning happens here, in the
 // browser, with telemetry. Exposed on window.__outrun for live poking.
@@ -297,7 +302,7 @@ export class RapierVehicle {
 
     this.chassis = physics.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(start.pos.x, 1.0 + track.samples[this.hint].elev, start.pos.z)
+        .setTranslation(start.pos.x, 1.0 + track.samples[this.hint].elev + getGroundGap(), start.pos.z)
         .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
         .setLinearDamping(KNOBS.linearDamping),
     );
@@ -803,7 +808,7 @@ export class RapierVehicle {
     // Course elevation: the ribbon climbs and dips now (operator 2026-12-14),
     // so a respawn at flat y=1.0 would start INSIDE the trimesh on any crest
     // and tunnel straight through the world.
-    this.chassis.setTranslation({ x: pos.x, y: 1.0 + this.track.samples[idx].elev, z: pos.z }, true);
+    this.chassis.setTranslation({ x: pos.x, y: 1.0 + this.track.samples[idx].elev + getGroundGap(), z: pos.z }, true);
     this.chassis.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.chassis.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.chassis.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -847,7 +852,9 @@ export class RapierVehicle {
     // is ABOVE them) and ride under the road with the roof poking through,
     // where queued cars climb onto it (operator 2026-12-14: civvies sunk in
     // the road / stacked under the ribbon on the bay's banked edge lanes).
-    const y = 0.75 + Math.sin(_placeFrame.bank) * lateral + _placeFrame.elev;
+    // GOAL BATCH 7: + the road lift (the gap elevates the track — a grid
+    // seated at the OLD plane would spawn inside the lifted ribbon).
+    const y = 0.75 + Math.sin(_placeFrame.bank) * lateral + _placeFrame.elev + getGroundGap();
     this.chassis.setTranslation({ x, y, z }, true);
     this.chassis.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.chassis.setLinvel({ x: 0, y: 0, z: 0 }, true);

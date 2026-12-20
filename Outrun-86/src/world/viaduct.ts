@@ -1,10 +1,15 @@
 // src/world/viaduct.ts — S19 (D3): road-to-ground interaction geometry.
 //
-// D3: the map carries a `groundGap` (m). Inside the grading threshold
-// (0 < gap ≤ GRADING_MAX_GAP) the terrain grades up to the road — a slope
-// band (embankment) the samplers apply (fieldTerrain.gradedTerrainHeight);
-// past it the road stands on a VIADUCT: a concrete deck slab with edge
-// parapets and equidistant pillar shafts seated on the terrain surface.
+// D3: the map carries a `groundGap` (m). GOAL BATCH 7 rework (operator
+// 2026-12-20): the gap ELEVATES THE TRACK — the road frame (ribbon, rails,
+// deck) rides + gap while the terrain stays natural (the S19 grading pull
+// that trenching the ground away is gone; it also sheeted the y = −1 skirt
+// disc over the corridor as a white/grey layer). Past GRADING_MAX_GAP the
+// road stands on a VIADUCT: a concrete deck slab with edge parapets and
+// equidistant pillar shafts seated on the NATURAL terrain surface — the
+// shaft length IS the clearance the gap opens. Below the threshold the lift
+// is small (the barrier walls skirt the void on corners; straights read as
+// a slight causeway).
 //
 // Always-generate rule (operator, plan D3): deck + pillars build whenever
 // gap > threshold, even where the ground covers the structure ("just not
@@ -76,21 +81,31 @@ export function viaductDropChunk(chunkIndex: number): void { pillarArcs.delete(c
 
 export interface ViaductCensus {
   count: number;
-  /** consecutive arc gaps between pillars (seam wrap filtered out). */
+  /** consecutive WITHIN-CHUNK arc gaps between pillars (see viaductCensus). */
   spacings: number[];
   spacingKnob: number;
 }
 
 export function viaductCensus(): ViaductCensus {
-  const all: number[] = [];
-  for (const arr of pillarArcs.values()) all.push(...arr);
-  all.sort((a, b) => a - b);
+  // Goal batch 7 — pre-existing fragility fix surfaced by the S19 gate re-run.
+  // The spacing statistic is per-chunk. Each viaduct chunk restarts its pillar
+  // grid (buildViaductChunk: `nextPillar = chunk-start arc + spacing`), so the
+  // arc gap ACROSS a chunk boundary is a chunking artifact — not the spacing
+  // the knob drives. The old pooled version let those boundary gaps into the
+  // mean whenever they slipped under the seam filter (`d < spacing×1.5`): at
+  // the 24 m default the 40 m boundary gap was filtered (40 ≥ 36), but at the
+  // 40 m knob the 56 m boundary gap was not (56 < 60) and skewed the mean to
+  // 42.4 — the S19 spacing leg failed on a diagnostic artifact, not on the
+  // geometry. Counting consecutive gaps WITHIN each chunk's arc list keeps the
+  // statistic honest at any knob. (Per-chunk arcs are already ascending —
+  // buildViaductChunk walks the samples in order and pushes s.s.)
+  let count = 0;
   const spacings: number[] = [];
-  for (let i = 1; i < all.length; i++) {
-    const d = all[i] - all[i - 1];
-    if (d < activeSpacing * 1.5) spacings.push(d); // seam wrap: not a spacing
+  for (const arr of pillarArcs.values()) {
+    count += arr.length;
+    for (let i = 1; i < arr.length; i++) spacings.push(arr[i] - arr[i - 1]);
   }
-  return { count: all.length, spacings, spacingKnob: activeSpacing };
+  return { count, spacings, spacingKnob: activeSpacing };
 }
 
 /** Terrain height under a pillar at (x, z): the ACTIVE model (field or
@@ -202,10 +217,12 @@ export function buildViaductChunk(
 
   // Section point at lateral `lat`, height offset `yOff` — the bank roll
   // mirrors the ribbon's pushFrame (the deck stays parallel to the road).
+  // Goal batch 7: the deck rides the LIFTED road frame — the gap IS the road
+  // lift now (the terrain stays natural; the pillars span the clearance).
   const pt = (s: { x: number; z: number; sx: number; sz: number; bank: number; elev: number },
     lat: number, yOff: number): Vec3 => {
     const cb = Math.cos(s.bank);
-    return [s.x + s.sx * cb * lat, s.elev + Math.sin(s.bank) * lat + yOff, s.z + s.sz * cb * lat];
+    return [s.x + s.sx * cb * lat, s.elev + activeGap + Math.sin(s.bank) * lat + yOff, s.z + s.sz * cb * lat];
   };
 
   // S26: the deck + pillar variations ride the doc's options.
@@ -252,8 +269,11 @@ export function buildViaductChunk(
     // Pillar at the arc-spacing crossing (always-generate: the arc registers
     // even when the terrain buries the shaft).
     if (s.s >= nextPillar) {
+      // The shaft hangs at the LIFTED deck underside and seats on the
+      // NATURAL ground (groundUnder never saw the gap) — the pillar length
+      // is the clearance the gap opens (goal batch 7).
       const g = groundUnder(s.x, s.z, def, s.bank, s.elev);
-      const shaftTop = s.elev - DECK_TOP_OFFSET - deckT;
+      const shaftTop = s.elev + activeGap - DECK_TOP_OFFSET - deckT;
       const shaftBottom = Math.min(g - PILLAR_SEAT, shaftTop - 0.3);
       if (activePillar === 'round') {
         const r = PILLAR_WIDTH * 0.55;

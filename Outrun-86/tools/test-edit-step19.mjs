@@ -2,12 +2,13 @@
 // Run: node tools/test-edit-step19.mjs (dev server on :5199).
 // DRAFT (2026-12-17): contract-level; revise hook names/poses at
 // implementation time (camera pose setter existence unconfirmed).
-// Contracts (plan §S19):
+// Contracts (plan §S19, GOAL BATCH 7 rework):
 //   1. gap 0 (default) is inert — road geometry hash unchanged;
-//   2. gap 0.2 → grading: terrain near the road ≈ road − gap with a slope
-//      band blending into the natural field (hills preset for relief);
+//   2. gap 0.2 → terrain invariant (the grading pull is GONE — it trenched
+//      the corridor under the y = −1 skirt disc, the operator's white/grey
+//      layer) + the gap lifts the road frame (roadLift mirror);
 //   3. gap 2.0 → viaduct: pillars exist at spacing ± tolerance, deck
-//      clearance > 0 over the terrain;
+//      clearance > 0 over the NATURAL terrain (the deck rides the lift);
 //   4. buried viaduct still generates (census > 0 under raised relief);
 //   5. real-mouse evidence shots: s19-viaduct.jpeg + s19-embankment.jpeg.
 // Observability: setGroundGap / groundGap / pillarCensus / deckClearance /
@@ -47,27 +48,40 @@ try {
     await page.evaluate(() => window.__outrun.editor.applyTerrainPreset('hills'));
     await sleep(1500);
 
-    // ── 2. Grading: gap 0.2 → ground near the road ≈ road − 0.2. ──────────
+    // ── 2. Terrain invariant + road lift (goal batch 7 rework). ────────────
+    // The old grading pull is GONE: terrain near the road holds EXACTLY
+    // (the trench + the y = −1 skirt-disc white sheet can't form), and the
+    // gap is the road-frame lift (roadLift mirrors it).
+    const base = await page.evaluate(() => {
+      const ou = window.__outrun;
+      const s = ou.spine.samples[ou.spine.def.spawnIndex];
+      const near = [];
+      for (const lat of [-18, -14, 14, 18]) near.push([s.x + s.sx * lat, s.z + s.sz * lat]);
+      const far = [];
+      for (const lat of [-80, 80]) far.push([s.x + s.sx * lat, s.z + s.sz * lat]);
+      return { near: ou.editor.terrainHeights(near), farH: ou.editor.terrainHeights(far) };
+    });
     await page.evaluate(() => window.__outrun.editor.setGroundGap(0.2));
     await sleep(2500);
     const grade = await page.evaluate(() => {
       const ou = window.__outrun;
       const s = ou.spine.samples[ou.spine.def.spawnIndex];
-      const roadY = s.elev + 0.02; // pushFrame: yOff 0.02 + elev at lat 0
       const pts = [];
       for (const lat of [-18, -14, 14, 18]) pts.push([s.x + s.sx * lat, s.z + s.sz * lat]);
       const near = ou.editor.terrainHeights(pts);
-      // natural field far out (the hills preset relief must survive grading)
+      // natural field far out (the hills preset relief must survive)
       const far = [];
       for (const lat of [-80, 80]) far.push([s.x + s.sx * lat, s.z + s.sz * lat]);
       const farH = ou.editor.terrainHeights(far);
-      return { roadY, near, farH };
+      return { near, farH, lift: ou.editor.roadLift() };
     });
-    const maxDev = Math.max(...grade.near.map((h) => Math.abs(h - (grade.roadY - 0.2))));
-    assert(maxDev < 0.7,
-      `grading: ground near road ≈ road − gap (max dev ${maxDev.toFixed(2)} m)`);
+    const maxDev = Math.max(...grade.near.map((h, i) => Math.abs(h - base.near[i])));
+    assert(maxDev < 1e-6,
+      `terrain is gap-invariant near the road (max dev ${maxDev.toExponential(1)} m)`);
+    assert(Math.abs(grade.lift - 0.2) < 1e-9,
+      `the gap lifts the road frame (roadLift ${grade.lift} at gap 0.2)`);
     assert(grade.farH.some((v) => Math.abs(v) > 0.5),
-      `the natural field survives the grade band (far ${grade.farH.map((v) => v.toFixed(1)).join('/')})`);
+      `the natural field survives (far ${grade.farH.map((v) => v.toFixed(1)).join('/')})`);
 
     // ── 3. Viaduct: gap 2.0 → pillars at spacing, deck clearance > 0. ──────
     await page.evaluate(() => window.__outrun.editor.setGroundGap(2.0));
@@ -100,9 +114,10 @@ try {
     // the shoulder. Viaduct: stand UNDER the deck (lat -5, below the
     // soffit) and look ALONG the tangent — the pillar row recedes at the
     // spacing knob, soffit overhead, the far end opening frames the city.
-    // Embankment: threshold gap (0.5 m — the largest grading value), high
-    // vantage over the corridor; the graded apron's collar reads against
-    // the textured block ground (see the pose-site comment at leg 5).
+    // GOAL BATCH 7: the "embankment" shot is now the threshold lift — gap
+    // 0.5 raises the ribbon slightly over the NATURAL corridor (no grading
+    // pull, no viaduct under the threshold); the high vantage still reads
+    // the lifted road against the block ground around it.
     const pose = (lat, y, yawDeg, pitch) => page.evaluate(([la, yy, yw, pp]) => {
       const s = window.__outrun.spine.samples[window.__outrun.spine.def.spawnIndex];
       window.__outrun.editor.setCamPose([s.x + s.sx * la, yy, s.z + s.sz * la], yw, pp);
@@ -125,9 +140,9 @@ try {
     await sleep(2500);
     // City blocks walled by the skyline to the terrain edge, so a raking
     // earthwork view has no open ground on this map: the honest vantage is
-    // above the corridor looking down the tangent — the smooth graded
-    // apron's collar (plane-gap fading out by 34 m) reads against the
-    // textured block ground (trees, pads, undulation) around it.
+    // above the corridor looking down the tangent — the threshold-lifted
+    // ribbon (gap 0.5, no viaduct) reads against the textured block ground
+    // (trees, pads, undulation) around it.
     await pose(-20, 26, yaws.along, 30);
     await sleep(600);
     await page.screenshot({ path: join(EVIDENCE, 's19-embankment.jpeg'), type: 'jpeg', quality: 85 });

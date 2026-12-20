@@ -89,44 +89,29 @@ let activeSculpt: SculptMap | null = null;
  *  the same mirror pattern as the terrain model below. */
 export function setSculptOverlay(map: SculptMap | null): void { activeSculpt = map; }
 
-// ── S19 (D3) grading gap state ───────────────────────────────────────────────
-/** Plan D3 threshold: gap ≤ this = grading (the terrain grades up to the
- *  road — cut/fill with a slope band); above it the road stands on a viaduct
- *  (deck + parapets + pillars). ONE constant: the sampler and the builder
- *  (viaduct.ts) both read it — the sampler's grading band spans both ranges
- *  (gradedTerrainHeight), the threshold gates only the viaduct geometry. */
+// ── S19 (D3) grading threshold ───────────────────────────────────────────────
+/** Plan D3 threshold: the road stands on a viaduct (deck + parapets +
+ *  pillars) once the gap passes it. ONE constant, read by viaduct.ts — the
+ *  sampler used to span both ranges, but goal batch 7 made the terrain
+ *  gap-invariant, so the threshold now gates only the viaduct geometry. */
 export const GRADING_MAX_GAP = 0.5;
 
-let activeGap = 0;
-
-/** Mirror the doc's terrain.groundGap into the sampler state (main.ts, every
- *  world build — the setTerrainModel pattern). */
-export function setGradingGap(g: number): void { activeGap = g; }
-export function getGradingGap(): number { return activeGap; }
-
-/** The corridor blend with the S19 grading band applied — the SHARED seam
- *  both samplers route through (heightAt strip + fieldTerrainHeight field).
- *  `flat` is the caller's apron mask (0 at the road, 1 in the natural field).
- *  The corridor mask HONOURS the gap (plan D3): any gap > 0 pulls the
- *  near-road terrain toward plane − gap, fading out with the apron so the
- *  natural field survives past the band —
- *  - gap 0 / inert: the plain S17 blend (byte-identical strip output).
- *  - 0 < gap ≤ threshold: the pull reads as a cut/fill embankment, slope
- *    band and all (the road sits in its grade).
- *  - gap > threshold: the same pull puts the ground under the deck at
- *    road − gap, so the viaduct deck + pillars keep real clearance (the
- *    threshold gates only the deck/pillar GEOMETRY, in viaduct.ts).
- *  The pull band is NARROW (full inside 14 m, faded out by 34 m): the
- *  apron-wide pull would trench the whole block and leave no valley for
- *  the viaduct to bridge (D3's reference is a deck over natural relief —
- *  the embankment/grade band hugs the road, the field survives past it). */
-export function gradedTerrainHeight(
-  plane: number, h: number, flat: number, gap: number, lateral: number,
-): number {
-  const natural = THREE.MathUtils.lerp(plane, h, flat * flat);
-  if (gap <= 0) return natural;
-  const pull = 1 - THREE.MathUtils.smoothstep(Math.abs(lateral), 14, 34);
-  return THREE.MathUtils.lerp(natural, plane - gap, pull);
+/** The corridor blend — the SHARED seam both samplers route through
+ *  (heightAt strip + fieldTerrainHeight field). `flat` is the caller's apron
+ *  mask (0 at the road, 1 in the natural field).
+ *
+ *  Goal batch 7 (operator 2026-12-20): the S19 grading PULL is GONE. The gap
+ *  used to drag the near-road terrain toward `plane − gap` — a trench that
+ *  (a) lowered the terrain where the operator wants the TRACK elevated
+ *  ("the ground gap should elevate the track NOT lower the terrain"), and
+ *  (b) sank the corridor under the y = −1 skirt disc (main.ts), which then
+ *  sheeted over it as the white/grey layer that grew with the gap. The gap
+ *  is now a road-rider lift — track.ts (ribbon/rails/walls/strip), viaduct.ts
+ *  (deck + pillars) and the vehicle/traffic/police seatings read
+ *  getGroundGap — and the terrain sampler is gap-invariant: the gap-0
+ *  terrain holds at EVERY gap. */
+export function gradedTerrainHeight(plane: number, h: number, flat: number): number {
+  return THREE.MathUtils.lerp(plane, h, flat * flat);
 }
 
 // ── the field sampler ────────────────────────────────────────────────────────
@@ -170,7 +155,7 @@ export function fieldTerrainHeight(
   const flat = THREE.MathUtils.smoothstep(
     Math.abs(lateral), R + 4, R + 46 + THREE.MathUtils.clamp(knobs.offset, 0, 60),
   );
-  const blended = gradedTerrainHeight(plane, h, flat, activeGap, lateral);
+  const blended = gradedTerrainHeight(plane, h, flat);
   // S18 (D2): the sculpt overlay rides ON TOP of the blended field (world-space
   // delta, nearest-cell sample). Adding it pre-blend would be attenuated by
   // flat² in the apron; the strip path (heightAt) never calls this, so strip

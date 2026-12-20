@@ -4,7 +4,7 @@ import * as THREE from 'three';
 // imports fbm from here) is fn-level-use only: both modules' top-level code is
 // declarations/constants, safe under any load order.
 import {
-  fieldSlopeAt, fieldTerrainHeight, getGradingGap, getTerrainModel,
+  fieldSlopeAt, fieldTerrainHeight, getTerrainModel,
   gradedTerrainHeight, roadPlane,
 } from './fieldTerrain';
 import type { TrackDef } from './trackDef';
@@ -240,11 +240,12 @@ export function heightAt(
     Math.abs(lateral), def.corridorHalf + 4, def.corridorHalf + 46,
   );
   // flat² keeps the near-roadside apron flat (gravel trap, not ramp): the fBm
-  // ranges only rise far out, past the off-road reset boundary. S19 (D3):
-  // the shared grading blend routes through gradedTerrainHeight — gap 0 is
-  // the plain lerp above (byte-identical), 0 < gap ≤ 0.5 grades the band,
-  // above it the corridor flatten is off (the viaduct stands over nature).
-  return gradedTerrainHeight(plane, h, flat, getGradingGap(), lateral);
+  // ranges only rise far out, past the off-road reset boundary. Goal batch 7:
+  // the shared blend routes through gradedTerrainHeight — the S19 grading
+  // pull is gone (it trenched the corridor under the y = −1 skirt disc —
+  // the operator's white/grey layer); the ground gap is now a road-rider
+  // lift, so the terrain is gap-invariant at every gap.
+  return gradedTerrainHeight(plane, h, flat);
 }
 
 /** Slope magnitude (0..~1) via central differences — prop scatter rejection. */

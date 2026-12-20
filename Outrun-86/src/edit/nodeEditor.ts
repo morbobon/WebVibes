@@ -22,6 +22,12 @@ export interface NodeEditorHooks {
   getPoints: () => [number, number][];
   /** Handle height for node i (the spine's elev at the nearest sample). */
   getNodeY: (i: number) => number;
+  /** Goal batch 7 (operator 2026-12-20): the doc's per-control-point Y
+   *  offset (0 when absent) + writer — the ctrl+left-click vertical drag
+   *  mode reads/writes these (the spine rides them through TrackSpine's
+   *  raw-t CR spline on commit). */
+  getPointElev: (i: number) => number;
+  setPointElev: (i: number, y: number) => void;
   /** Release commit: main writes the doc + re-splines + rebuilds. */
   onDragCommit: (i: number) => void;
 }
@@ -88,11 +94,34 @@ export class NodeEditor {
     const best = this.handles.indexOf(hits[0].object as THREE.Mesh);
     if (best < 0) return;
     this.dragIdx = best;
-    this.plane.constant = -this.hooks.getNodeY(best);
+    // Goal batch 7: ctrl+left-click drags the node VERTICALLY — the screen
+    // dy scales to world metres at the node's camera distance (the same
+    // perspective factor three's own sizeAttenuation uses), so the handle
+    // tracks the cursor 1:1 at any zoom. The XZ plane drag stays the
+    // plain-left mode; XZ never moves while vertical.
+    const vertical = e.ctrlKey;
+    let worldPerPx = 0, startClientY = 0, startOffset = 0, startFinalY = 0;
+    if (vertical) {
+      const fov = (this.camera as THREE.PerspectiveCamera).fov ?? 50;
+      const dist = this.camera.position.distanceTo(this.handles[best].position);
+      const rect0 = this.canvas.getBoundingClientRect();
+      worldPerPx = (2 * dist * Math.tan((fov * Math.PI) / 360)) / Math.max(1, rect0.height);
+      startClientY = e.clientY;
+      startOffset = this.hooks.getPointElev(best);
+      startFinalY = this.hooks.getNodeY(best);
+    } else {
+      this.plane.constant = -this.hooks.getNodeY(best);
+    }
     e.stopImmediatePropagation();
     e.preventDefault();
     const move = (ev: PointerEvent): void => {
       if (this.dragIdx < 0) return;
+      if (vertical) {
+        const dy = (startClientY - ev.clientY) * worldPerPx; // screen-up = +Y
+        this.hooks.setPointElev(this.dragIdx, startOffset + dy);
+        this.handles[this.dragIdx].position.setY(startFinalY + dy);
+        return;
+      }
       const rect = this.canvas.getBoundingClientRect();
       const ndc = new THREE.Vector2(
         ((ev.clientX - rect.left) / rect.width) * 2 - 1,

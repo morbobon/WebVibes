@@ -94,6 +94,15 @@ export interface TrackDef {
    */
   elevProfile?: 'flat' | 'rolling' | 'climb';
   /**
+   * Goal batch 7 (operator 2026-12-20): per-control-point Y offsets (m) —
+   * the node editor's ctrl+left-click vertical drag writes them, and
+   * TrackSpine rides a Catmull-Rom spline through them on top of the
+   * harmonics/climb field (same "one field" invariant: ribbon, corridor
+   * plane and every heightAt consumer follow). Same length as `points`;
+   * absent/all-zero = the plain harmonic field (byte-identical spine).
+   */
+  elevs?: number[];
+  /**
    * Kit-road map (Metro rebuild, docs/metro-rebuild-build-plan.md §1.7): the
    * ribbon, props, signs and vegetation builders all stand down — the drive
    * surface IS the modular-road kit network placed by the layout generator

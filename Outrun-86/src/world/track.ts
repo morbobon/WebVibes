@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { SurfaceId, TrackDef } from './trackDef';
 import { makeTileableNormalMap } from '../render/normals';
-import { buildViaductChunk } from './viaduct'; // S19 (D3): road-to-ground geometry
+import { buildViaductChunk, getGroundGap } from './viaduct'; // S19 (D3): road-to-ground geometry; goal batch 7: the gap is the road lift
 import { roadLayerUniforms, ROAD_LAYER_MAX } from './roadLayers'; // S26: road texture layers
 
 export interface SpineSample {
@@ -133,6 +133,46 @@ export class TrackSpine {
         // keeps crests AND valleys (e still swings the full ±1 around 0.55)
         // but never lets elev drop below 0.10·amp.
         sm.elev = (0.55 + 0.45 * e) * elevAmp;
+      }
+    }
+    // Goal batch 7 (operator 2026-12-20): per-control-point Y offsets —
+    // ctrl+left-click on a node handle drags it vertically, and the offsets
+    // ride a Catmull-Rom spline over the control points ON TOP of the
+    // harmonics/climb field (same "one field" invariant: the ribbon, the
+    // corridor plane and every heightAt consumer follow). Sampled in the
+    // curve's RAW parameter domain — control point j sits at raw
+    // t = j/(n−1) (open) or j/n (closed) — with each sample's raw t from
+    // the arc→parameter map THREE already built (getUtoTmapping, the same
+    // one getPointAt uses), so the spline lands exactly on the dragged
+    // point. An absent / all-zero / length-mismatch list skips the whole
+    // block: the spine stays byte-identical for docs without elevs.
+    const pe = def.elevs;
+    if (pe && pe.length === def.points.length && pe.some((y) => y !== 0)) {
+      const ncp = pe.length;
+      const segs = def.closed ? ncp : ncp - 1; // segments (closed wraps)
+      // Tangent at control point j in segment-local u space — uniform CR
+      // tension 0.5 (the curve's own), clamped-duplicate at open ends,
+      // wrapped at the seam when closed.
+      const tang = (j: number): number => {
+        const y0 = pe[def.closed ? (j - 1 + ncp) % ncp : Math.max(0, j - 1)];
+        const y1 = pe[def.closed ? (j + 1) % ncp : Math.min(ncp - 1, j + 1)];
+        return 0.5 * (y1 - y0);
+      };
+      // The runtime defaults `distance` to null (target = u × total length —
+      // the branch we want; passing a distance would be read as an ABSOLUTE
+      // arc length), but @types/three declares both params required — bind
+      // the method (keeps `this`) and cast to the true single-arg signature.
+      const arcToRaw = this.curve.getUtoTmapping.bind(this.curve) as (u: number) => number;
+      for (const sm of this.samples) {
+        const raw = arcToRaw(sm.t);
+        const seg = Math.min(segs - 1, Math.max(0, Math.floor(raw * segs)));
+        const u = raw * segs - seg;
+        const j0 = seg;
+        const j1 = def.closed ? (seg + 1) % ncp : seg + 1;
+        // Hermite (tension 0.5): h00·y0 + h10·m0 + h01·y1 + h11·m1.
+        const u2 = u * u, u3 = u2 * u;
+        sm.elev += (2 * u3 - 3 * u2 + 1) * pe[j0] + (u3 - 2 * u2 + u) * tang(j0)
+          + (-2 * u3 + 3 * u2) * pe[j1] + (u3 - u2) * tang(j1);
       }
     }
     this.chunkCount = Math.max(1, Math.ceil(n / Math.round(def.chunkLength / def.sampleSpacing)));
@@ -1003,6 +1043,14 @@ export function buildRoadChunk(
     return 'asphalt';
   };
 
+  // Goal batch 7 (operator 2026-12-20): the ground gap ELEVATES THE TRACK —
+  // the whole road frame (ribbon + colliders, rails, walls, start/finish
+  // strips) rides + gap while the terrain stays natural (the S19 grading
+  // pull that trenching the ground — and sheeting the y = −1 skirt disc over
+  // the corridor — is gone). Read once per chunk build; the gap is constant
+  // within a build (main mirrors it before the ring builds).
+  const roadLift = getGroundGap();
+
   // Banked cross-section: side rolled around the tangent by the bank angle,
   // so the outer edge lifts (superelevation, TDD §4.1).
   const pushFrame = (arr: number[], i: number, half: number, yOff: number): void => {
@@ -1010,8 +1058,8 @@ export function buildRoadChunk(
     const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
     const bx = s.sx * cb, by = sb, bz = s.sz * cb;
     arr.push(
-      s.x + bx * half, yOff + by * half + s.elev, s.z + bz * half,
-      s.x - bx * half, yOff - by * half + s.elev, s.z - bz * half,
+      s.x + bx * half, yOff + by * half + s.elev + roadLift, s.z + bz * half,
+      s.x - bx * half, yOff - by * half + s.elev + roadLift, s.z - bz * half,
     );
   };
 
@@ -1103,14 +1151,14 @@ export function buildRoadChunk(
           const x = s.x + s.sx * cb * half * side;
           const z = s.z + s.sz * cb * half * side;
           const lift = sb * half * side;
-          const y = s.elev + lift;
+          const y = s.elev + roadLift + lift;
           const ox = s.sx * cb * side, oz = s.sz * cb * side; // outward unit
           railPos.push(
             x, y + 0.42, z,                       // beam bottom (at edge)
             x - ox * 0.03, y + 0.62, z - oz * 0.03, // face top (tilt in)
             x - ox * 0.10, y + 0.66, z - oz * 0.10, // top fold (inward lip)
           );
-          wallPos.push(x, -0.5 + lift + s.elev, z, x, 1.6 + lift + s.elev, z);
+          wallPos.push(x, -0.5 + lift + s.elev + roadLift, z, x, 1.6 + lift + s.elev + roadLift, z);
         }
         for (let q = segStart; q < e; q++) {
           const r0 = railBase + (q - segStart) * 3;
@@ -1124,7 +1172,7 @@ export function buildRoadChunk(
             const cb = Math.cos(s.bank), sb = Math.sin(s.bank);
             const px = s.x + s.sx * cb * (half - 0.10) * side;
             const pz = s.z + s.sz * cb * (half - 0.10) * side;
-            const py = s.elev + sb * half * side;
+            const py = s.elev + roadLift + sb * half * side;
             const b0 = railPos.length / 3;
             railPos.push(
               px, py + 0.02, pz,
@@ -1172,7 +1220,7 @@ export function buildRoadChunk(
       const s = spine.samples[THREE.MathUtils.clamp(idx, 0, spine.samples.length - 1)];
       const bx = s.sx * Math.cos(s.bank), by = Math.sin(s.bank), bz = s.sz * Math.cos(s.bank);
       const w = def.roadWidth / 2 - 0.8;
-      sp.push(s.x + bx * w, 0.04 + by * w + s.elev, s.z + bz * w, s.x - bx * w, 0.04 - by * w + s.elev, s.z - bz * w);
+      sp.push(s.x + bx * w, 0.04 + by * w + s.elev + roadLift, s.z + bz * w, s.x - bx * w, 0.04 - by * w + s.elev + roadLift, s.z - bz * w);
       su.push(0, i / steps, 1, i / steps);
       if (i < steps) { const a = i * 2; si.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     }

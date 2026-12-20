@@ -6,9 +6,9 @@ import { TRACKS, registerCustomMap, type TrackDef } from './world/trackDef';
 import { buildTerrainChunk, fbm, heightAt } from './world/terrain';
 import {
   KNOB_RANGE, TERRAIN_PRESETS, fieldTerrainHeight, getTerrainModel,
-  normalizeKnobs, setGradingGap, setSculptOverlay, setTerrainModel,
+  normalizeKnobs, setSculptOverlay, setTerrainModel,
   type FieldKnobs, type TerrainMode,
-} from './world/fieldTerrain'; // S17 (D1/D2): terrain v2 field model + knobs; S18 overlay mirror; S19 grading gap
+} from './world/fieldTerrain'; // S17 (D1/D2): terrain v2 field model + knobs; S18 overlay mirror (S19's sampler gap mirror died with the grading pull — goal batch 7: the gap is a road-rider lift, viaduct.ts owns it)
 import {
   DECK_THICKNESS, DECK_TOP_OFFSET, setGroundGap as setViaductGap,
   getGroundGap as getViaductGap, viaductCensus, viaductDropChunk,
@@ -1726,12 +1726,14 @@ async function boot(): Promise<void> {
     rebuildWorld(spine.def, editDoc);
     syncMapNow();
   };
-  /** S19 (D3): groundGap writer — the doc write → sampler/viaduct mirror →
-   *  rebuild discipline (the terrain-knob pattern; clamped 0..4 in the doc). */
+  /** S19 (D3): groundGap writer — the doc write → viaduct mirror → rebuild
+   *  discipline (the terrain-knob pattern; clamped 0..20 in the doc). Goal
+   *  batch 7: the gap lifts the ROAD (ribbon/rails/viaduct deck/vehicle
+   *  seatings read getViaductGap) — the terrain sampler is gap-invariant, so
+   *  there is no sampler mirror any more. */
   const applyGroundGap = (g: number): void => {
     if (!editDoc || mode !== 'edit') return;
     editDoc.terrain.groundGap = Math.min(20, Math.max(0, g));
-    setGradingGap(editDoc.terrain.groundGap);
     setViaductGap(editDoc.terrain.groundGap);
     rebuildWorld(spine.def, editDoc);
   };
@@ -2336,6 +2338,16 @@ async function boot(): Promise<void> {
       const p = editDoc?.track.points[i];
       return p ? nodeYOf(p[0], p[1]) : 0;
     },
+    // Goal batch 7: the per-point Y offsets — the vertical (ctrl) drag reads
+    // and writes the doc's list; the spine rides them on the commit rebuild.
+    getPointElev: (i) => editDoc?.track.elevs?.[i] ?? 0,
+    setPointElev: (i, y) => {
+      if (!editDoc || mode !== 'edit') return;
+      const n = editDoc.track.points.length;
+      if (i < 0 || i >= n) return;
+      const elevs = editDoc.track.elevs ?? (editDoc.track.elevs = new Array(n).fill(0));
+      elevs[i] = y;
+    },
     onDragCommit: () => { applyTrackPoints(); },
   });
   scene.add(nodeEditor.root);
@@ -2506,7 +2518,7 @@ async function boot(): Promise<void> {
     setSculptOverlay(sculptGrid);
     // S19 (D3): the gap rides with the doc (same idempotent rule).
     const gap = doc?.terrain?.groundGap ?? 0;
-    setGradingGap(gap); setViaductGap(gap); mirrorViaductOptions();
+    setViaductGap(gap); mirrorViaductOptions();
     // D8: the hybrid kit pieces + procedural crosses ride with the doc.
     applyKitDoc(doc);
     // S26h (H1): the doc's texture layers ride too — the world boundary the
@@ -2709,8 +2721,7 @@ async function boot(): Promise<void> {
       // doc's model up; a full re-build happens on the first knob/mode write.
       setTerrainModel(editDoc.terrain.mode, editDoc.terrain.knobs);
       sculptLoadFromDoc(); // S18 (D2): the doc's sculpt PNG decodes into the grid
-      setGradingGap(editDoc.terrain.groundGap ?? 0); // S19 (D3)
-      setViaductGap(editDoc.terrain.groundGap ?? 0);
+      setViaductGap(editDoc.terrain.groundGap ?? 0); // S19 (D3) — the gap is the road lift now (goal batch 7)
       mirrorViaductOptions(); // S26: the doc's deck/pillar variations ride too
       mirrorLayerUniforms();      // S24 (D13): the doc's layers ride the shaders
       mirrorRoadLayerUniforms();  // S26 (D14): the doc's road layers ride too
@@ -2902,14 +2913,14 @@ async function boot(): Promise<void> {
     setSculptOverlay(sculptGrid);
     // S19 (D3): the gap mirrors the same way — sampler grading + viaduct build.
     const gap = doc?.terrain?.groundGap ?? 0;
-    setGradingGap(gap); setViaductGap(gap); mirrorViaductOptions();
+    setViaductGap(gap); mirrorViaductOptions();
     ring.disposeAll();
     traffic?.dispose(); traffic = null;
     spine = new TrackSpine(def);
     // S26 (D14): the road-layer scale follows the spine — metres of arc per
     // ribbon-v unit + the ribbon width. The uniform holder is global; every
     // road program reads the new values on its next compile (the
-    // setTerrainModel/setGradingGap pattern above).
+    // setTerrainModel/setViaductGap pattern above).
     setRoadLayerScale(spine.length, def.roadWidth);
     // Goal batch 6: the scenery style bands follow the spine — the overlay's
     // metre axis is the NEW spine length, and the fresh ring's chunks dispatch
@@ -3887,6 +3898,11 @@ async function boot(): Promise<void> {
       groundGap: (): number => (mode === 'edit' && editDoc)
         ? (editDoc.terrain.groundGap ?? 0) : getViaductGap(),
       setGroundGap: (g: number): void => { applyGroundGap(g); },
+      /** Goal batch 7: the LIVE road lift — the gap the road frame (ribbon,
+       *  rails, viaduct deck, vehicle seatings) rides above the natural
+       *  terrain. The probe's lift witness (the terrain itself is
+       *  gap-invariant: terrainHeights holds at every gap). */
+      roadLift: (): number => getViaductGap(),
       /** The ribbon cross-section as pushFrame builds it (banked side, 0.02
        *  offset, elev) over every sample — a pure function of def + spine,
        *  so a gap-0 rebuild reproduces it bit-for-bit (the inert leg). */
@@ -3922,16 +3938,16 @@ async function boot(): Promise<void> {
           viaductStyle: p.style, pillarStyle: p.pillar, pillarSpacing: p.spacing,
         });
       },
-      /** Min deck-underside over terrain along the spine (step 4). The
-       *  graded band puts the ground under the deck at road − gap, so the
-       *  viaduct range reads gap − deck stack positive by construction;
-       *  buried spans outside the band still census (always-generate). */
+      /** Min deck-underside over terrain along the spine (step 4). Goal
+       *  batch 7: the deck rides the LIFTED road frame (+ gap) over NATURAL
+       *  terrain, so the clearance grows with the gap by construction;
+       *  buried spans still census (always-generate). */
       deckClearance: (): number => {
         let min = Infinity;
         const s = spine.samples;
         for (let i = 0; i < s.length; i += 4) {
           const sm = s[i];
-          const deckBottom = sm.elev - DECK_TOP_OFFSET - DECK_THICKNESS;
+          const deckBottom = sm.elev + getViaductGap() - DECK_TOP_OFFSET - DECK_THICKNESS;
           const g = getTerrainModel().mode === 'field'
             ? fieldTerrainHeight(sm.x, sm.z, spine.def, 0, sm.bank, sm.elev)
             : heightAt(sm.x, sm.z, spine.def, 0, sm.bank, sm.elev);
@@ -3976,6 +3992,19 @@ async function boot(): Promise<void> {
         const pts = editDoc.track.points;
         if (i < 0 || i >= pts.length) return;
         pts[i] = [x, z];
+        applyTrackPoints();
+      },
+      /** Goal batch 7: the per-point Y offsets — a doc copy (null when the
+       *  list is absent) + a writer that re-splines once (the headless leg's
+       *  path; the UI path is the node editor's ctrl+drag). */
+      pointElevs: (): number[] | null =>
+        (editDoc?.track.elevs ? [...editDoc.track.elevs] : null),
+      setPointElev: (i: number, y: number): void => {
+        if (!editDoc || mode !== 'edit') return;
+        const n = editDoc.track.points.length;
+        if (i < 0 || i >= n) return;
+        const elevs = editDoc.track.elevs ?? (editDoc.track.elevs = new Array(n).fill(0));
+        elevs[i] = y;
         applyTrackPoints();
       },
       snapNodeY: (i: number): number => {

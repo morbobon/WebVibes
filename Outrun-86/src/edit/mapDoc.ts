@@ -79,6 +79,12 @@ export interface TrackDefJson {
   seed: number;
   mood: MoodId | string;
   points: [number, number][];
+  /** Goal batch 7 (operator 2026-12-20): per-control-point Y offsets (m) —
+   *  ctrl+left-click drags a node handle vertically, and the offsets ride a
+   *  Catmull-Rom spline over the control points on top of the elevation
+   *  harmonics (TrackSpine). Same length as `points`; absent/all-zero = the
+   *  spine is the plain harmonic field (byte-identical). */
+  elevs?: number[];
   sampleSpacing: number;
   chunkLength: number;
   closed: boolean;
@@ -230,8 +236,27 @@ function trackToJson(t: TrackDefJson): Record<string, unknown> {
   if (t.terrainAmp !== undefined) out.terrainAmp = r2(t.terrainAmp);
   if (t.elevAmp !== undefined) out.elevAmp = r2(t.elevAmp);
   if (t.vegInnerLat !== undefined) out.vegInnerLat = r2(t.vegInnerLat);
+  // Goal batch 7: the per-point Y offsets — omit-when-empty (absent, all
+  // zero, or a length mismatch all serialize to no key), r2 grain.
+  const elevs = normalizeElevs(t.elevs, t.points.length);
+  if (elevs !== undefined) out.elevs = elevs;
   out.surfaces = t.surfaces.map((s) => ({ t0: r2(s.t0), t1: r2(s.t1), surface: s.surface }));
   return out;
+}
+
+/** Goal batch 7: the elevs discipline — a valid list is finite numbers with
+ *  one entry per control point; anything else (absent, all-zero AFTER the
+ *  r2 grain, wrong length, non-finite entry) normalizes to undefined so the
+ *  serializer omits the key and the spine keeps the plain harmonic field.
+ *  Rounding BEFORE the empty check keeps save→load→save byte-stable: a list
+ *  of sub-grain values serializes to the omitted key, never to a zero list
+ *  that would re-serialize differently. */
+export function normalizeElevs(elevs: number[] | undefined, pointCount: number): number[] | undefined {
+  if (!elevs || !Array.isArray(elevs) || elevs.length !== pointCount) return undefined;
+  if (!elevs.every(isNum)) return undefined;
+  const rounded = elevs.map((y) => r2(y));
+  if (rounded.every((y) => y === 0)) return undefined;
+  return rounded;
 }
 
 export function trackToDocDef(def: TrackDef): TrackDefJson {
@@ -259,6 +284,7 @@ export function trackToDocDef(def: TrackDef): TrackDefJson {
   if (def.vegInnerLat !== undefined) j.vegInnerLat = def.vegInnerLat;
   if (def.terrainAmp !== undefined) j.terrainAmp = def.terrainAmp;
   if (def.elevAmp !== undefined) j.elevAmp = def.elevAmp;
+  if (def.elevs !== undefined) j.elevs = def.elevs;
   return j;
 }
 
@@ -289,6 +315,7 @@ export function docDefToTrack(j: TrackDefJson): TrackDef {
   if (j.vegInnerLat !== undefined) t.vegInnerLat = j.vegInnerLat;
   if (j.terrainAmp !== undefined) t.terrainAmp = j.terrainAmp;
   if (j.elevAmp !== undefined) t.elevAmp = j.elevAmp;
+  if (j.elevs !== undefined) t.elevs = j.elevs;
   return t;
 }
 
@@ -463,6 +490,13 @@ function parseTrack(raw: unknown): { ok: true; track: TrackDefJson } | { ok: fal
   for (const field of ['runLength', 'vegInnerLat', 'terrainAmp', 'elevAmp'] as const) {
     if (isNum(raw[field])) track[field] = raw[field] as number;
   }
+  // Goal batch 7: the per-point Y offsets — lenient (one corrupt list must
+  // not kill the map): garbage/length-mismatch/all-zero parses to absent.
+  const elevs = normalizeElevs(
+    Array.isArray(raw.elevs) ? (raw.elevs as number[]) : undefined,
+    track.points.length,
+  );
+  if (elevs !== undefined) track.elevs = elevs;
   return { ok: true, track };
 }
 

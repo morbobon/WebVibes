@@ -6,6 +6,9 @@ import { RapierVehicle, chassisShapeFor } from '../physics/vehicle';
 import { newAiScratch, newProjection, driveAi, project, type AiScratch } from './aiDrive';
 import { applyStrobePalette, buildCruiserMesh, createCruiserMats, getStrobeGeo, type CruiserMats } from '../cars/cruiserMesh';
 import { getCarBank } from '../cars/glbCars';
+// Goal batch 7: road-mounted statics (roadblock bodies/visuals, spike strips)
+// ride the lifted road frame — the gap elevates the track, they sit ON it.
+import { getGroundGap } from '../world/viaduct';
 
 // Phase 23 — strobe rig for the GLB cruiser: the gallo-99 model ships its own
 // lightbar mesh, but the pursuit flash rides the director's SHARED red/blue
@@ -677,7 +680,7 @@ export class PoliceDirector {
       // everything" ends: the wall holds).
       const body = this.physics.world.createRigidBody(
         RAPIER.RigidBodyDesc.fixed()
-          .setTranslation(s.x + s.sx * lat, 0.55 + s.elev, s.z + s.sz * lat),
+          .setTranslation(s.x + s.sx * lat, 0.55 + s.elev + getGroundGap(), s.z + s.sz * lat),
       );
       this.physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.95, 0.4, 2.1), body);
       const group = this.buildCruiser();
@@ -686,7 +689,10 @@ export class PoliceDirector {
       // roadblock units face the ONCOMING player (+tangent yaw — the same
       // convention opposing traffic uses); a wall parked facing away reads
       // as a traffic jam, not a barricade.
-      group.position.set(s.x + s.sx * lat, 0, s.z + s.sz * lat);
+      // Goal batch 7: the visual seats ON the road surface (the cruiser
+      // template's base is y=0 = road level) + the road lift — the old flat
+      // 0 buried it under the ribbon on any elevated sample.
+      group.position.set(s.x + s.sx * lat, s.elev + getGroundGap(), s.z + s.sz * lat);
       group.rotation.y = Math.atan2(s.tx, s.tz);
       this.scene.add(group);
       this.units.push({ body, veh: null, st: null, group, idx, lateral: lat, speed: 0, role: 'block', contactCd: 0, peel: 0, slot: 0, ...this.wheelBits(group) });
@@ -703,7 +709,9 @@ export class PoliceDirector {
       new THREE.BoxGeometry(this.spine.def.roadWidth - 1, 0.06, 0.8), this.spikeMat,
     );
     group.add(slab);
-    group.position.set(s.x, 0.06, s.z);
+    // Goal batch 7: on the road surface + the road lift (same latent fix as
+    // the roadblock visual — the flat 0.06 buried the strip on crests).
+    group.position.set(s.x, s.elev + getGroundGap() + 0.06, s.z);
     group.rotation.y = Math.atan2(-s.tx, -s.tz);
     this.scene.add(group);
     this.spikes.push({ idx: clamped, group, t: 40 });
