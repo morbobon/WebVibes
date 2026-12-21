@@ -804,3 +804,85 @@ the memory was correct, and the regression was found and fixed
 ### from the doc). Fix shape: rebuild from docDefToTrack(editDoc.track) on
 ### enter + switch (the applyTrackPoints path), or re-apply the doc spine
 ### after the resume. Not scheduled.
+
+### OPEN (observation, batch 13) — chiptune song-switch overlap is single-bus:
+### setSong crossfades through ONE musicBus, so the outgoing and incoming
+### arrangements share the same bus envelope during the overlap window (the
+### step-tempo fix made the handoff audible as a level dip on dense bars).
+### Batch 13 widened the lookahead to 4 s, which grows the overlap window with
+### it. Fix shape: per-song sub-bus (or per-song gain nodes) so the crossfade
+### is two-bus and the dip disappears. Only matters if the operator hears the
+### handoff; not scheduled.
+
+### WIP HANDOFF (goal batch 13, 2026-12-21) — audio root causes landed +
+### measured; visual ribbon render unresolved; resume steps below
+
+- **Ask (operator batch 13, verbatim):** "there's a sharp line shadow (a
+  certain range) which looks bad … Also, often the terrain penetrates the
+  road … And sometimes the road has no texture … And the audio is very poor:
+  just noise, no honks or engine sounds and importantly, music is completely
+  messed up sounds awful and plays weirdly fast. The Outrun theme is entirely
+  unrecognizable. Fix" — libraries/audio assets + size-budget increase
+  greenlit if needed (none sourced; synth fixes landed first).
+- **Audio — LANDED + measured (tsc strict clean):**
+  - **Music** (the "messed up / weirdly fast / unrecognizable" complaint):
+    `buildFlat` stepDur divided by 16 instead of 4 → every song ran 4× tempo.
+    Fixed to `60/bpm/(stepsPerBar/4)`; clean-page taps read 9.0 vs 8.8 expect
+    (theme86) and 8.0 vs 10.0 (mss) steps/s; scheduler lookahead/starve 2→4 s;
+    mix rebalanced; ambience beds −35%. The race-leg music bus reading 0 is
+    SwiftShader scheduler starvation at ~5 FPS, NOT a src defect (title tap
+    shows the ramp-in). Evidence: b13-engine6/7.log.
+  - **Engine** (the "no engine sounds" complaint): ROOT CAUSE = the
+    oscillators were never connected — the S26g2 header graph draws
+    osc→g1..g4 but no `osc.connect()` ever ran, so every voice gain fed an
+    empty lowpass (silent since the profile landed). Wiring landed;
+    `ENGINE_VOICE_GAIN` reverted to 1 (the ×3.8 "measured" staging was
+    calibrated against a SILENT chain). engine7 verified: throttle tap
+    rms 0.076–0.078 / peak 0.20–0.23 (was 0.013/0.04), `f0` finally reads the
+    profile base (74), node chain consistent (lp 0.28 → eng 0.058 → bus
+    0.052 → tap 0.076).
+  - **Honk** (the "no honks" complaint): chain is ALIVE (hornMix ~0.6 rms
+    idle), blast fires (count 0→1), tap peak 0.251 at the new 0.5 staging
+    (was 1.55). The pre-bus probe reading 0 is a SAMPLING gap — node-side
+    `evaluate` round-trips (100–400 ms) slip past the 0.5 s envelope; the
+    in-page 20 ms-cadence version is written in `_diag-b13engine.mjs` but
+    NOT yet run.
+  - Instrumentation landed: mix bus taps (`mix.ts debugMix`), engine node
+    taps (lp/eng/bus), honk mix/out taps, ambience tap, and the
+    `__outrun.audioProbes` + `audioMixDbg` surfaces in main.ts.
+- **Visual — UNRESOLVED (drawn, yet no pixels):** the 11 ribbon meshes
+  (`userData.roadSurf`) are visible, opaque, dark albedo [66,66,64],
+  raycast-hit, and sit 5 cm ABOVE terrain (the penetration theory is dead).
+  Ruled out by live probes: invisible parent (chain all visible), layer mask
+  (identical), frustum cull + bounding sphere (clean, no NaN, cull-off no
+  change), cover mesh (vis-27: all 293 untagged hidden → scene empty, ribbon
+  STILL absent), depth/overpaint (renderOrder 10, depthTest off, DoubleSide,
+  hide the ro-999 cyan orbs — no change), winding (raycast respects `side`),
+  shader errors (console clean, one unrelated 404). **The draw hooks tick
+  (rib: 96 in 6 s) — the mesh IS in the renderer's draw list and drawn every
+  frame, yet its pixels never reach the frame.** The only untested segment is
+  the material path. `_diag-b13mat.mjs` is written (basic-red swap → map null
+  → normal null → roughness null) but NOT yet run (vis-36..39 absent).
+  The shadow-line complaint's daylight A/B set (vis-17-shadow-range-32/64/128)
+  is captured but NOT yet reviewed; "no texture" is downstream of the missing
+  ribbon.
+- **Resume steps (in order):**
+  1. Run `_diag-b13mat.mjs` → identify the culprit material path → land the
+     visual fix (then re-run the shadow-line A/B review).
+  2. Run the honk in-page sampling leg (20 ms cadence) to close the pre-bus
+     question.
+  3. Engine register call: peak 0.22 sits ~6 dB over the music bed; a factor
+     ~0.7 would land the staged target (rms ~0.05 / peak ~0.15) — operator
+     decides tighten vs leave-present.
+  4. Correct the `terrain.ts` comment — it still tells the penetration story
+     the raycast disproved (terrain measured 5 cm BELOW the ribbon); the
+     bank/elev interpolation stays as a correctness fix.
+  5. Gates: tsc, probe-boot, payloadAudit, dist rebuild, restore the
+     re-rendered batch-9/11 evidence jpegs via `git checkout`, then commit
+     source → dist → evidence and push.
+- **Evidence:** evidence/goal-batch13/ (vis-13..35 + `*-prefix.jpeg`
+  backups); `%TEMP%\opencode\b13-*.log` (engine5/6/7, cover, cull, draw,
+  depth, side).
+- **Tree state at handoff:** 7 src files + BACKLOG modified (+321/−35);
+  dist NOT rebuilt (rebuilt at batch completion, not for this WIP push);
+  probes stay untracked per house rule.

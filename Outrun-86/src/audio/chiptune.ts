@@ -52,8 +52,15 @@ const TICK_MS = 25; // scheduler wake-up interval
 // observed pace (gap × 3, capped) — throttled-but-alive timers keep the
 // grid continuous. Beyond it, no lookahead covers the stall musically and
 // the bed pauses instead of clumping.
-const LOOKAHEAD_MAX_S = 2;
-const STARVE_GAP_S = 2;
+// Batch 13 (operator: the bed "is completely messed up"): a mid-tier machine
+// whose frames run 2-4 s (software GL, a packed tab, a heavy chunk build)
+// used to blow the 2 s starvation gate EVERY tick — the bed paused, recovered,
+// paused again (the stutter). The lookahead now covers a 4 s gap, so only a
+// true stall (interval silent > STARVE_GAP_S) still pauses; moderate jank
+// pre-schedules a continuous grid instead. The song-switch overlap window
+// grows with it — BACKLOG files the two-bus fix if the operator ever hears it.
+const LOOKAHEAD_MAX_S = 4;
+const STARVE_GAP_S = 4;
 const BASE_GAIN = 0.25; // ~−8 dB under the engine synth
 const DUCK_DEPTH = 0.45; // extra attenuation at engine level 1
 // S26g1: how far the scheduler clock may lag ctx.currentTime before tick()
@@ -104,7 +111,15 @@ const makeBuckets = (n: number): Record<ChannelName, Array<NoteEvent[] | null>> 
 /** Flatten a SongData into per-bar, per-step event buckets. Pure data work —
  *  runs once per song load (constructor / setSong), never per frame. */
 function buildFlat(song: SongData): FlatSong {
-  const stepDur = 60 / song.bpm / song.stepsPerBar;
+  // Batch 13 (operator: "the music is completely messed up, sounds awful and
+  // plays weirdly fast. The OutRun theme is entirely unrecognizable"): the
+  // grid divided the BEAT by the steps-per-bar count — 16 instead of the 4
+  // sixteenths-per-beat a 4/4 bar holds — so every song ran at 4× TEMPO
+  // (150 BPM read as 600): the bass 16th ostinato became a machine-gun burst,
+  // the melody hook a 25 ms blip, the kit ten hits a second. The arrangement
+  // data is 16 sixteenths per 4/4 bar (kick on steps 0+8 = beats 1+3), so one
+  // step is a quarter of a beat: 60 / bpm / (stepsPerBar / 4).
+  const stepDur = 60 / song.bpm / (song.stepsPerBar / 4);
   const bars: FlatBar[] = [];
   for (const section of song.sections) {
     for (const bar of section.bars) {
@@ -203,16 +218,25 @@ export class Chiptune {
     this.musicBus.gain.value = 0;
     this.musicBus.connect(dest);
 
+    // Batch 13 mix balance (operator: the bed "sounds awful"): the lead was
+    // the quietest melodic bus under a 0.6 bass ostinato whose 16th notes
+    // overlapped into a drone — the melody never cut through. Lead up, bass
+    // down, arp trimmed; the bass release tc scales with note length below so
+    // short 16ths stay tight instead of ringing four notes deep.
     this.bassBus = ctx.createGain();
-    this.bassBus.gain.value = 0.6;
+    this.bassBus.gain.value = 0.5;
     this.bassBus.connect(this.musicBus);
 
+    // Batch 13 pass 2 (post step-tempo fix): the melody is the hook — it has
+    // to sit ABOVE the ostinato, not under it. Lead bus + arp trim once more;
+    // the bass envelope/sub come down in the voices below so the saw's
+    // harmonics stop masking the melody's register.
     this.leadBus = ctx.createGain();
-    this.leadBus.gain.value = 0.32;
+    this.leadBus.gain.value = 0.45;
     this.leadBus.connect(this.musicBus);
 
     this.arpBus = ctx.createGain();
-    this.arpBus.gain.value = 0.35;
+    this.arpBus.gain.value = 0.28;
     this.arpBus.connect(this.musicBus);
 
     this.chordBus = ctx.createGain();
@@ -596,8 +620,14 @@ export class Chiptune {
     const dur = e.dur * this.flat.stepDur * 0.92; // slightly detached
     const env = ctx.createGain();
     env.gain.setValueAtTime(0, t);
-    env.gain.linearRampToValueAtTime(0.55 * vel, t + 0.004);
-    env.gain.setTargetAtTime(0.0001, t + dur * 0.6, 0.03);
+    // Batch 13 pass 2: the ostinato drives the groove, not the melody — 0.55
+    // sat it on top of the hook at the old (wrong) tempo; at the true tempo
+    // the 16ths are 100 ms apart and a softer attack reads as drive.
+    env.gain.linearRampToValueAtTime(0.45 * vel, t + 0.004);
+    // Batch 13: the release tc scales with the note — at the true tempo a
+    // 16th is ~100 ms and a fixed 0.03 tc rings ~90 ms past the next strike,
+    // blurring the ostinato; the scaled tc keeps each hit tight.
+    env.gain.setTargetAtTime(0.0001, t + dur * 0.6, Math.min(0.03, dur * 0.5));
     env.connect(this.bassBus);
 
     const osc = ctx.createOscillator();
@@ -618,7 +648,9 @@ export class Chiptune {
       this.setPitch(sub, e, t, dur, -12);
       const subEnv = ctx.createGain();
       subEnv.gain.setValueAtTime(0, t);
-      subEnv.gain.linearRampToValueAtTime(0.4 * vel, t + 0.006);
+      // Batch 13 pass 2: sub trimmed with the body so the low end drives
+      // without swallowing the melody register.
+      subEnv.gain.linearRampToValueAtTime(0.32 * vel, t + 0.006);
       subEnv.gain.setTargetAtTime(0.0001, t + dur * 0.6, 0.04);
       sub.connect(subEnv);
       subEnv.connect(this.bassBus);
@@ -649,8 +681,12 @@ export class Chiptune {
     const dur = e.dur * this.flat.stepDur * 0.9;
     const env = ctx.createGain();
     env.gain.setValueAtTime(0, t);
-    env.gain.linearRampToValueAtTime(0.3 * vel, t + 0.003);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    // Batch 13 pass 2: peak up (the hook must cut through the ostinato) and
+    // HOLD across most of the notated length — the old exponential decay ran
+    // from the attack, so every melody note faded out before its successor
+    // and the hook read as disconnected blips at the true tempo.
+    env.gain.linearRampToValueAtTime(0.42 * vel, t + 0.003);
+    env.gain.setTargetAtTime(0.0001, t + dur * 0.72, Math.min(0.05, dur * 0.2));
     env.connect(this.leadBus);
 
     this.traceVoice('lead', this.variant === 'synthwave' ? 'pulse50' : 'triangle');

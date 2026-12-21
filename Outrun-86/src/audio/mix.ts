@@ -15,6 +15,10 @@ export class AudioMix {
   private readonly musicBus: GainNode;
   private readonly ambienceBus: GainNode;
   private readonly master: GainNode;
+  /** Batch 13: per-bus probe analysers (debugMix). */
+  private readonly tapSfx: AnalyserNode;
+  private readonly tapMusic: AnalyserNode;
+  private readonly tapMaster: AnalyserNode;
   /** Last written values, so identical slider sets never re-touch params. */
   private appliedMaster = -1;
   private appliedMusic = -1;
@@ -47,6 +51,41 @@ export class AudioMix {
     this.ambienceBus = ctx.createGain();
     this.ambienceBus.gain.value = 0.85;
     this.ambienceBus.connect(this.master);
+
+    // Batch 13: per-bus probe analysers (debugMix) — the race destination
+    // tap showed the ambience bed ONLY (no music, no sfx) while every gain
+    // read nominal, so the audit needs bus-side truth next to the synth-side
+    // taps (engine/honk debugTap).
+    const mkTap = (): AnalyserNode => {
+      const a = ctx.createAnalyser();
+      a.fftSize = 2048;
+      return a;
+    };
+    this.tapSfx = mkTap(); this.sfxBus.connect(this.tapSfx);
+    this.tapMusic = mkTap(); this.musicBus.connect(this.tapMusic);
+    this.tapMaster = mkTap(); this.master.connect(this.tapMaster);
+  }
+
+  /** Batch 13: bus-side tap sample (test surface — see the taps above). */
+  debugMix(): {
+    gains: { master: number; music: number; sfx: number };
+    rms: { sfx: number; music: number; master: number };
+  } {
+    const rms = (a: AnalyserNode): number => {
+      const td = new Float32Array(a.fftSize);
+      a.getFloatTimeDomainData(td);
+      let s = 0;
+      for (let i = 0; i < td.length; i++) s += td[i] * td[i];
+      return +Math.sqrt(s / td.length).toFixed(4);
+    };
+    return {
+      gains: {
+        master: this.master.gain.value,
+        music: this.musicBus.gain.value,
+        sfx: this.sfxBus.gain.value,
+      },
+      rms: { sfx: rms(this.tapSfx), music: rms(this.tapMusic), master: rms(this.tapMaster) },
+    };
   }
 
   /** Connect target for the sfx synths (engine, siren). */

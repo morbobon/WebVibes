@@ -775,16 +775,32 @@ export function buildTerrainChunk(
   // corridor mask + road plane are shared (fieldTerrain.roadPlane).
   const fieldMode = getTerrainModel().mode === 'field';
   for (let a = 0; a <= ALONG; a++) {
-    const idx = Math.round(THREE.MathUtils.lerp(i0, i1, a / ALONG));
+    const fRow = THREE.MathUtils.lerp(i0, i1, a / ALONG);
+    const idx = Math.round(fRow);
     const sm = spine.samples[idx];
+    // Batch 13 (operator: "often the terrain penetrates the road"): the
+    // corridor plane must ride the SAME bank/elev the ribbon interpolates,
+    // not the snapped row's sample verbatim. A row lands up to half a row of
+    // arc (~4 m) off a sample and used that sample's bank/elev as-is: on a
+    // banked curve the snapped plane sat up to ~10 cm ABOVE the ribbon at the
+    // road edge — the terrain lip crossed the asphalt (penetration), sheeted
+    // over the road texture where it crossed, and the crossing line read as a
+    // hard shadow-like seam at a fixed range. Interpolating the row's plane
+    // terms at the row's own arc position collapses that mismatch to the
+    // residual chord error (millimetres on these spines).
+    const iF = Math.min(Math.floor(fRow), nSamp - 1);
+    const fr = fRow - iF;
+    const sB = spine.samples[Math.min(iF + 1, nSamp - 1)];
+    const rowBank = sm.bank === undefined ? 0 : sm.bank + (sB.bank - sm.bank) * fr;
+    const rowElev = sm.elev === undefined ? 0 : sm.elev + (sB.elev - sm.elev) * fr;
     const mt = miterSide(idx);
     for (let c = 0; c <= ACROSS; c++) {
       const lat = -HALF + (c / ACROSS) * HALF * 2;
       const x = sm.x + mt.mx * lat;
       const z = sm.z + mt.mz * lat;
       const h = fieldMode
-        ? fieldTerrainHeight(x, z, def, lat, sm.bank, sm.elev)
-        : heightAt(x, z, def, lat, sm.bank, sm.elev);
+        ? fieldTerrainHeight(x, z, def, lat, rowBank, rowElev)
+        : heightAt(x, z, def, lat, rowBank, rowElev);
       positions.push(x, h, z);
       // World-stable 8 m tiles (LANDSCAPE batch fix): the old along-UV spanned
       // spine.length/8 tiles per CHUNK (~19× too dense → speckle aliasing).

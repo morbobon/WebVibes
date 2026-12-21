@@ -54,6 +54,8 @@ interface Bed {
 export class AmbienceSynth {
   private readonly ctx: AudioContext;
   private readonly outGain: GainNode;
+  /** Batch 13: pre-bus probe analyser (debugTap). */
+  private readonly tapAn: AnalyserNode;
   private readonly beds = new Map<AmbienceType, Bed>();
   private readonly noise: AudioBuffer;
   private current: AmbienceType | null = null;
@@ -69,17 +71,26 @@ export class AmbienceSynth {
     this.outGain = ctx.createGain();
     this.outGain.gain.value = 0;
     this.outGain.connect(dest ?? ctx.destination);
+    // Batch 13: pre-bus probe (see engine.ts tapAn) — the ambience floor
+    // measurement (rms ~0.014) needs its own synth-side truth tap.
+    this.tapAn = ctx.createAnalyser();
+    this.tapAn.fftSize = 2048;
+    this.outGain.connect(this.tapAn);
 
     // ── city: rumble + wash ──
     {
       const g = ctx.createGain(); g.gain.value = 0;
       const src = ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 120;
-      const rg = ctx.createGain(); rg.gain.value = 0.55;
+      // Batch 13 (operator: "just noise"): the beds were mixed HOT — with the
+      // music bed ducked or paused the city floor alone measured ~-34 dBFS
+      // rms on the output tap, i.e. the "noise" the operator heard under a
+      // silent bed. ~35 % off every bed layer; the level knob still scales.
+      const rg = ctx.createGain(); rg.gain.value = 0.36;
       src.connect(lp); lp.connect(rg); rg.connect(g);
       const wash = ctx.createBufferSource(); wash.buffer = this.noise; wash.loop = true;
       const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 480; bp.Q.value = 0.5;
-      const wg = ctx.createGain(); wg.gain.value = 0.16;
+      const wg = ctx.createGain(); wg.gain.value = 0.1;
       // slow drift on the wash band (the flow breathing)
       const lfo = ctx.createOscillator(); lfo.frequency.value = 0.07;
       const lfoAmt = ctx.createGain(); lfoAmt.gain.value = 140;
@@ -94,7 +105,7 @@ export class AmbienceSynth {
       const g = ctx.createGain(); g.gain.value = 0;
       const src = ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
       const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 420; bp.Q.value = 0.6;
-      const wg = ctx.createGain(); wg.gain.value = 0.3;
+      const wg = ctx.createGain(); wg.gain.value = 0.2;
       const lfo = ctx.createOscillator(); lfo.frequency.value = 0.05; // gusts
       const lfoAmt = ctx.createGain(); lfoAmt.gain.value = 0.18;
       lfo.connect(lfoAmt); lfoAmt.connect(wg.gain);
@@ -108,14 +119,14 @@ export class AmbienceSynth {
       const g = ctx.createGain(); g.gain.value = 0;
       const src = ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500;
-      const sg = ctx.createGain(); sg.gain.value = 0.34;
+      const sg = ctx.createGain(); sg.gain.value = 0.22;
       const lfo = ctx.createOscillator(); lfo.frequency.value = 0.09; // the swell
       const lfoAmt = ctx.createGain(); lfoAmt.gain.value = 0.22;
       lfo.connect(lfoAmt); lfoAmt.connect(sg.gain);
       src.connect(lp); lp.connect(sg); sg.connect(g);
       const shim = ctx.createBufferSource(); shim.buffer = this.noise; shim.loop = true;
       const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 3200;
-      const hg = ctx.createGain(); hg.gain.value = 0.05;
+      const hg = ctx.createGain(); hg.gain.value = 0.035;
       shim.connect(hp); hp.connect(hg); hg.connect(g);
       g.connect(this.outGain);
       src.start(); shim.start(); lfo.start();
@@ -126,12 +137,23 @@ export class AmbienceSynth {
       const g = ctx.createGain(); g.gain.value = 0;
       const src = ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
       const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 300; bp.Q.value = 0.5;
-      const wg = ctx.createGain(); wg.gain.value = 0.14;
+      const wg = ctx.createGain(); wg.gain.value = 0.09;
       src.connect(bp); bp.connect(wg); wg.connect(g);
       g.connect(this.outGain);
       src.start();
       this.beds.set('night', { gain: g });
     }
+  }
+
+  /** Batch 13: pre-bus tap sample (test surface). */
+  debugTap(): { rms: number; peak: number } {
+    const td = new Float32Array(this.tapAn.fftSize);
+    this.tapAn.getFloatTimeDomainData(td);
+    let sum = 0, peak = 0;
+    for (let i = 0; i < td.length; i++) {
+      const v = Math.abs(td[i]); sum += td[i] * td[i]; if (v > peak) peak = v;
+    }
+    return { rms: +Math.sqrt(sum / td.length).toFixed(4), peak: +peak.toFixed(3) };
   }
 
   /** Idempotent; call from a user gesture (autoplay policy). */

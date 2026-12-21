@@ -3617,12 +3617,19 @@ async function boot(): Promise<void> {
           const now = audioCtx.currentTime;
           if (now >= nextHonkAt && Math.random() < 0.4) {
             for (const c of civvies) {
-              if (!c.brake || c.dir !== 1) continue; // same-way only
+              if (c.dir !== 1) continue; // same-way only
               const ds = c.s - trafficPlayer.arc;
-              if (ds < -4 || ds > 18) continue;      // the next 18 m
-              if (Math.abs(c.lateral - trafficPlayer.lateral) > 3.5) continue;
-              const level = Math.min(1, Math.max(0.25, 1 - Math.max(0, ds) / 18));
-              if (honk.blast(level)) nextHonkAt = now + 2.5 + Math.random() * 3.5;
+              if (ds < -4 || ds > 22) continue;      // the next 22 m
+              if (Math.abs(c.lateral - trafficPlayer.lateral) > 4.5) continue;
+              // Batch 13 (operator: "no honks"): the brake-flash-only gate
+              // almost never fired — a civvy has to be actively braking AND
+              // in the lane AND inside 18 m. A fast reel-in honks too: when
+              // we're reeling a slower civvy at close range, the horn reads
+              // as the warning it is. Cooldown tightened a touch to match.
+              const closing = trafficPlayer.speed - c.speed > 5;
+              if (!c.brake && !closing) continue;
+              const level = Math.min(1, Math.max(0.25, 1 - Math.max(0, ds) / 22));
+              if (honk.blast(level)) nextHonkAt = now + 2.2 + Math.random() * 3;
               break; // one horn per scan — the fleet's chorus is the bed's job
             }
           }
@@ -4533,6 +4540,20 @@ async function boot(): Promise<void> {
     ambienceResolve: (trackId: string): string => autoAmbience(trackId),
     /** S26g3: a dev horn blast through the live synth (test leg 3). */
     debugHonk: (level: number): void => { honk?.blast(level); },
+    // Batch 13: the engine gain-chain readback (the "no engine sounds"
+    // audit lives in the probe, not in inference from the output tap).
+    engineDbg: () => engine?.debug() ?? null,
+    // Batch 13: per-synth PRE-BUS taps — the probe splits "synth silent"
+    // from "bus path dead" (the destination tap showed zero engine/honk
+    // contribution under throttle, gain staging moved it not at all).
+    audioProbes: {
+      engine: () => engine?.debugTap() ?? null,
+      honk: () => honk?.debugTap() ?? null,
+      ambience: () => ambience?.debugTap() ?? null,
+    },
+    // Batch 13: bus-side taps (mix.ts debugMix) — the race tap showed the
+    // ambience bed only, so the audit needs bus truth beside synth truth.
+    audioMixDbg: () => mix?.debugMix() ?? null,
     /** Operator goal 2026-12-20: the ULTRA fidelity surface — PCF penumbra
      *  radius + cloud deck mode. (The S26f spot-pool size + beam-cone gate
      *  are retired: traffic headlights are bloom-only emissive now.) Pure

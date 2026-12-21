@@ -22,6 +22,10 @@ export class HonkSynth {
   private readonly hornMix: GainNode;
   private readonly lowpass: BiquadFilterNode;
   private readonly outGain: GainNode;
+  /** Batch 13: pre-bus probe analyser (debugTap). */
+  private readonly tapAn: AnalyserNode;
+  /** Batch 13: intermediate probe analyser (debugTap). */
+  private readonly tapAnMix: AnalyserNode;
   private started = false;
   /** Cooldown timestamp (ctx seconds) — two blasts closer than this merge. */
   private lastBlast = -1;
@@ -49,6 +53,29 @@ export class HonkSynth {
     this.hornMix.connect(this.lowpass);
     this.lowpass.connect(this.outGain);
     this.outGain.connect(dest ?? ctx.destination);
+    // Batch 13: pre-bus probe (see engine.ts tapAn) — the blast measured
+    // ~0.05 peak at the destination tap at l=0.9 regardless of the envelope
+    // level, so the synth side needs its own truth tap.
+    this.tapAn = ctx.createAnalyser();
+    this.tapAn.fftSize = 2048;
+    this.outGain.connect(this.tapAn);
+    // Batch 13: intermediate tap — the out tap read ZERO mid-blast with a
+    // nominal envelope, so the mix node gets its own tap.
+    this.tapAnMix = ctx.createAnalyser();
+    this.tapAnMix.fftSize = 2048;
+    this.hornMix.connect(this.tapAnMix);
+  }
+
+  /** Batch 13: node-by-node tap sample (test surface). */
+  debugTap(): { mix: number; out: number } {
+    const rms = (a: AnalyserNode): number => {
+      const td = new Float32Array(a.fftSize);
+      a.getFloatTimeDomainData(td);
+      let s = 0;
+      for (let i = 0; i < td.length; i++) s += td[i] * td[i];
+      return +Math.sqrt(s / td.length).toFixed(4);
+    };
+    return { mix: rms(this.tapAnMix), out: rms(this.tapAn) };
   }
 
   /** Idempotent; call from a user gesture (autoplay policy). */
@@ -80,9 +107,15 @@ export class HonkSynth {
     const g = this.outGain.gain;
     g.cancelScheduledValues(t);
     g.setValueAtTime(g.value, t);
-    g.linearRampToValueAtTime(0.22 * l, t + 0.02);   // 20 ms attack
-    g.setValueAtTime(0.22 * l, t + 0.28);            // hold
-    g.linearRampToValueAtTime(0, t + 0.42);          // 140 ms decay
+    // Batch 13 (operator: "no honks"): the node taps prove the honk chain
+    // is ALIVE (hornMix rides ~0.6 rms) and the idle out tap is correctly 0
+    // — the earlier "dead blast" reads were cooldown-dropped debug blasts
+    // racing civvy honks, not a synth fault. The level is the warning
+    // register: 0.5 peak vs the music bed's ~0.13 puts the horn on top at
+    // trigger distance; the limiter (−8 dB, 12:1) soft-caps stacked blasts.
+    g.linearRampToValueAtTime(0.5 * l, t + 0.02);    // 20 ms attack
+    g.setValueAtTime(0.5 * l, t + 0.34);             // hold
+    g.linearRampToValueAtTime(0, t + 0.5);           // 160 ms decay
     return true;
   }
 
